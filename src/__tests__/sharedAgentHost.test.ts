@@ -220,9 +220,17 @@ describe("host server: joining", () => {
     await server.stop();
     server = new HostServer(hostOptions());
     await server.start(port, "127.0.0.1");
-    await expect(client.join(parseInviteLink(linkFor(invite))!)).rejects.toMatchObject({
-      code: "rejected",
-    });
+    // Right after a restart on the same port a busy machine can drop or time out
+    // the first connection ("unreachable"); only the host's answer matters here.
+    let err: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      err = await client.join(parseInviteLink(linkFor(invite))!).then(
+        () => null,
+        (e: unknown) => e
+      );
+      if ((err as { code?: string } | null)?.code !== "unreachable") break;
+    }
+    expect(err).toMatchObject({ code: "rejected" });
   });
 });
 
