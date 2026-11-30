@@ -1,8 +1,16 @@
 import { ClipboardEvent, FC, SubmitEvent, useEffect, useMemo, useState } from "react";
-import { ClipboardPaste, ExternalLink, Link2, PictureInPicture2 } from "lucide-react";
+import {
+  ClipboardPaste,
+  ExternalLink,
+  Link2,
+  Lock,
+  PictureInPicture2,
+  Plus,
+  SquareTerminal,
+} from "lucide-react";
 import { readInviteLink } from "../core/sharedAgent/invite";
 import { readClipboardText } from "../services/clipboardService";
-import { joinHost, leaveHost } from "../services/sharedAgentService";
+import { joinHost, leaveHost, setTerminalHost } from "../services/sharedAgentService";
 import {
   closeChatWindow,
   isChatPoppedOut,
@@ -14,7 +22,9 @@ import {
 import { isTauriAvailable } from "../services/ptyService";
 import { useJoinedHosts } from "../hooks/useJoinedHosts";
 import { SharedAgentChat } from "./SharedAgentChat";
-import { hostStatusPill, tokenBreakdown, tokensUsed } from "./sharedAgentViewModel";
+import { MenuDivider, MenuItem } from "./SharedAgentMenu";
+import { formatCost, hostStatusPill, tokenBreakdown, tokensUsed } from "./sharedAgentViewModel";
+import type { JoinedHost } from "../core/sharedAgent/types";
 
 const IDLE_HINT =
   "Links work once and expire. The secret stays in the #fragment and is never logged.";
@@ -44,6 +54,10 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
   const [joinError, setJoinError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<string | null>(null);
+  // The "+ Join" box over the list of joined PCs.
+  const [joinOpen, setJoinOpen] = useState(false);
+  // A switch or Leave that failed: shown above the list, whether or not the Join box is open.
+  const [railError, setRailError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [poppedOut, setPoppedOut] = useState(isChatPoppedOut);
   // Remounts the chat with the conversation the popped-out window hands back.
@@ -120,6 +134,20 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
     }
   };
 
+  const [termBusy, setTermBusy] = useState(false);
+  /** "Use in terminal" on for this PC (null: off). Only one PC at a time. */
+  const setTerminal = async (id: string | null) => {
+    setTermBusy(true);
+    const res = await setTerminalHost(id);
+    setTermBusy(false);
+    if (!res.ok) {
+      setRailError(res.error.message);
+      return;
+    }
+    setRailError(null);
+    setHosts(res.value);
+  };
+
   const selectHost = (id: string) => {
     if (id === activeId || busy) return;
     setActiveId(id);
@@ -133,9 +161,10 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
     setLeaving(null);
     const res = await leaveHost(id);
     if (!res.ok) {
-      setNotice(res.error.message);
+      setRailError(res.error.message);
       return;
     }
+    setRailError(null);
     setHosts((hs) => hs.filter((h) => h.id !== id));
     void refresh();
   };
@@ -191,21 +220,21 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
 
   const joinMessage =
     joinError || linkProblem ? (
-      <p className="error-text sa-rail-msg" role="alert">
+      <p className="error-text sa-join-msg" role="alert">
         {joinError ?? linkProblem}
       </p>
     ) : notice ? (
-      <p className="sa-muted sa-rail-msg" role="status">
+      <p className="sa-muted sa-join-msg" role="status">
         {notice}
       </p>
     ) : reading?.ok ? (
-      <p className="sa-muted sa-rail-msg sa-link-ok" role="status">
+      <p className="sa-muted sa-join-msg sa-link-ok" role="status">
         {sameHost
           ? `You already joined ${sameHost.name}. Joining again pairs this PC with it anew.`
           : `Invite for ${addressOf(reading.target.origin)} (${reading.target.tunnel ? "internet" : "same network"}). Press Join.`}
       </p>
     ) : (
-      <p className="sa-muted sa-rail-msg">{IDLE_HINT}</p>
+      <p className="sa-muted sa-join-msg">{IDLE_HINT}</p>
     );
 
   if (loaded && loadError && !hosts.length) {
@@ -229,32 +258,66 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
           <h4 id="sa-join-title">Join a shared agent</h4>
           <p className="sa-muted">
             {loaded
-              ? "Ask the other PC for an invite link (Share my agent → Generate invite link), paste it here, and chat with its agent. Pasting the whole message it came in is fine."
+              ? "Paste the invite link from the other PC. Pasting the whole message it came in is fine."
               : "Loading…"}
           </p>
           {joinForm}
           {joinMessage}
+          <div className="sa-join-how">
+            <span>
+              <b>Where’s the link?</b> On the other PC: Shared Agent → Share my agent → Invite.
+            </span>
+            <span>
+              <b>After joining</b> you can chat here, or use its agent from{" "}
+              <code className="sa-code">kai claude</code> in any tab.
+            </span>
+          </div>
         </div>
       </div>
     );
   }
+
+  const host = hosts.find((h) => h.id === activeId) ?? null;
 
   return (
     <div className="sa-receive">
       {/* Every PC already joined, with the tokens used through it, and a box to join another */}
       <aside className="sa-rail" aria-labelledby="sa-join-title">
         <div className="sa-rail-head">
-          <h4 id="sa-join-title">PCs you joined</h4>
+          <h4 id="sa-join-title">Joined PCs</h4>
           <span className="sa-badge">{hosts.length}</span>
+          <span className="sa-grow" />
+          <button
+            type="button"
+            className={`btn btn-secondary btn-small${joinOpen ? " is-on" : ""}`}
+            aria-expanded={joinOpen}
+            aria-controls="sa-join-pop"
+            title="Join another PC with an invite link"
+            onClick={() => setJoinOpen((o) => !o)}
+          >
+            <Plus size={13} aria-hidden="true" />
+            <span>Join</span>
+          </button>
         </div>
-        {joinForm}
-        {joinMessage}
+        {joinOpen && (
+          <div className="sa-join-pop" id="sa-join-pop">
+            {joinForm}
+            {joinMessage}
+          </div>
+        )}
+        {railError && (
+          <p className="error-text sa-rail-msg" role="alert">
+            {railError}
+          </p>
+        )}
         <ul className="sa-hosts" aria-label="Joined PCs">
           {hosts.map((h) => {
             const pill = hostStatusPill(h);
-            const agents = h.agents.filter((a) => a.available);
             return (
-              <li key={h.id} className={`sa-host ${h.id === activeId ? "is-active" : ""}`}>
+              <li
+                key={h.id}
+                className={`sa-host${h.id === activeId ? " is-active" : ""}${h.connected ? "" : " is-gone"}`}
+              >
                 <button
                   type="button"
                   className="sa-host-select"
@@ -264,40 +327,31 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
                 >
                   <span className={`sa-dot sa-dot-${pill.tone}`} aria-hidden="true" />
                   <span className="sa-host-main">
-                    <strong>{h.name}</strong>
-                    <span className="sa-muted">
-                      {h.address}
-                      {h.internet ? " · internet" : ""} · {pill.label}
+                    <span className="sa-host-name">
+                      <strong>{h.name}</strong>
+                      {h.terminal && (
+                        <span className="sa-badge sa-badge-ok" title="The terminal uses this PC">
+                          <SquareTerminal size={10} aria-hidden="true" /> terminal
+                        </span>
+                      )}
                     </span>
-                    {h.safetyCode && (
-                      <span
-                        className="sa-muted sa-safety"
-                        title="End-to-end encrypted. This code should match the one on the host's Share screen."
-                      >
-                        Safety code <code>{h.safetyCode}</code>
-                      </span>
-                    )}
                     <span className="sa-muted">
-                      {agents.length ? `${agents.map((a) => a.name).join(", ")} · ` : ""}
-                      <span className="sa-tokens" title={tokenBreakdown(h.usage)}>
-                        <b>{tokensUsed(h.usage)}</b> tokens used
-                      </span>
+                      {!h.connected
+                        ? "removed you"
+                        : `${h.internet ? "internet" : h.address}${pill.tone === "ok" ? "" : ` · ${pill.label.toLowerCase()}`} · `}
+                      {h.connected && (
+                        <span className="sa-tokens" title={tokenBreakdown(h.usage)}>
+                          <b>{tokensUsed(h.usage)}</b> tokens
+                        </span>
+                      )}
                     </span>
                   </span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-small sa-danger sa-leave"
-                  onClick={() => void onLeave(h.id)}
-                  onBlur={() => setLeaving((l) => (l === h.id ? null : l))}
-                  aria-label={`${leaving === h.id ? "Confirm leaving" : "Leave"} ${h.name}`}
-                >
-                  {leaving === h.id ? "Confirm leave" : "Leave"}
                 </button>
               </li>
             );
           })}
         </ul>
+        <TerminalStatus hosts={hosts} onOff={() => void setTerminal(null)} busy={termBusy} />
       </aside>
 
       {poppedOut ? (
@@ -321,6 +375,65 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
           hostId={activeId}
           initial={restored.snapshot}
           onBusyChange={setBusy}
+          onMenuClose={() => setLeaving(null)}
+          bar={
+            host && (
+              <div className="sa-chat-bar">
+                <label
+                  className="sa-chat-bar-term"
+                  title={
+                    host.connected
+                      ? "While on, kai claude and kai opencode in any Kai Terminal tab use this PC's agents. Stays on until you switch it off."
+                      : "This PC removed you. Join it again to use it in the terminal."
+                  }
+                >
+                  <span className="sa-switch">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label={`Use ${host.name} in the terminal`}
+                      checked={host.terminal}
+                      disabled={!host.connected || termBusy}
+                      onChange={(e) => void setTerminal(e.target.checked ? host.id : null)}
+                    />
+                    <span aria-hidden="true" />
+                  </span>
+                  Use in terminal
+                </label>
+                {host.safetyCode && (
+                  <span
+                    className="sa-safety"
+                    title="End-to-end encrypted. This code should match the one on the host's Share screen."
+                  >
+                    <Lock size={11} aria-hidden="true" /> Encrypted · code{" "}
+                    <code className="sa-code">{host.safetyCode}</code>
+                  </span>
+                )}
+                <span className="sa-grow" />
+                <span>Read-only on the host</span>
+              </div>
+            )
+          }
+          menuItems={(close) =>
+            host && (
+              <>
+                <span className="sa-menu-info" title={tokenBreakdown(host.usage)}>
+                  Usage: {tokensUsed(host.usage)} tokens · {formatCost(host.usage.costUsd)}
+                </span>
+                <MenuDivider />
+                <MenuItem
+                  danger
+                  ariaLabel={`${leaving === host.id ? "Confirm leaving" : "Leave"} ${host.name}`}
+                  onClick={() => {
+                    if (leaving === host.id) close();
+                    void onLeave(host.id);
+                  }}
+                >
+                  {leaving === host.id ? "Confirm leave" : `Leave ${host.name}…`}
+                </MenuItem>
+              </>
+            )
+          }
           actions={({ busy: chatBusy, snapshot: s }) =>
             isTauriAvailable() ? (
               <button
@@ -340,6 +453,54 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
           }
         />
       )}
+    </div>
+  );
+};
+
+/** Which PC the terminal uses right now, and a way to switch it off. */
+const TerminalStatus: FC<{ hosts: JoinedHost[]; onOff: () => void; busy: boolean }> = ({
+  hosts,
+  onOff,
+  busy,
+}) => {
+  const host = hosts.find((h) => h.terminal);
+  if (!host) {
+    return (
+      <p className="sa-muted sa-term-hint">
+        <SquareTerminal size={12} aria-hidden="true" />
+        <span>
+          Switch on <b>Use in terminal</b> for a PC and <code className="sa-code">kai claude</code>{" "}
+          in any tab uses its agents.
+        </span>
+      </p>
+    );
+  }
+  const agents = host.agents.filter((a) => a.available);
+  return (
+    <div className="sa-term-status" role="status" aria-label="Terminal uses a shared PC">
+      <span className="sa-term-status-head">
+        <span className="sa-dot sa-dot-ok sa-dot-live" aria-hidden="true" />
+        <strong>Terminal uses {host.name}</strong>
+        <button
+          type="button"
+          className="btn btn-secondary btn-small sa-ghost"
+          onClick={onOff}
+          disabled={busy}
+        >
+          Turn off
+        </button>
+      </span>
+      <span className="sa-muted">
+        {(agents.length ? agents.map((a) => `kai ${a.id}`) : ["kai claude", "kai opencode"]).map(
+          (cmd, i) => (
+            <span key={cmd}>
+              {i > 0 ? " · " : ""}
+              <code className="sa-code">{cmd}</code>
+            </span>
+          )
+        )}{" "}
+        in any tab · <code className="sa-code">/attach</code> sends a file
+      </span>
     </div>
   );
 };

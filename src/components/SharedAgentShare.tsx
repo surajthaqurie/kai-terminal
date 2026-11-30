@@ -1,14 +1,18 @@
-import { FC, useCallback, useEffect, useRef, useState } from "react";
+import { FC, ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
-  ChevronDown,
   CircleAlert,
   CircleCheck,
   Copy,
   Globe,
+  Lock,
   Play,
   Share2,
+  ShieldAlert,
+  ShieldCheck,
   Square,
+  Trash2,
+  X,
 } from "lucide-react";
 import {
   INVITE_MINUTES,
@@ -16,16 +20,19 @@ import {
   MIN_SHARE_PORT,
   parseSharePort,
   totalTokens,
+  type FirewallStatus,
   type InviteMinutes,
   type ShareDevice,
   type ShareAddress,
   type ShareStatus,
 } from "../core/sharedAgent/types";
 import {
+  allowFirewall,
   cancelInvite,
   checkPort,
   createInvite,
   disconnectDevice,
+  getFirewallStatus,
   getShareStatus,
   onSharedAgentEvent,
   peekShareStatus,
@@ -48,10 +55,12 @@ import {
   tokensUsed,
 } from "./sharedAgentViewModel";
 import { DevicePermissions, DeviceUsage } from "./SharedAgentDevice";
+import { MenuDivider, MenuItem, SharedAgentMenu } from "./SharedAgentMenu";
 import { SharedAgentProviders } from "./SharedAgentProviders";
 
 type DetailPanel = "usage" | "permissions";
 type DeviceFilter = "all" | "active" | "disconnected";
+type ShareTab = "invite" | "agents" | "pcs" | "network";
 
 const MINUTE_LABELS: Record<InviteMinutes, string> = {
   5: "5 minutes",
@@ -98,7 +107,10 @@ const useCopy = () => {
   return { copied, copy, reset: () => setCopied(null) };
 };
 
-/** "Share my agent": turn sharing on, pick agents, invite PCs, watch who is using them. */
+/**
+ * "Share my agent": turn sharing on, then one status line and four tabs (Invite,
+ * Agents, Connected PCs, Network) so only one part shows at a time.
+ */
 export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
   const [share, setShare] = useState<ShareStatus | null>(peekShareStatus);
   const [error, setError] = useState<string | null>(null);
@@ -106,7 +118,7 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
   const [minutes, setMinutes] = useState<InviteMinutes>(15);
   const [invite, setInvite] = useState<ShownInvite | null>(null);
   const [tunnelInput, setTunnelInput] = useState("");
-  const [netOpen, setNetOpen] = useState(false);
+  const [tab, setTab] = useState<ShareTab>("invite");
   const [now, setNow] = useState(() => Date.now());
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [detail, setDetail] = useState<{ id: string; panel: DetailPanel } | null>(null);
@@ -115,6 +127,7 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
   const [portNote, setPortNote] = useState<PortNote>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { copied, copy, reset: resetCopied } = useCopy();
+  const firewall = useFirewall(share?.enabled ? (share.listening?.port ?? null) : null);
 
   const apply = useCallback((res: SharedResult<ShareStatus>): boolean => {
     if (!res.ok) {
@@ -169,6 +182,11 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
       clearInterval(tick);
     };
   }, [active, share?.enabled, refresh]);
+
+  // A PC that was removed takes its open Usage / Agent settings panel with it.
+  useEffect(() => {
+    if (detail && share && !share.devices.some((d) => d.id === detail.id)) setDetail(null);
+  }, [share, detail]);
 
   // An invite that is gone from the host's list was used, cancelled or expired.
   useEffect(() => {
@@ -263,8 +281,16 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
     apply(await fn());
   };
 
-  const toggleDetail = (id: string, panel: DetailPanel) =>
-    setDetail((d) => (d?.id === id && d.panel === panel ? null : { id, panel }));
+  const removeAllDisconnected = async () => {
+    const gone = share?.devices.filter((d) => d.state === "disconnected") ?? [];
+    setBusy(true);
+    for (const d of gone) {
+      if (!apply(await removeDevice(d.id))) break;
+    }
+    setBusy(false);
+  };
+
+  const openDetail = (id: string, panel: DetailPanel) => setDetail({ id, panel });
 
   if (!share) {
     return (
@@ -277,10 +303,104 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
   }
 
   const on = share.enabled;
+  const errorLine = error && (
+    <p className="error-text sa-line sa-share-error" role="alert">
+      {error}
+    </p>
+  );
+  const portValue = parseSharePort(portText);
+  const portInvalid = portText.trim() !== "" && portValue === null;
+  const portNoteLine = (portInvalid || portNote) && (
+    <span
+      id="sa-port-note"
+      className={`sa-port-note sa-port-note-${portInvalid ? "bad" : portNote!.tone}`}
+      role={portInvalid || portNote?.tone === "bad" ? "alert" : "status"}
+    >
+      {portInvalid || portNote?.tone === "bad" ? (
+        <CircleAlert size={13} aria-hidden="true" />
+      ) : portNote?.tone === "ok" ? (
+        <CircleCheck size={13} aria-hidden="true" />
+      ) : null}
+      {portInvalid
+        ? `Use a port number from ${MIN_SHARE_PORT} to ${MAX_SHARE_PORT}.`
+        : portNote!.text}
+    </span>
+  );
+
+  // Off: one card with the port and Start sharing. Nothing else until it is on.
+  if (!on) {
+    return (
+      <div className="sa-share is-off">
+        {errorLine}
+        <section className="sa-off-card" aria-labelledby="sa-sharing-title">
+          <span className="sa-off-icon" aria-hidden="true">
+            <Share2 size={20} />
+          </span>
+          <h4 id="sa-sharing-title">Share your agents</h4>
+          <p className="sa-muted">
+            Let PCs on your network chat with your agents on this PC. Turns off when Kai restarts.
+          </p>
+          <div className="sa-off-start">
+            <label
+              htmlFor="sa-port"
+              className="sa-field-label"
+              title="Other PCs connect to this port. Kai checks it is free before it starts, and releases it when you stop."
+            >
+              Port
+            </label>
+            <input
+              id="sa-port"
+              className="text-input sa-mono sa-port-input"
+              inputMode="numeric"
+              aria-invalid={portInvalid}
+              aria-describedby="sa-port-note"
+              value={portText}
+              disabled={busy}
+              onChange={(e) => {
+                setPortText(e.target.value.replace(/[^0-9]/g, "").slice(0, 5));
+                setPortNote(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && portValue !== null && !busy) void start();
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void start()}
+              disabled={busy || portValue === null}
+            >
+              <Play size={13} aria-hidden="true" />
+              Start sharing
+            </button>
+          </div>
+          {portNoteLine}
+          <div className="sa-off-foot">
+            <span>
+              <Lock size={12} aria-hidden="true" />
+              Read-only: PCs chat in an empty folder, with no access to your files, commands or MCP
+              tools.
+            </span>
+            <span>
+              <ShieldCheck size={12} aria-hidden="true" />
+              End-to-end encrypted, with a safety code to compare.
+            </span>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   const tunnelText = tunnelInput.trim();
   const tunnelInvalid = tunnelText !== "" && parsePublicUrl(tunnelText) === null;
-  const noAddress = on && share.listening !== null && share.listening.urls.length === 0;
+  const addresses = addressesOf(share);
+  const primary = addresses[0];
+  const sharePort = share.listening?.port ?? share.port;
+  const noAddress = share.listening !== null && share.listening.urls.length === 0;
   const connectedCount = share.devices.filter((d) => d.state === "connected").length;
+  const activeCount = share.devices.filter((d) => d.state !== "disconnected").length;
+  const disconnectedCount = share.devices.length - activeCount;
+  const sharedAgents = share.agents.filter((a) => a.available && a.enabled).length;
   const allTokens = share.devices.reduce((n, d) => n + totalTokens(d.usage), 0);
   const maxTokens = Math.max(1, ...share.devices.map((d) => totalTokens(d.usage)));
   const shownDevices = share.devices.filter((d) =>
@@ -291,245 +411,96 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
         : d.state === "disconnected"
   );
   const inviteLeft = invite?.expiresAt != null ? (invite.expiresAt - now) / 1000 : 0;
-  const portValue = parseSharePort(portText);
-  const portInvalid = portText.trim() !== "" && portValue === null;
+  const netWarnings = (firewall.blocked ? 1 : 0) + (noAddress ? 1 : 0);
+  const detailDevice = detail ? share.devices.find((d) => d.id === detail.id) : undefined;
 
-  const agentsCard = (
-    <SharedAgentProviders
-      share={share}
-      onToggle={(id, enabled) => void run(() => setAgentShared(id, enabled))}
-      onModel={(id, model) => void run(() => setAgentModel(id, model))}
-    />
-  );
+  const tabs: { id: ShareTab; label: string; extra?: ReactNode }[] = [
+    { id: "invite", label: "Invite" },
+    { id: "agents", label: "Agents", extra: <span className="sa-count">{sharedAgents}</span> },
+    {
+      id: "pcs",
+      label: "Connected PCs",
+      extra: (
+        <>
+          <span className="sa-count">{share.devices.length}</span>
+          {share.runs.length > 0 && (
+            <span className="sa-dot sa-dot-ok sa-dot-live" title="An agent is running" />
+          )}
+        </>
+      ),
+    },
+    {
+      id: "network",
+      label: "Network",
+      extra:
+        netWarnings > 0 ? (
+          <span className="sa-count is-warn" title="Something here needs a look">
+            {netWarnings}
+          </span>
+        ) : undefined,
+    },
+  ];
 
   return (
-    <div className="sa-share">
-      {error && (
-        <p className="error-text sa-line" role="alert">
-          {error}
-        </p>
-      )}
+    <div className="sa-share is-on">
+      {errorLine}
 
-      {/* Status: one switch, the addresses PCs join through, and a glance at use. */}
-      <section className={`sa-hero${on ? "" : " is-off"}`} aria-labelledby="sa-sharing-title">
-        <span className="sa-hero-icon" aria-hidden="true">
-          <Share2 size={18} />
-        </span>
-        <div className="sa-hero-main">
+      {/* One status line: state, the address, a glance at use, and Stop. */}
+      <section className="sa-status" aria-labelledby="sa-sharing-title">
+        <span className="sa-dot sa-dot-ok sa-dot-live" aria-hidden="true" />
+        <div className="sa-status-who">
           <h4 id="sa-sharing-title">
-            Sharing is {on ? "on" : "off"}
-            {on && (
-              <span className="sa-badge sa-badge-ok">
-                <span className="sa-dot sa-dot-ok sa-dot-live" aria-hidden="true" /> Live
+            Sharing is on <span className="sa-badge sa-badge-ok">Live</span>
+          </h4>
+          <span className="sa-muted">
+            {share.publicUrl ? "Same network + internet" : "Same network only"}
+            {share.safetyCode && (
+              <span title="Every chat is end-to-end encrypted. A joined PC shows this same code: compare them to be sure no one is in between.">
+                {" "}
+                · safety code <code className="sa-code">{share.safetyCode}</code>
               </span>
             )}
-          </h4>
-          {on && share.listening ? (
-            share.listening.urls.length ? (
-              <>
-                <span className="sa-muted">
-                  PCs with an invite can chat with your agents ·{" "}
-                  {share.publicUrl ? "same network + internet" : "same-network only"}
-                </span>
-                <ShareAddresses
-                  addresses={addressesOf(share)}
-                  publicUrl={share.publicUrl}
-                  copied={copied}
-                  onCopy={(key, value) => void copy(key, value)}
-                />
-                {share.safetyCode && (
-                  <span
-                    className="sa-muted sa-safety"
-                    title="Every chat is end-to-end encrypted. A joined PC shows this same code: compare them to be sure no one is in between."
-                  >
-                    End-to-end encrypted · safety code <code>{share.safetyCode}</code>
-                  </span>
-                )}
-              </>
-            ) : (
-              <span className="sa-muted">
-                Listening on port {share.listening.port}, but no network address was found.
-              </span>
-            )
-          ) : (
-            <span className="sa-muted">
-              Let PCs on your network chat with your agents. Stays off when Kai restarts.
-            </span>
-          )}
+          </span>
         </div>
-        {on && (
-          <div className="sa-hero-stats">
-            <div>
-              <b>{connectedCount}</b>
-              <span>connected</span>
-            </div>
-            <div>
-              <b>{share.runs.length}</b>
-              <span>running now</span>
-            </div>
-            <div title={`${allTokens.toLocaleString("en-US")} tokens`}>
-              <b>{formatCompact(allTokens)}</b>
-              <span>tokens used</span>
-            </div>
-          </div>
-        )}
-        <label
-          className="sa-hero-port"
-          title={
-            on
-              ? "Stop sharing to change the port. It is released as soon as sharing stops."
-              : "Other PCs connect to this port. Kai checks it is free before it starts, and releases it when you stop."
-          }
-        >
-          <span className="sa-field-label">Port</span>
-          <input
-            id="sa-port"
-            className="text-input sa-mono sa-port-input"
-            inputMode="numeric"
-            aria-label="Port"
-            aria-invalid={portInvalid}
-            aria-describedby="sa-port-note"
-            value={on ? String(share.listening?.port ?? share.port) : portText}
-            disabled={on || busy}
-            onChange={(e) => {
-              setPortText(e.target.value.replace(/[^0-9]/g, "").slice(0, 5));
-              setPortNote(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !on && portValue !== null && !busy) void start();
-            }}
-          />
-        </label>
-        {on ? (
-          <button
-            type="button"
-            className="btn btn-secondary sa-danger"
-            onClick={() => void stop()}
-            disabled={busy}
-          >
-            <Square size={13} aria-hidden="true" />
-            Stop sharing
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => void start()}
-            disabled={busy || portValue === null}
-          >
-            <Play size={13} aria-hidden="true" />
-            Start sharing
-          </button>
-        )}
-        {(portInvalid || portNote) && (
-          <span
-            id="sa-port-note"
-            className={`sa-hero-note sa-port-note sa-port-note-${portInvalid ? "bad" : portNote!.tone}`}
-            role={portInvalid || portNote?.tone === "bad" ? "alert" : "status"}
-          >
-            {portInvalid || portNote?.tone === "bad" ? (
-              <CircleAlert size={13} aria-hidden="true" />
-            ) : portNote?.tone === "ok" ? (
-              <CircleCheck size={13} aria-hidden="true" />
-            ) : null}
-            {portInvalid
-              ? `Use a port number from ${MIN_SHARE_PORT} to ${MAX_SHARE_PORT}.`
-              : portNote!.text}
+        {primary && (
+          <span className="sa-status-addr" title="This PC's address on your network">
+            <code>{hostOf(primary.url)}</code>
+            <button
+              type="button"
+              className="sa-addr-copy"
+              aria-label={`Copy ${primary.url}`}
+              title="Copy"
+              onClick={() => void copy("status", primary.url)}
+            >
+              {copied === "status" ? <Check size={12} /> : <Copy size={12} />}
+            </button>
           </span>
         )}
-      </section>
-
-      {/* Invites: only while sharing. One line: title, expiry, generate. */}
-      {on && (
-        <section className="sa-card sa-invite-card" aria-labelledby="sa-invite-title">
-          <div className="sa-invite-part">
-            <div className="sa-invite-row sa-invite-line">
-              <h4 id="sa-invite-title" className="sa-card-title">
-                Invite a PC
-              </h4>
-              <label htmlFor="sa-expiry" className="sa-field-label">
-                expires in
-              </label>
-              <select
-                id="sa-expiry"
-                className="select-input sa-expiry-select"
-                aria-label="Invite expires after"
-                value={minutes}
-                onChange={(e) => setMinutes(Number(e.target.value) as InviteMinutes)}
-              >
-                {INVITE_MINUTES.map((m) => (
-                  <option key={m} value={m}>
-                    {MINUTE_LABELS[m]}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="btn btn-primary sa-invite-generate"
-                onClick={() => void makeInvite()}
-                disabled={busy}
-              >
-                Generate invite link
-              </button>
-            </div>
-            {invite && (
-              <div className="sa-invite-box">
-                {(
-                  [
-                    ["lan", invite.link, "LAN"],
-                    ...(invite.internetLink
-                      ? [["internet", invite.internetLink, "WEB"] as const]
-                      : []),
-                  ] as const
-                ).map(([kind, text, tag]) => (
-                  <div key={kind} className="sa-link-line">
-                    <span className={`sa-badge ${kind === "internet" ? "sa-badge-accent" : ""}`}>
-                      {tag}
-                    </span>
-                    <code
-                      className="sa-invite-link"
-                      aria-label={kind === "lan" ? "Invite link" : "Internet invite link"}
-                    >
-                      {text}
-                    </code>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-small"
-                      aria-label={kind === "internet" ? "Copy internet link" : "Copy invite link"}
-                      onClick={() => void copy(kind, text)}
-                    >
-                      {copied === kind ? <Check size={13} /> : <Copy size={13} />}
-                    </button>
-                  </div>
-                ))}
-                {invite.totalSeconds !== null && (
-                  <div className="sa-countdown" aria-hidden="true">
-                    <i
-                      style={{
-                        width: `${Math.max(0, Math.min(1, inviteLeft / invite.totalSeconds)) * 100}%`,
-                      }}
-                    />
-                  </div>
-                )}
-                <div className="sa-row">
-                  <span className="sa-muted">
-                    {invite.expiresAt === null
-                      ? "Shown once · works once · valid until you cancel it or stop sharing"
-                      : `Shown once · works once · expires in ${formatCountdown(inviteLeft)}`}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-small sa-danger"
-                    onClick={() => void run(() => cancelInvite(invite.id))}
-                  >
-                    Cancel invite
-                  </button>
-                </div>
-              </div>
-            )}
+        <div className="sa-status-stats">
+          <div>
+            <b>{connectedCount}</b>
+            <span>connected</span>
           </div>
-        </section>
-      )}
+          <div>
+            <b>{share.runs.length}</b>
+            <span>running</span>
+          </div>
+          <div title={`${allTokens.toLocaleString("en-US")} tokens`}>
+            <b>{formatCompact(allTokens)}</b>
+            <span>tokens</span>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="btn btn-secondary sa-danger"
+          onClick={() => void stop()}
+          disabled={busy}
+          title="Stop sharing. The port is released at once."
+        >
+          <Square size={12} aria-hidden="true" />
+          Stop sharing
+        </button>
+      </section>
 
       {noAddress && (
         <p className="sa-notice sa-notice-warn" role="alert">
@@ -537,268 +508,629 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
         </p>
       )}
 
-      {on && (
-        <div className="sa-share-grid">
-          <div className="sa-col">
-            {agentsCard}
+      <div className="sa-subtabs" role="tablist" aria-label="Sharing">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            id={`sa-tab-${t.id}`}
+            aria-selected={tab === t.id}
+            aria-controls={`sa-pane-${t.id}`}
+            className={tab === t.id ? "active" : ""}
+            onClick={() => setTab(t.id)}
+          >
+            {t.label}
+            {t.extra}
+          </button>
+        ))}
+      </div>
 
-            <details
-              className="sa-card sa-fold"
-              open={netOpen}
-              onToggle={(e) => setNetOpen(e.currentTarget.open)}
+      {/* Every pane stays mounted, so an invite or a half-typed address survives a tab switch. */}
+      <div
+        className="sa-pane"
+        role="tabpanel"
+        id="sa-pane-invite"
+        aria-labelledby="sa-tab-invite"
+        hidden={tab !== "invite"}
+      >
+        <div className="sa-pane-inner">
+          <section className="sa-card sa-invite-gen" aria-labelledby="sa-invite-title">
+            <div className="sa-grow">
+              <h4 id="sa-invite-title">Invite a PC</h4>
+              <p className="sa-muted">
+                Each link works once. Send it to the other PC, which pastes it under “Use a shared
+                agent”.
+              </p>
+            </div>
+            <select
+              id="sa-expiry"
+              className="select-input sa-expiry-select"
+              aria-label="Invite expires after"
+              value={minutes}
+              onChange={(e) => setMinutes(Number(e.target.value) as InviteMinutes)}
             >
-              <summary>
-                <h4 id="sa-internet-title" className="sa-card-title">
-                  Internet access
-                </h4>
-                <span
-                  className={`sa-badge ${share.publicUrl ? "sa-badge-ok" : ""}`}
-                  title={
-                    share.publicUrl
-                      ? "PCs outside your network can join through your tunnel address."
-                      : "Only PCs on your own network (same Wi-Fi or LAN) can join."
-                  }
-                >
-                  {share.publicUrl ? "Enabled" : "LAN only"}
-                </span>
-                <ChevronDown size={14} className="sa-fold-chev" aria-hidden="true" />
-              </summary>
-              {share.publicUrl ? (
-                <>
-                  <div className="sa-row">
-                    <code className="sa-tunnel-url">{share.publicUrl}</code>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-small sa-danger"
-                      onClick={() => void removeTunnel()}
-                      disabled={busy}
-                    >
-                      Turn off
-                    </button>
-                  </div>
-                  <span className="sa-muted">
-                    PCs outside your network can join through this address with an invite link. If
-                    the tunnel restarts with a new address, paste the new one.
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="sa-muted">
-                    Optional. Right now only PCs on your own network (same Wi-Fi or LAN) can join.
-                    To let PCs outside your network join, point any HTTPS tunnel or reverse proxy at
-                    port <code>{share.listening?.port ?? 8765}</code> on this PC and paste its
-                    public https address here. Kai never starts a tunnel for you.
-                  </span>
-                  <form
-                    className="sa-invite-row"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void saveTunnel();
-                    }}
-                  >
-                    <input
-                      className="text-input sa-grow sa-mono"
-                      aria-label="Tunnel address"
-                      placeholder="https://my-pc.example.com"
-                      value={tunnelInput}
-                      aria-invalid={tunnelInvalid}
-                      aria-describedby={tunnelInvalid ? "sa-tunnel-error" : undefined}
-                      onChange={(e) => setTunnelInput(e.target.value)}
-                    />
-                    <button
-                      type="submit"
-                      className="btn btn-secondary"
-                      disabled={busy || !tunnelText || tunnelInvalid}
-                    >
-                      Use address
-                    </button>
-                  </form>
-                  {tunnelInvalid && (
-                    <span id="sa-tunnel-error" className="error-text sa-line">
-                      Use the tunnel&apos;s https address with nothing after the host name, e.g.
-                      https://my-pc.example.com
-                    </span>
-                  )}
-                </>
-              )}
-            </details>
-          </div>
+              {INVITE_MINUTES.map((m) => (
+                <option key={m} value={m}>
+                  {MINUTE_LABELS[m]}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void makeInvite()}
+              disabled={busy}
+            >
+              Generate link
+            </button>
+          </section>
 
-          <section className="sa-card sa-devices" aria-labelledby="sa-devices-title">
-            <div className="sa-card-head">
-              <h4 id="sa-devices-title" className="sa-card-title">
-                Connected PCs
-              </h4>
-              <span className="sa-badge">{share.devices.length}</span>
-              {share.devices.length > 0 && (
-                <div className="sa-filter" role="group" aria-label="Show PCs">
-                  {(
-                    [
-                      ["all", "All"],
-                      ["active", "Active"],
-                      ["disconnected", "Disconnected"],
-                    ] as const
-                  ).map(([f, label]) => (
-                    <button
-                      key={f}
-                      type="button"
-                      aria-pressed={filter === f}
-                      className={filter === f ? "active" : ""}
-                      onClick={() => setFilter(f)}
-                    >
-                      {label}
-                    </button>
-                  ))}
+          {invite && (
+            <section className="sa-card sa-invite-out" aria-label="Your invite">
+              <div className="sa-row">
+                <span className="sa-label">Your invite</span>
+                <span className="sa-muted">
+                  {invite.expiresAt === null
+                    ? "no time limit"
+                    : `expires in ${formatCountdown(inviteLeft)}`}
+                </span>
+              </div>
+              {(
+                [
+                  ["lan", invite.link, "LAN"],
+                  ...(invite.internetLink
+                    ? [["internet", invite.internetLink, "WEB"] as const]
+                    : []),
+                ] as const
+              ).map(([kind, text, tag]) => (
+                <div key={kind} className="sa-link-line">
+                  <span className={`sa-badge ${kind === "internet" ? "sa-badge-accent" : ""}`}>
+                    {tag}
+                  </span>
+                  <code
+                    className="sa-invite-link"
+                    aria-label={kind === "lan" ? "Invite link" : "Internet invite link"}
+                  >
+                    {text}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-small"
+                    aria-label={kind === "internet" ? "Copy internet link" : "Copy invite link"}
+                    onClick={() => void copy(kind, text)}
+                  >
+                    {copied === kind ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{copied === kind ? "Copied" : "Copy"}</span>
+                  </button>
+                </div>
+              ))}
+              {invite.totalSeconds !== null && (
+                <div className="sa-countdown" aria-hidden="true">
+                  <i
+                    style={{
+                      width: `${Math.max(0, Math.min(1, inviteLeft / invite.totalSeconds)) * 100}%`,
+                    }}
+                  />
                 </div>
               )}
-            </div>
+              <div className="sa-row">
+                <span className="sa-muted">
+                  {invite.expiresAt === null
+                    ? "Shown once · works once · valid until you cancel it or stop sharing"
+                    : "Shown once · works once"}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-small sa-ghost sa-danger"
+                  onClick={() => void run(() => cancelInvite(invite.id))}
+                >
+                  Cancel invite
+                </button>
+              </div>
+            </section>
+          )}
 
-            {share.runs.length > 0 && (
-              <div className="sa-runs" aria-label="Live runs">
-                {share.runs.map((r) => (
-                  <div key={r.id} className="sa-run">
-                    <span className="sa-dot sa-dot-ok sa-dot-live" aria-hidden="true" />
-                    <span className="sa-grow">
-                      <strong>{r.deviceName}</strong> is running <code>{r.agent}</code>
-                    </span>
-                    <span className="sa-mono">{formatAgo(r.startedAt, now)}</span>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-small sa-danger"
-                      onClick={() => void run(() => stopHostRun(r.id))}
-                    >
-                      <Square size={11} />
-                      <span>Stop</span>
-                    </button>
-                  </div>
+          <ol className="sa-steps" aria-label="How to invite a PC">
+            <li className="sa-card">
+              <em>1</em>
+              <b>Generate</b>
+              <span className="sa-muted">Pick how long the link lasts.</span>
+            </li>
+            <li className="sa-card">
+              <em>2</em>
+              <b>Send</b>
+              <span className="sa-muted">Chat, email: anything works.</span>
+            </li>
+            <li className="sa-card">
+              <em>3</em>
+              <b>Compare</b>
+              <span className="sa-muted">The safety codes on both PCs should match.</span>
+            </li>
+          </ol>
+        </div>
+      </div>
+
+      <div
+        className="sa-pane"
+        role="tabpanel"
+        id="sa-pane-agents"
+        aria-labelledby="sa-tab-agents"
+        hidden={tab !== "agents"}
+      >
+        <div className="sa-pane-inner">
+          <SharedAgentProviders
+            share={share}
+            onToggle={(id, enabled) => void run(() => setAgentShared(id, enabled))}
+            onModel={(id, model) => void run(() => setAgentModel(id, model))}
+          />
+        </div>
+      </div>
+
+      <div
+        className="sa-pane"
+        role="tabpanel"
+        id="sa-pane-pcs"
+        aria-labelledby="sa-tab-pcs"
+        hidden={tab !== "pcs"}
+      >
+        <section className="sa-devices" aria-label="Connected PCs">
+          {share.devices.length > 0 && (
+            <div className="sa-toolbar">
+              <div className="sa-filter" role="group" aria-label="Show PCs">
+                {(
+                  [
+                    ["all", "All", share.devices.length],
+                    ["active", "Active", activeCount],
+                    ["disconnected", "Disconnected", disconnectedCount],
+                  ] as const
+                ).map(([f, label, n]) => (
+                  <button
+                    key={f}
+                    type="button"
+                    aria-pressed={filter === f}
+                    className={filter === f ? "active" : ""}
+                    onClick={() => setFilter(f)}
+                  >
+                    {label} <span className="sa-filter-n">{n}</span>
+                  </button>
                 ))}
               </div>
-            )}
+              <span className="sa-grow" />
+              {disconnectedCount > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-small sa-ghost sa-danger"
+                  onClick={() => {
+                    if (confirmRemove !== "__all__") setConfirmRemove("__all__");
+                    else {
+                      setConfirmRemove(null);
+                      void removeAllDisconnected();
+                    }
+                  }}
+                  onBlur={() => setConfirmRemove((c) => (c === "__all__" ? null : c))}
+                  disabled={busy}
+                  title="Forget every disconnected PC and its history"
+                >
+                  <Trash2 size={12} aria-hidden="true" />
+                  {confirmRemove === "__all__"
+                    ? `Confirm: remove ${disconnectedCount}`
+                    : `Clear disconnected (${disconnectedCount})`}
+                </button>
+              )}
+            </div>
+          )}
 
-            {shownDevices.length ? (
-              <div className="sa-device-list">
+          {share.runs.map((r) => (
+            <div key={r.id} className="sa-run" aria-label="Live run">
+              <span className="sa-dot sa-dot-ok sa-dot-live" aria-hidden="true" />
+              <span className="sa-grow">
+                <strong>{r.deviceName}</strong> is running{" "}
+                <code className="sa-code">{r.agent}</code> ·{" "}
+                <span className="sa-mono">{formatAgo(r.startedAt, now)}</span>
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-small sa-danger"
+                onClick={() => void run(() => stopHostRun(r.id))}
+              >
+                <Square size={11} />
+                <span>Stop</span>
+              </button>
+            </div>
+          ))}
+
+          {shownDevices.length ? (
+            <div className={`sa-pcs${detailDevice ? " has-drawer" : ""}`}>
+              <div className="sa-card sa-list sa-device-list">
                 {shownDevices.map((d) => {
                   const pill = deviceTone(d);
-                  const open = detail?.id === d.id ? detail.panel : null;
                   const tokens = totalTokens(d.usage);
+                  const gone = d.state === "disconnected";
+                  const selected = detail?.id === d.id;
                   return (
-                    <article key={d.id} className="sa-device" aria-label={d.name}>
-                      <div className="sa-device-main">
+                    <article
+                      key={d.id}
+                      className={`sa-device${selected ? " is-selected" : ""}${gone ? " is-gone" : ""}`}
+                      aria-label={d.name}
+                    >
+                      <button
+                        type="button"
+                        className="sa-device-open"
+                        aria-expanded={selected}
+                        title={`Agent settings and usage for ${d.name}`}
+                        onClick={() =>
+                          selected
+                            ? setDetail(null)
+                            : openDetail(d.id, gone ? "usage" : "permissions")
+                        }
+                      >
                         <span className="sa-avatar" aria-hidden="true">
                           {initials(d.name)}
                           <span className={`sa-dot sa-dot-${pill.tone}`} />
                         </span>
-                        <div className="sa-device-who">
-                          <strong>
-                            {d.name}{" "}
+                        <span className="sa-device-who">
+                          <span className="sa-device-name">
+                            <strong>{d.name}</strong>
                             <span className={`sa-badge sa-badge-${pill.tone}`}>{pill.label}</span>
                             {d.activeRunId && (
-                              <span className="sa-badge sa-badge-accent">running</span>
+                              <span className="sa-badge sa-badge-own">running</span>
                             )}
-                          </strong>
-                          <span className="sa-muted">
-                            <span className="sa-mono">{d.address}</span> · seen{" "}
-                            {formatAgo(d.lastSeen, now)} · {d.usage.runs} request
-                            {d.usage.runs === 1 ? "" : "s"}
                           </span>
-                          <span className="sa-agent-chips" aria-label="Agents this PC may use">
-                            {share.agents.map((a) => {
-                              const parentOff = !a.enabled || !a.available;
-                              const allowed = d.grants?.agents[a.id] !== false && !parentOff;
-                              return (
-                                <span
-                                  key={a.id}
-                                  className={`sa-badge ${allowed ? "sa-badge-accent" : ""}`}
-                                  title={
-                                    parentOff
-                                      ? `${a.name} is off for every PC`
-                                      : allowed
-                                        ? `${d.name} may use ${a.name}`
-                                        : `${d.name} may not use ${a.name}`
-                                  }
-                                >
-                                  {allowed ? "✓" : "✕"} {a.name}
-                                  {parentOff ? " · off for all" : ""}
-                                </span>
-                              );
-                            })}
+                          <span className="sa-device-meta">
+                            <span className="sa-mono">{d.address}</span>
+                            <span>seen {formatAgo(d.lastSeen, now)}</span>
+                            <span>
+                              {d.usage.runs} request{d.usage.runs === 1 ? "" : "s"}
+                            </span>
                           </span>
-                        </div>
-                        <div className="sa-device-tokens" title={tokenBreakdown(d.usage)}>
-                          <b>{tokensUsed(d.usage)}</b>
-                          <span className="sa-muted">tokens · {formatCost(d.usage.costUsd)}</span>
+                        </span>
+                        <span className="sa-device-tokens" title={tokenBreakdown(d.usage)}>
+                          <span>
+                            <b>{tokensUsed(d.usage)}</b>
+                            <span className="sa-muted"> · {formatCost(d.usage.costUsd)}</span>
+                          </span>
                           <span className="sa-meter" aria-hidden="true">
                             <i style={{ width: `${(tokens / maxTokens) * 100}%` }} />
                           </span>
-                        </div>
-                        {d.state !== "disconnected" ? (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-small sa-danger"
-                            onClick={() => void run(() => disconnectDevice(d.id))}
-                          >
-                            Disconnect
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-small sa-danger"
-                            onClick={() => {
-                              if (confirmRemove !== d.id) setConfirmRemove(d.id);
-                              else {
-                                setConfirmRemove(null);
-                                void run(() => removeDevice(d.id));
-                              }
-                            }}
-                            onBlur={() => setConfirmRemove((c) => (c === d.id ? null : c))}
-                          >
-                            {confirmRemove === d.id ? "Confirm remove" : "Remove"}
-                          </button>
+                        </span>
+                      </button>
+                      <SharedAgentMenu
+                        label={`More for ${d.name}`}
+                        onClose={() => setConfirmRemove((c) => (c === d.id ? null : c))}
+                      >
+                        {(close) => (
+                          <>
+                            {!gone && (
+                              <MenuItem
+                                onClick={() => {
+                                  openDetail(d.id, "permissions");
+                                  close();
+                                }}
+                              >
+                                Agent settings
+                              </MenuItem>
+                            )}
+                            <MenuItem
+                              onClick={() => {
+                                openDetail(d.id, "usage");
+                                close();
+                              }}
+                            >
+                              Usage
+                            </MenuItem>
+                            <MenuDivider />
+                            {!gone && (
+                              <MenuItem
+                                title="Ends its access now. It stays in the list so you can see its usage."
+                                onClick={() => {
+                                  close();
+                                  void run(() => disconnectDevice(d.id));
+                                }}
+                              >
+                                Disconnect
+                              </MenuItem>
+                            )}
+                            <MenuItem
+                              danger
+                              title="Ends its access and forgets this PC and its history. It needs a new invite to come back."
+                              onClick={() => {
+                                if (confirmRemove !== d.id) setConfirmRemove(d.id);
+                                else {
+                                  setConfirmRemove(null);
+                                  close();
+                                  void run(() => removeDevice(d.id));
+                                }
+                              }}
+                            >
+                              {confirmRemove === d.id ? "Confirm remove" : "Remove…"}
+                            </MenuItem>
+                          </>
                         )}
-                      </div>
-                      <div className="sa-device-tabs">
-                        <button
-                          type="button"
-                          className={open === "usage" ? "active" : ""}
-                          aria-expanded={open === "usage"}
-                          onClick={() => toggleDetail(d.id, "usage")}
-                        >
-                          Usage
-                        </button>
-                        <button
-                          type="button"
-                          className={open === "permissions" ? "active" : ""}
-                          aria-expanded={open === "permissions"}
-                          onClick={() => toggleDetail(d.id, "permissions")}
-                        >
-                          Agent settings
-                        </button>
-                      </div>
-                      {open &&
-                        (open === "usage" ? (
-                          <DeviceUsage device={d} now={now} />
-                        ) : (
-                          <DevicePermissions
-                            device={d}
-                            agents={share.agents}
-                            apply={apply}
-                            onClose={() => setDetail(null)}
-                          />
-                        ))}
+                      </SharedAgentMenu>
                     </article>
                   );
                 })}
               </div>
+
+              {detailDevice && detail && (
+                <aside className="sa-card sa-drawer" aria-label={`${detailDevice.name} details`}>
+                  <div className="sa-drawer-head">
+                    <span className="sa-avatar" aria-hidden="true">
+                      {initials(detailDevice.name)}
+                      <span className={`sa-dot sa-dot-${deviceTone(detailDevice).tone}`} />
+                    </span>
+                    <span className="sa-grow">
+                      <strong>{detailDevice.name}</strong>
+                      <span className="sa-muted sa-block">
+                        {detailDevice.address} · seen {formatAgo(detailDevice.lastSeen, now)}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-small sa-icon-btn sa-ghost"
+                      aria-label="Close details"
+                      title="Close"
+                      onClick={() => setDetail(null)}
+                    >
+                      <X size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div className="sa-dtabs" role="tablist" aria-label="Details">
+                    {(
+                      [
+                        ["permissions", "Agent settings"],
+                        ["usage", "Usage"],
+                      ] as const
+                    ).map(([panel, label]) => (
+                      <button
+                        key={panel}
+                        type="button"
+                        role="tab"
+                        aria-selected={detail.panel === panel}
+                        className={detail.panel === panel ? "active" : ""}
+                        onClick={() => openDetail(detailDevice.id, panel)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {detail.panel === "usage" ? (
+                    <DeviceUsage device={detailDevice} now={now} />
+                  ) : (
+                    <DevicePermissions
+                      key={detailDevice.id}
+                      device={detailDevice}
+                      agents={share.agents}
+                      apply={apply}
+                      onClose={() => setDetail(null)}
+                    />
+                  )}
+                </aside>
+              )}
+            </div>
+          ) : (
+            <p className="sa-empty">
+              {share.devices.length
+                ? "No PCs match this filter."
+                : "No PCs have joined yet. Generate an invite link and send it to the other PC."}
+            </p>
+          )}
+        </section>
+      </div>
+
+      <div
+        className="sa-pane"
+        role="tabpanel"
+        id="sa-pane-network"
+        aria-labelledby="sa-tab-network"
+        hidden={tab !== "network"}
+      >
+        <div className="sa-pane-inner">
+          <section className="sa-card sa-list" aria-label="Connection">
+            {addresses.length ? (
+              <ShareAddresses
+                addresses={addresses}
+                publicUrl={share.publicUrl}
+                copied={copied}
+                onCopy={(key, value) => void copy(key, value)}
+              />
             ) : (
-              <p className="sa-empty">
-                {share.devices.length
-                  ? "No PCs match this filter."
-                  : "No PCs have joined yet. Generate an invite link and send it to the other PC."}
-              </p>
+              <div className="sa-net-row">
+                <span className="sa-net-k">Address</span>
+                <span className="sa-grow sa-muted">
+                  Listening on port {sharePort}, but no network address was found.
+                </span>
+              </div>
+            )}
+            <div className="sa-net-row">
+              <span className="sa-net-k">Port</span>
+              <span className="sa-grow">
+                <code className="sa-code">{sharePort}</code>{" "}
+                <span className="sa-muted">Stop sharing to change it.</span>
+              </span>
+            </div>
+            <FirewallRow firewall={firewall} port={sharePort} />
+            {share.safetyCode && (
+              <div className="sa-net-row">
+                <span className="sa-net-k">Encryption</span>
+                <span className="sa-grow sa-muted">
+                  End-to-end · safety code <code className="sa-code">{share.safetyCode}</code>
+                </span>
+              </div>
+            )}
+          </section>
+
+          <section className="sa-card sa-internet" aria-labelledby="sa-internet-title">
+            <div className="sa-internet-head">
+              <h4 id="sa-internet-title">Internet access</h4>
+              <span
+                className={`sa-badge ${share.publicUrl ? "sa-badge-ok" : ""}`}
+                title={
+                  share.publicUrl
+                    ? "PCs outside your network can join through your tunnel address."
+                    : "Only PCs on your own network (same Wi-Fi or LAN) can join."
+                }
+              >
+                {share.publicUrl ? "Enabled" : "LAN only"}
+              </span>
+            </div>
+            {share.publicUrl ? (
+              <>
+                <div className="sa-row">
+                  <code className="sa-tunnel-url">{share.publicUrl}</code>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-small sa-danger"
+                    onClick={() => void removeTunnel()}
+                    disabled={busy}
+                  >
+                    Turn off
+                  </button>
+                </div>
+                <span className="sa-muted">
+                  PCs outside your network can join through this address with an invite link. If the
+                  tunnel restarts with a new address, paste the new one.
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="sa-muted">
+                  Optional. Right now only PCs on your own network (same Wi-Fi or LAN) can join. To
+                  let PCs outside your network join, point any HTTPS tunnel or reverse proxy at port{" "}
+                  <code className="sa-code">{sharePort}</code> on this PC and paste its public https
+                  address here. Kai never starts a tunnel for you.
+                </span>
+                <form
+                  className="sa-row"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void saveTunnel();
+                  }}
+                >
+                  <input
+                    className="text-input sa-grow sa-mono"
+                    aria-label="Tunnel address"
+                    placeholder="https://my-pc.example.com"
+                    value={tunnelInput}
+                    aria-invalid={tunnelInvalid}
+                    aria-describedby={tunnelInvalid ? "sa-tunnel-error" : undefined}
+                    onChange={(e) => setTunnelInput(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-secondary"
+                    disabled={busy || !tunnelText || tunnelInvalid}
+                  >
+                    Use address
+                  </button>
+                </form>
+                {tunnelInvalid && (
+                  <span id="sa-tunnel-error" className="error-text sa-line">
+                    Use the tunnel&apos;s https address with nothing after the host name, e.g.
+                    https://my-pc.example.com
+                  </span>
+                )}
+              </>
             )}
           </section>
         </div>
-      )}
+      </div>
+    </div>
+  );
+};
+
+/** "192.168.1.20:8765" for "http://192.168.1.20:8765". */
+const hostOf = (url: string): string => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+
+/**
+ * Windows only: whether the firewall lets other PCs reach the share port, with
+ * a one-click fix. Loopback is never filtered, so sharing "works" on this PC
+ * while every other PC times out: the usual reason the same-network address fails.
+ * Kept at the top so the Network tab can flag a problem before it is opened.
+ */
+function useFirewall(port: number | null) {
+  const [status, setStatus] = useState<FirewallStatus | null>(null);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (port === null) {
+      setStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void getFirewallStatus().then((res) => {
+      if (!cancelled && res.ok) setStatus(res.value);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [port]);
+
+  const allow = async () => {
+    setWorking(true);
+    setError(null);
+    const res = await allowFirewall();
+    setWorking(false);
+    if (!res.ok) {
+      setError(res.error.message);
+      return;
+    }
+    setStatus(res.value);
+    if (!res.value.allowed) setError(res.value.message);
+  };
+
+  const shown = status?.supported === true && status.allowed !== null ? status : null;
+  return { status: shown, blocked: shown?.allowed === false, working, error, allow };
+}
+
+type Firewall = ReturnType<typeof useFirewall>;
+
+const FirewallRow: FC<{ firewall: Firewall; port: number }> = ({ firewall, port }) => {
+  const { status, working, error, allow } = firewall;
+  if (!status) return null;
+  if (status.allowed) {
+    return (
+      <div className="sa-net-row">
+        <span className="sa-net-k">Firewall</span>
+        <span className="sa-grow sa-fw-ok" title={status.message}>
+          <span className="sa-badge sa-badge-ok">
+            <ShieldCheck size={11} aria-hidden="true" /> Allowed
+          </span>{" "}
+          Windows Firewall allows PCs on your network
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="sa-net-row sa-fw-warn" role="status">
+      <span className="sa-net-k">Firewall</span>
+      <span className="sa-grow">
+        <span className="sa-badge sa-badge-warn">
+          <ShieldAlert size={11} aria-hidden="true" /> Blocked
+        </span>{" "}
+        <b>Other PCs may not be able to connect.</b>{" "}
+        <span className="sa-muted">
+          {status.message} Kai can add one rule for port {port}, limited to your local network
+          (Windows asks for permission).
+        </span>
+        {error && <span className="error-text sa-block">{error}</span>}
+      </span>
+      <button
+        type="button"
+        className="btn btn-primary btn-small"
+        onClick={() => void allow()}
+        disabled={working}
+      >
+        {working ? "Waiting for Windows…" : "Allow on my network"}
+      </button>
     </div>
   );
 };
@@ -820,9 +1152,9 @@ interface AddressesProps {
 }
 
 /**
- * Where PCs join: the main address (the one invite links use) on its own line,
- * the internet address if set, and every other adapter folded away below with
- * its name, so a WSL or Hyper-V switch is never mistaken for the real one.
+ * Where PCs join, as rows of the Network tab: the main address (the one invite
+ * links use), the internet address if set, and every other adapter folded away
+ * with its name, so a WSL or Hyper-V switch is never mistaken for the real one.
  */
 const ShareAddresses: FC<AddressesProps> = ({ addresses, publicUrl, copied, onCopy }) => {
   const [primary, ...rest] = addresses;
@@ -839,10 +1171,16 @@ const ShareAddresses: FC<AddressesProps> = ({ addresses, publicUrl, copied, onCo
       {copied === key ? <Check size={12} /> : <Copy size={12} />}
     </button>
   );
+  const names = rest.map((a) => a.adapter).filter(Boolean);
   return (
     <div className="sa-addr" aria-label="Addresses PCs join through">
-      <div className="sa-addr-row is-primary">
-        <span className="sa-addr-label">Same network</span>
+      <div className="sa-net-row">
+        <span
+          className="sa-net-k"
+          title="PCs join with an invite link, not this address. To test the connection, open this address in a browser on the other PC: it should say “This PC is sharing an agent”."
+        >
+          Same network
+        </span>
         <code className="sa-addr-url">{primary.url}</code>
         {primary.adapter && (
           <span className="sa-addr-adapter" title={primary.adapter}>
@@ -852,8 +1190,8 @@ const ShareAddresses: FC<AddressesProps> = ({ addresses, publicUrl, copied, onCo
         {copyBtn(primary.url, primary.url)}
       </div>
       {publicUrl && (
-        <div className="sa-addr-row is-net">
-          <span className="sa-addr-label">
+        <div className="sa-net-row">
+          <span className="sa-net-k">
             <Globe size={11} aria-hidden="true" /> Internet
           </span>
           <code className="sa-addr-url">{publicUrl}</code>
@@ -861,16 +1199,21 @@ const ShareAddresses: FC<AddressesProps> = ({ addresses, publicUrl, copied, onCo
         </div>
       )}
       {rest.length > 0 && (
-        <>
-          <button
-            type="button"
-            className="sa-addr-more"
-            aria-expanded={open}
-            onClick={() => setOpen((o) => !o)}
-          >
-            <ChevronDown size={12} aria-hidden="true" className={open ? "is-open" : undefined} />
-            {rest.length} other network adapter{rest.length === 1 ? "" : "s"}
-          </button>
+        <div className="sa-net-row sa-net-col">
+          <div className="sa-net-line">
+            <span className="sa-net-k">Other adapters</span>
+            <span className="sa-grow sa-muted sa-addr-names">{!open && names.join(" · ")}</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-small sa-ghost"
+              aria-expanded={open}
+              onClick={() => setOpen((o) => !o)}
+            >
+              {open
+                ? "Hide"
+                : `${rest.length} other network adapter${rest.length === 1 ? "" : "s"}`}
+            </button>
+          </div>
           {open && (
             <ul className="sa-addr-list">
               {rest.map((a) => (
@@ -894,7 +1237,7 @@ const ShareAddresses: FC<AddressesProps> = ({ addresses, publicUrl, copied, onCo
               ))}
             </ul>
           )}
-        </>
+        </div>
       )}
     </div>
   );

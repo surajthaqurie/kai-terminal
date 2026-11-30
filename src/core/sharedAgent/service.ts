@@ -26,7 +26,9 @@ import {
   type WireEvent,
 } from "./client";
 import { fromWireTokens, textOf } from "./events";
+import { allowThroughFirewall, firewallStatus, type FirewallDeps } from "./firewall";
 import { HostStore, sharedAgentDir } from "./hostStore";
+import { readTerminalRoute, writeTerminalRoute } from "./terminalRoute";
 import { HostServer, HttpError, PortInUseError, isPortFree } from "./hostServer";
 import { allowedOrigin, buildInviteLink, parsePublicUrl, readInviteLink } from "./invite";
 import { lanAddresses, rankedNetworks, type LocalNetwork } from "./netcheck";
@@ -71,6 +73,8 @@ export interface ServiceDeps {
   sharePort?: number;
   /** Address the host listens on (default: every interface, so the LAN can reach it). */
   bindHost?: string;
+  /** Overrides the Windows Firewall check (tests). */
+  firewall?: FirewallDeps;
 }
 
 interface HostStatus {
@@ -110,6 +114,7 @@ export class SharedAgentService {
   private readonly store: HostStore;
   private readonly locate: AgentLocator;
   private readonly chatDir: string;
+  private readonly dir: string;
   private readonly chats = new Map<string, ChatState>();
   private readonly status = new Map<string, HostStatus>();
   private checking: Promise<void> | null = null;
@@ -119,6 +124,7 @@ export class SharedAgentService {
 
   constructor(private readonly deps: ServiceDeps) {
     const dir = deps.dir ?? sharedAgentDir();
+    this.dir = dir;
     this.locate = deps.locate ?? defaultLocator;
     this.chatDir = path.join(dir, "chat");
     const secrets = deps.secrets ?? defaultSecretStore();
@@ -184,8 +190,24 @@ export class SharedAgentService {
       case "host_leave": {
         await this.client.leave(str(req.hostId, "hostId"));
         this.status.delete(req.hostId);
+        if (readTerminalRoute(this.dir) === req.hostId) writeTerminalRoute(this.dir, null);
         this.pushHosts();
         return { ok: true };
+      }
+      case "host_terminal": {
+        if (req.hostId === null) writeTerminalRoute(this.dir, null);
+        else {
+          const host = this.client.get(str(req.hostId, "hostId"));
+          if (!host) throw new BadRequest("That PC is not in your list.");
+          if (!host.connected) {
+            throw new BadRequest(
+              `${host.name} removed this PC. Join it again with a new invite link.`
+            );
+          }
+          writeTerminalRoute(this.dir, host.id);
+        }
+        this.pushHosts(true);
+        return { ok: true, hosts: this.hostsView() };
       }
       case "chat_send":
         return this.chatSend(req);
@@ -271,13 +293,13 @@ export class SharedAgentService {
         };
       }
       case "invite_cancel":
-        this.host.cancelInvite(str(req.id, "id"));
+        this.host.cancelInvite(str(req.inviteId, "invite"));
         return { ok: true, share: this.shareStatus() };
       case "device_disconnect":
-        this.host.disconnectDevice(str(req.id, "id"));
+        this.host.disconnectDevice(str(req.deviceId, "PC"));
         return { ok: true, share: this.shareStatus() };
       case "device_remove":
-        this.host.removeDevice(str(req.id, "id"));
+        this.host.removeDevice(str(req.deviceId, "PC"));
         return { ok: true, share: this.shareStatus() };
       case "device_grants": {
         let grants;
@@ -287,16 +309,29 @@ export class SharedAgentService {
           if (e instanceof GrantsError) throw new BadRequest(e.message);
           throw e;
         }
-        if (!this.host.setDeviceGrants(str(req.id, "id"), grants)) {
+        if (!this.host.setDeviceGrants(str(req.deviceId, "PC"), grants)) {
           throw new BadRequest("That PC is not in the list any more.");
         }
         return { ok: true, share: this.shareStatus() };
       }
       case "device_history": {
-        const history = this.host.deviceHistory(str(req.id, "id"));
+        const history = this.host.deviceHistory(str(req.deviceId, "PC"));
         if (!history) throw new BadRequest("That PC is not in the list any more.");
         return { ok: true, history };
       }
+      case "firewall_status":
+        return {
+          ok: true,
+          firewall: await firewallStatus(this.host.port ?? this.store.port, this.deps.firewall),
+        };
+      case "firewall_allow":
+        return {
+          ok: true,
+          firewall: await allowThroughFirewall(
+            this.host.port ?? this.store.port,
+            this.deps.firewall
+          ),
+        };
       case "run_stop":
         this.host.stopRun(str(req.runId, "runId"));
         return { ok: true, share: this.shareStatus() };
@@ -315,7 +350,7 @@ export class SharedAgentService {
 
   // ---------------------------------------------------------------- joined PCs
 
-  private viewOf(h: HostRecord): JoinedHost {
+  private viewOf(h: HostRecord, terminalId = readTerminalRoute(this.dir)): JoinedHost {
     const s = this.status.get(h.id);
     return {
       id: h.id,
@@ -326,6 +361,7 @@ export class SharedAgentService {
       connectedAt: h.connectedAt,
       connected: h.connected,
       safetyCode: this.client.safetyCodeOf(h.id),
+      terminal: h.connected && terminalId === h.id,
       online: h.connected ? (s?.online ?? null) : null,
       latencyMs: s?.latencyMs ?? null,
       checkedAt: s?.checkedAt ?? null,
@@ -336,7 +372,8 @@ export class SharedAgentService {
   }
 
   private hostsView(): JoinedHost[] {
-    return this.client.list().map((h) => this.viewOf(h));
+    const terminalId = readTerminalRoute(this.dir);
+    return this.client.list().map((h) => this.viewOf(h, terminalId));
   }
 
   private pushHosts(force = false): void {

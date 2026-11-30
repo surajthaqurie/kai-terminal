@@ -135,6 +135,11 @@ export interface JoinedHost {
    * joined before end-to-end encryption (they must join again).
    */
   safetyCode: string;
+  /**
+   * True when "Use in terminal" is on for this PC: `kai claude` / `kai opencode`
+   * in Kai Terminal use its agents until it is switched off.
+   */
+  terminal: boolean;
   message?: string;
 }
 
@@ -447,6 +452,19 @@ export interface PortCheck {
   message: string;
 }
 
+/**
+ * Whether Windows Firewall lets other PCs reach the share port. Other systems
+ * report `supported: false` (their firewalls rarely block by default).
+ */
+export interface FirewallStatus {
+  supported: boolean;
+  /** The port the check was for. */
+  port: number;
+  /** True when Kai's inbound rule exists for this port. Null when unknown. */
+  allowed: boolean | null;
+  message: string;
+}
+
 // ---------------------------------------------------------------------------
 // RPC: one JSON object per line over the service's stdin / stdout
 // ---------------------------------------------------------------------------
@@ -456,6 +474,8 @@ export type SharedAgentRequest =
   | { op: "hosts_list"; refresh?: boolean }
   | { op: "host_join"; link: string; name?: string }
   | { op: "host_leave"; hostId: string }
+  /** "Use in terminal": this joined PC (only one at a time), or off with null. */
+  | { op: "host_terminal"; hostId: string | null }
   | {
       op: "chat_send";
       chatId: string;
@@ -476,11 +496,19 @@ export type SharedAgentRequest =
   /** Sets (or with null, removes) the internet address PCs may join through. */
   | { op: "share_public_url"; url: string | null }
   | { op: "invite_create"; expiresMinutes: InviteMinutes }
-  | { op: "invite_cancel"; id: string }
-  | { op: "device_disconnect"; id: string }
-  | { op: "device_remove"; id: string }
-  | { op: "device_grants"; id: string; grants: DeviceGrants }
-  | { op: "device_history"; id: string }
+  /*
+   * Never name a request field `id`: the desktop shell stamps its own numeric
+   * request `id` on every line (to match the answer), which would overwrite it.
+   */
+  | { op: "invite_cancel"; inviteId: string }
+  | { op: "device_disconnect"; deviceId: string }
+  | { op: "device_remove"; deviceId: string }
+  | { op: "device_grants"; deviceId: string; grants: DeviceGrants }
+  | { op: "device_history"; deviceId: string }
+  /** Windows: is there an inbound firewall rule for the share port? */
+  | { op: "firewall_status" }
+  /** Windows: adds that rule (asks for administrator rights once). */
+  | { op: "firewall_allow" }
   | { op: "run_stop"; runId: string };
 
 export type SharedAgentResponse =
@@ -492,6 +520,7 @@ export type SharedAgentResponse =
   | { ok: true; share: ShareStatus; invite: CreatedInvite }
   | { ok: true; history: DeviceHistory }
   | { ok: true; port: PortCheck }
+  | { ok: true; firewall: FirewallStatus }
   | { ok: false; error: SharedAgentErrorBody };
 
 /** Things the service says without being asked (a line with an `event` key). */

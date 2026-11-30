@@ -194,17 +194,9 @@ export const DevicePermissions: FC<PermissionsProps> = ({ device, agents, apply,
   const idBase = `sa-perm-${device.id}`;
   return (
     <div className="sa-detail" role="group" aria-label={`Agent settings for ${device.name}`}>
-      <div className="sa-detail-head">
-        <strong>Agent settings for {device.name}</strong>
-        <span className="sa-muted">
-          Each agent CLI has its own settings for this PC. Changes apply from its next message.
-        </span>
-      </div>
-      <div className="sa-row sa-acfg-tools">
-        <button type="button" className="btn btn-secondary btn-small" onClick={reset}>
-          Reset to defaults
-        </button>
-      </div>
+      <p className="sa-muted sa-line">
+        Each agent has its own settings for this PC. Changes apply from its next message.
+      </p>
 
       {agents.every((a) => !a.available) && (
         <p className="sa-muted">No shareable agent is installed on this PC.</p>
@@ -387,6 +379,15 @@ export const DevicePermissions: FC<PermissionsProps> = ({ device, agents, apply,
         </p>
       )}
       <div className="sa-actions">
+        <button type="button" className="btn btn-secondary btn-small sa-ghost" onClick={reset}>
+          Reset to defaults
+        </button>
+        <span className="sa-grow">
+          {dirty && <span className="sa-badge sa-badge-warn">Unsaved changes</span>}
+        </span>
+        <button type="button" className="btn btn-secondary btn-small" onClick={onClose}>
+          Cancel
+        </button>
         <button
           type="button"
           className="btn btn-primary btn-small"
@@ -395,11 +396,6 @@ export const DevicePermissions: FC<PermissionsProps> = ({ device, agents, apply,
         >
           Save
         </button>
-        <button type="button" className="btn btn-secondary btn-small" onClick={onClose}>
-          Cancel
-        </button>
-        {dirty && <span className="sa-badge sa-badge-warn">Unsaved changes</span>}
-        <span className="sa-muted">Always read-only, in an empty folder.</span>
       </div>
     </div>
   );
@@ -440,16 +436,13 @@ export const DeviceUsage: FC<UsageProps> = ({ device, now }) => {
 
   return (
     <div className="sa-detail" role="group" aria-label={`Usage of ${device.name}`}>
-      <div className="sa-detail-head">
-        <strong>Usage of {device.name}</strong>
-        {history && (
-          <span className="sa-muted">
-            {history.usage.runs} request{history.usage.runs === 1 ? "" : "s"} ·{" "}
-            {tokensUsed(history.usage)} tokens · {formatCost(history.usage.costUsd)}
-            {history.lastUsedAt ? ` · last used ${formatAgo(history.lastUsedAt, now)}` : ""}
-          </span>
-        )}
-      </div>
+      {history && (
+        <p className="sa-muted sa-line">
+          {history.usage.runs} request{history.usage.runs === 1 ? "" : "s"} ·{" "}
+          {tokensUsed(history.usage)} tokens · {formatCost(history.usage.costUsd)}
+          {history.lastUsedAt ? ` · last used ${formatAgo(history.lastUsedAt, now)}` : ""}
+        </p>
+      )}
       {error && (
         <p className="error-text sa-line" role="alert">
           {error}

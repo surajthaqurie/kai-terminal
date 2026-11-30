@@ -76,6 +76,11 @@ Inside Kai Terminal — Run:
   <agent> [path]          Run an AI tool (replace <agent> with its command)
   stop                    Back to plain terminal (maps and files are kept)
 
+Inside Kai Terminal — Shared PCs:
+  claude, opencode        With "Use in terminal" on for a joined PC (AI Providers
+                          → Shared Agent), kai claude / kai opencode chat with that
+                          PC's agent in this tab until you switch it off
+
 Manage & Integrate:
   integration list        Every integration and its state
   integration azure       Set up Azure DevOps for this folder: sign in, connect,

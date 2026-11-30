@@ -12,6 +12,8 @@ import {
   type ShareStatus,
 } from "../core/sharedAgent/types";
 
+import type { FirewallStatus } from "../core/sharedAgent/types";
+
 const svc = vi.hoisted(() => ({
   listHosts: vi.fn(),
   joinHost: vi.fn(),
@@ -33,6 +35,12 @@ const svc = vi.hoisted(() => ({
   onSharedAgentEvent: vi.fn(),
   setPublicUrl: vi.fn(),
   peekShareStatus: vi.fn(() => null),
+  getFirewallStatus: vi.fn<() => Promise<{ ok: true; value: FirewallStatus }>>(async () => ({
+    ok: true,
+    value: { supported: false, port: 8765, allowed: null, message: "" },
+  })),
+  allowFirewall: vi.fn(),
+  setTerminalHost: vi.fn(),
 }));
 vi.mock("../services/sharedAgentService", () => svc);
 
@@ -86,6 +94,7 @@ const office = (over: Partial<JoinedHost> = {}): JoinedHost => ({
   agents: [{ id: "claude", name: "Claude Code", available: true }],
   usage: { input: 10_000, output: 2_000, cacheRead: 480, cacheWrite: 0, runs: 4, costUsd: 0.4 },
   safetyCode: "K7QF-2M9D-XR4T",
+  terminal: false,
   ...over,
 });
 const laptop = office({
@@ -150,6 +159,12 @@ async function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
   });
 }
 const sendEvent = (e: SharedAgentEvent) => act(async () => emit(e));
+/** Opens a "⋯" menu by its label. */
+const openMenu = (label: string) =>
+  click(container.querySelector(`button[aria-label="${label}"]`) ?? undefined);
+/** Submits the invite link form (the Join button inside it). */
+const submitJoin = () =>
+  click(container.querySelector<HTMLButtonElement>(".sa-join button[type=submit]") ?? undefined);
 const chatEvent = (chatId: string, kind: string, extra: Record<string, unknown> = {}) =>
   ({ event: "chat", chatId, kind, ...extra }) as SharedAgentEvent;
 
@@ -198,13 +213,17 @@ describe("Use a shared agent", () => {
     await click(buttonByText("Use a shared agent"));
     await flush();
   }
+  /** With PCs joined, the invite box opens from "+ Join" over the list. */
+  async function openJoinBox() {
+    await click(container.querySelector('button[aria-controls="sa-join-pop"]') ?? undefined);
+  }
 
   it("shows each joined PC with the tokens used through it, in Join a PC", async () => {
     await openReceive();
     const join = container.querySelector('[aria-labelledby="sa-join-title"]')!;
     expect(join.textContent).toContain("Office-PC");
     expect(join.textContent).toContain("12,480"); // 10,000 + 2,000 + 480
-    expect(join.textContent).toContain("tokens used");
+    expect(join.textContent).toContain("tokens");
     expect(join.textContent).toContain("Amit-Laptop");
     const tokens = join.querySelector<HTMLElement>(".sa-tokens");
     expect(tokens?.title).toContain("Input 10,000");
@@ -224,7 +243,7 @@ describe("Use a shared agent", () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Chat with Amit-Laptop"]')!
     );
     expect(container.querySelector(".sa-route")!.textContent).toContain("OFFLINE");
-    expect(container.querySelector("#sa-chat-title")!.textContent).toBe("Chat with Amit-Laptop");
+    expect(container.querySelector("#sa-chat-title")!.textContent).toBe("Amit-Laptop");
     expect(text()).not.toMatch(/own Claude/i);
   });
 
@@ -244,7 +263,7 @@ describe("Use a shared agent", () => {
       `http://192.168.1.50:8765/join#${"a".repeat(43)}.${"f".repeat(43)}`
     );
     await click(buttonByText("Join"));
-    expect(container.querySelector("#sa-chat-title")!.textContent).toBe("Chat with Studio-PC");
+    expect(container.querySelector("#sa-chat-title")!.textContent).toBe("Studio-PC");
     expect(container.querySelector('textarea[aria-label="Message"]')).toBeTruthy();
   });
 
@@ -261,6 +280,7 @@ describe("Use a shared agent", () => {
 
   it("validates a pasted invite link at once, picking the link out of a message", async () => {
     await openReceive();
+    await openJoinBox();
     const input = container.querySelector<HTMLInputElement>('input[aria-label="Invite link"]')!;
     const paste = (value: string) =>
       act(async () => {
@@ -289,6 +309,7 @@ describe("Use a shared agent", () => {
 
   it("puts a link broken over two lines back together", async () => {
     await openReceive();
+    await openJoinBox();
     const input = container.querySelector<HTMLInputElement>('input[aria-label="Invite link"]')!;
     const good = `http://192.168.1.50:8765/join#${"a".repeat(43)}.${"f".repeat(43)}`;
     await act(async () => {
@@ -300,12 +321,13 @@ describe("Use a shared agent", () => {
     });
     expect(input.value).toBe(good);
     svc.joinHost.mockResolvedValue({ ok: true, value: office({ id: "h3", name: "Studio-PC" }) });
-    await click(buttonByText("Join"));
+    await submitJoin();
     expect(svc.joinHost).toHaveBeenCalledWith(good);
   });
 
   it("offers Join again for a PC that is already joined", async () => {
     await openReceive();
+    await openJoinBox();
     const input = container.querySelector<HTMLInputElement>('input[aria-label="Invite link"]')!;
     await type(input, `http://192.168.1.20:8765/join#${"a".repeat(43)}.${"f".repeat(43)}`);
     expect(text()).toContain("You already joined Office-PC");
@@ -314,9 +336,10 @@ describe("Use a shared agent", () => {
 
   it("rejects a bad invite link without calling the service, and joins with a good one", async () => {
     await openReceive();
+    await openJoinBox();
     const input = container.querySelector<HTMLInputElement>('input[aria-label="Invite link"]')!;
     await type(input, "http://8.8.8.8:1/join#abcdefghij");
-    await click(buttonByText("Join"));
+    await submitJoin();
     expect(svc.joinHost).not.toHaveBeenCalled();
     expect(text()).toContain("8.8.8.8 is not one");
 
@@ -331,11 +354,11 @@ describe("Use a shared agent", () => {
     // The service now lists the new PC too.
     svc.listHosts.mockResolvedValue({ ok: true, value: [office(), laptop, studio] });
     await type(input, good);
-    await click(buttonByText("Join"));
+    await submitJoin();
     expect(svc.joinHost).toHaveBeenCalledWith(good);
     expect(text()).toContain("Joined Studio-PC.");
     expect(input.value).toBe("");
-    expect(container.querySelector("#sa-chat-title")!.textContent).toBe("Chat with Studio-PC");
+    expect(container.querySelector("#sa-chat-title")!.textContent).toBe("Studio-PC");
   });
 
   it("shows why a join failed", async () => {
@@ -344,16 +367,42 @@ describe("Use a shared agent", () => {
       error: { code: "rejected", message: "This invite link is already used." },
     });
     await openReceive();
+    await openJoinBox();
     await type(
       container.querySelector<HTMLInputElement>('input[aria-label="Invite link"]')!,
       `http://192.168.1.50:8765/join#${"a".repeat(43)}.${"f".repeat(43)}`
     );
-    await click(buttonByText("Join"));
+    await submitJoin();
     expect(container.querySelector("[role=alert]")!.textContent).toContain("already used");
   });
 
-  it("leaves a PC only after a second click", async () => {
+  it("switches Use in terminal on for a PC with no name to type, and off again", async () => {
+    svc.setTerminalHost.mockResolvedValueOnce({
+      ok: true,
+      value: [office({ terminal: true }), laptop],
+    });
     await openReceive();
+    expect(text()).toContain("Switch on Use in terminal");
+    const sw = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Use Office-PC in the terminal"]'
+    )!;
+    expect(sw.checked).toBe(false);
+    await click(sw);
+    expect(svc.setTerminalHost).toHaveBeenCalledWith("h1");
+    expect(text()).toContain("Terminal uses Office-PC");
+    expect(text()).toContain("kai claude");
+    svc.setTerminalHost.mockResolvedValueOnce({ ok: true, value: [office(), laptop] });
+    await click(buttonByText("Turn off"));
+    expect(svc.setTerminalHost).toHaveBeenLastCalledWith(null);
+    expect(text()).not.toContain("Terminal uses Office-PC");
+  });
+
+  it("leaves a PC only after a second click, from the chat's menu", async () => {
+    await openReceive();
+    await click(
+      container.querySelector<HTMLButtonElement>('button[aria-label="Chat with Amit-Laptop"]')!
+    );
+    await openMenu("More chat actions");
     await click(container.querySelector('button[aria-label="Leave Amit-Laptop"]')!);
     expect(svc.leaveHost).not.toHaveBeenCalled();
     expect(text()).toContain("Confirm leave");
@@ -474,6 +523,7 @@ describe("Use a shared agent", () => {
       const chatId = svc.sendChat.mock.calls[0][0].chatId as string;
       await sendEvent(chatEvent(chatId, "session", { sessionId: "sess-1" }));
       await sendEvent(chatEvent(chatId, "end", { status: "completed" }));
+      await openMenu("More chat actions");
       await click(buttonByText("New chat"));
       expect(container.querySelector(".sa-log")!.textContent).not.toContain("one");
       await send("fresh");
@@ -588,7 +638,9 @@ describe("Share my agent", () => {
     await click(buttonByText("Start sharing"));
     expect(svc.checkPort).toHaveBeenCalledWith(8765);
     expect(svc.setSharing).toHaveBeenCalledWith(true, 8765);
-    expect(container.querySelector<HTMLInputElement>("#sa-port")!.disabled).toBe(true);
+    // On: the port box gives way to one status line with the address.
+    expect(container.querySelector("#sa-port")).toBeNull();
+    expect(container.querySelector(".sa-status")!.textContent).toContain("192.168.1.20:8765");
     expect(text()).toContain("Same networkhttp://192.168.1.20:8765");
     expect(text()).toContain("Agents on this PC");
     expect(text()).toContain("1 found · 1 shared");
@@ -742,7 +794,7 @@ describe("Share my agent", () => {
       select.value = "0";
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await click(buttonByText("Generate invite link"));
+    await click(buttonByText("Generate link"));
     expect(svc.createInvite).toHaveBeenCalledWith(0);
     expect(text()).toContain("valid until you cancel it or stop sharing");
     expect(container.querySelector(".sa-countdown")).toBeNull();
@@ -751,7 +803,7 @@ describe("Share my agent", () => {
   it("explains that internet access off means same-network only", async () => {
     svc.getShareStatus.mockResolvedValue({ ok: true, value: on });
     await openShare();
-    expect(container.querySelector(".sa-fold summary")!.textContent).toContain("LAN only");
+    expect(container.querySelector(".sa-internet-head")!.textContent).toContain("LAN only");
     expect(text()).toContain("only PCs on your own network (same Wi-Fi or LAN) can join");
   });
 
@@ -770,7 +822,7 @@ describe("Share my agent", () => {
     });
     svc.cancelInvite.mockResolvedValue({ ok: true, value: on });
     await openShare();
-    await click(buttonByText("Generate invite link"));
+    await click(buttonByText("Generate link"));
     expect(svc.createInvite).toHaveBeenCalledWith(15);
     expect(container.querySelector(".sa-invite-link")!.textContent).toBe(link);
     expect(text()).toMatch(/expires in 1[45]:\d\d/);
@@ -803,7 +855,7 @@ describe("Share my agent", () => {
     expect(container.querySelector(".sa-tunnel-url")!.textContent).toBe(
       "https://share.example.com"
     );
-    expect(text()).toContain("same network + internet");
+    expect(text()).toContain("Same network + internet");
 
     const key = "k".repeat(43);
     svc.createInvite.mockResolvedValue({
@@ -821,7 +873,7 @@ describe("Share my agent", () => {
         },
       },
     });
-    await click(buttonByText("Generate invite link"));
+    await click(buttonByText("Generate link"));
     const links = [...container.querySelectorAll(".sa-invite-link")].map((e) => e.textContent);
     expect(links).toEqual([
       `http://192.168.1.20:8765/join#${key}`,
@@ -869,12 +921,62 @@ describe("Share my agent", () => {
     expect(table.textContent).toContain("Amit-Laptop");
     expect(table.textContent).toContain("1,000");
     expect(table.textContent).toContain("2 requests");
+    // Disconnect and Remove live in each PC's "⋯" menu.
+    expect(buttonByText("Disconnect")).toBeUndefined();
+    await openMenu("More for Amit-Laptop");
     await click(buttonByText("Disconnect"));
     expect(svc.disconnectDevice).toHaveBeenCalledWith("d1");
-    await click(buttonByText("Remove"));
+    // Every PC can be removed (a connected one too); each asks twice.
+    await openMenu("More for Sita-Desktop");
+    const sita = container.querySelector('article[aria-label="Sita-Desktop"]')!;
+    const removeSita = () =>
+      [...sita.querySelectorAll("button")].find((b) => /remove/i.test(b.textContent ?? ""))!;
+    expect([...sita.querySelectorAll("button")].map((b) => b.textContent)).not.toContain(
+      "Disconnect"
+    );
+    await click(removeSita());
     expect(svc.removeDevice).not.toHaveBeenCalled(); // needs a second click
-    await click(buttonByText("Confirm remove"));
+    expect(removeSita().textContent).toBe("Confirm remove");
+    await click(removeSita());
     expect(svc.removeDevice).toHaveBeenCalledWith("d2");
+  });
+
+  it("offers to clear every disconnected PC at once", async () => {
+    const gone = (id: string, name: string) => ({
+      id,
+      name,
+      address: "192.168.1.50",
+      state: "disconnected" as const,
+      lastSeen: new Date().toISOString(),
+      activeRunId: null,
+      usage: emptyUsage(),
+    });
+    const devices = [gone("d1", "Old-1"), gone("d2", "Old-2")];
+    svc.getShareStatus.mockResolvedValue({ ok: true, value: { ...on, devices } });
+    svc.removeDevice.mockResolvedValue({ ok: true, value: on });
+    await openShare();
+    await click(buttonByText("Clear disconnected (2)"));
+    expect(svc.removeDevice).not.toHaveBeenCalled();
+    await click(buttonByText("Confirm: remove 2"));
+    expect(svc.removeDevice).toHaveBeenCalledWith("d1");
+    expect(svc.removeDevice).toHaveBeenCalledWith("d2");
+  });
+
+  it("warns when Windows Firewall may block other PCs, and adds the rule on request", async () => {
+    svc.getShareStatus.mockResolvedValue({ ok: true, value: on });
+    svc.getFirewallStatus.mockResolvedValueOnce({
+      ok: true,
+      value: { supported: true, port: 8765, allowed: false, message: "May block." },
+    });
+    svc.allowFirewall.mockResolvedValue({
+      ok: true,
+      value: { supported: true, port: 8765, allowed: true, message: "Allowed." },
+    });
+    await openShare();
+    expect(container.textContent).toContain("Other PCs may not be able to connect.");
+    await click(buttonByText("Allow on my network"));
+    expect(svc.allowFirewall).toHaveBeenCalled();
+    expect(container.textContent).toContain("Windows Firewall allows PCs on your network");
   });
 
   const amit = (over: Partial<ShareDevice> = {}): ShareDevice => ({
@@ -889,6 +991,10 @@ describe("Share my agent", () => {
     ...over,
   });
 
+  /** A PC's row opens its details drawer, on Agent settings. */
+  const openDevice = (name: string) =>
+    click(container.querySelector(`article[aria-label="${name}"] .sa-device-open`) ?? undefined);
+
   it("edits each agent's own settings for one PC", async () => {
     svc.getShareStatus.mockResolvedValue({
       ok: true,
@@ -899,7 +1005,7 @@ describe("Share my agent", () => {
     });
     svc.setDeviceGrants.mockResolvedValue({ ok: true, value: { ...on, devices: [amit()] } });
     await openShare();
-    await click(buttonByText("Agent settings"));
+    await openDevice("Amit-Laptop");
     const panel = container.querySelector('[aria-label="Agent settings for Amit-Laptop"]')!;
     expect(panel).not.toBeNull();
     expect(panel.textContent).not.toContain("Copy settings");
@@ -955,10 +1061,7 @@ describe("Share my agent", () => {
       value: { ...on, agents, devices: [amit()] },
     });
     await openShare();
-    expect(container.querySelector(".sa-agent-chips")!.textContent).toContain(
-      "Claude Code · off for all"
-    );
-    await click(buttonByText("Agent settings"));
+    await openDevice("Amit-Laptop");
     const panel = container.querySelector('[aria-label="Agent settings for Amit-Laptop"]')!;
     const allow = panel.querySelector<HTMLInputElement>('input[aria-label="Allow Claude Code"]')!;
     expect(allow.disabled).toBe(true);
@@ -977,7 +1080,7 @@ describe("Share my agent", () => {
     svc.getShareStatus.mockResolvedValue({ ok: true, value: { ...on, devices: [custom] } });
     svc.setDeviceGrants.mockResolvedValue({ ok: true, value: { ...on, devices: [amit()] } });
     await openShare();
-    await click(buttonByText("Agent settings"));
+    await openDevice("Amit-Laptop");
     expect(text()).toContain("opus · 30 min per task · 5k tokens/day · 2 requests/hour");
     await click(buttonByText("Reset to defaults"));
     expect(text()).toContain("default model · 10 min per task · no daily limit");
@@ -1029,6 +1132,7 @@ describe("Share my agent", () => {
     };
     svc.getDeviceHistory.mockResolvedValue({ ok: true, value: history });
     await openShare();
+    await openDevice("Amit-Laptop");
     await click(buttonByText("Usage"));
     await flush();
     expect(svc.getDeviceHistory).toHaveBeenCalledWith("d1");
@@ -1043,8 +1147,8 @@ describe("Share my agent", () => {
     expect(rows[0]).toContain("2m 05s");
     expect(rows[1]).toContain("what is a mutex?");
     expect(rows[1]).toContain("Done");
-    // Clicking again closes it.
-    await click(buttonByText("Usage"));
+    // The drawer closes with its close button.
+    await click(container.querySelector('button[aria-label="Close details"]') ?? undefined);
     expect(container.querySelector('[aria-label="Usage of Amit-Laptop"]')).toBeNull();
   });
 

@@ -177,6 +177,8 @@ export class HostsClient {
   private readonly fetchImpl: typeof fetch;
   private readonly clientName: string;
   private data: HostsFile;
+  /** The file's mtime when last read or written, so a change by another process is seen. */
+  private seenMtime = 0;
   private readonly sessions = new Map<string, Session>();
   private readonly connecting = new Map<string, Promise<Session>>();
 
@@ -185,6 +187,27 @@ export class HostsClient {
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.clientName = (opts.clientName ?? (os.hostname() || "PC")).slice(0, 64);
     this.data = this.load();
+    this.seenMtime = this.mtime();
+  }
+
+  private mtime(): number {
+    try {
+      return fs.statSync(this.file).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Rereads the list when another process wrote it. The app's service and a
+   * `kai claude` chat in the terminal (Use in terminal) both keep this file; every change is
+   * saved at once, so the copy on disk is always the newest.
+   */
+  private sync(): void {
+    const m = this.mtime();
+    if (m === this.seenMtime) return;
+    this.data = this.load();
+    this.seenMtime = m;
   }
 
   private load(): HostsFile {
@@ -229,13 +252,16 @@ export class HostsClient {
 
   private save(): void {
     atomicWriteJson(this.file, this.data);
+    this.seenMtime = this.mtime();
   }
 
   list(): HostRecord[] {
+    this.sync();
     return this.data.hosts.map((h) => ({ ...h, usage: { ...h.usage } }));
   }
 
   get(id: string): HostRecord | undefined {
+    this.sync();
     return this.data.hosts.find((h) => h.id === id);
   }
 
@@ -510,6 +536,7 @@ export class HostsClient {
 
   /** Redeems an invite. Nothing secret is sent: the invite only keys the handshake. */
   async join(target: InviteTarget, name?: string): Promise<HostRecord> {
+    this.sync();
     const previous = this.data.hosts.find((h) => h.origin === target.origin);
     const { tag, psk } = inviteMaterial(target.key);
     const { session, hostKey } = await this.handshake(target, "pair", tag, { psk }, (key) =>
@@ -534,6 +561,7 @@ export class HostsClient {
     const stored: StoredDeviceKey = { v: 2, privateKey: device.privateKey };
     await this.opts.secrets.set(hostSecretKey(id), JSON.stringify(stored));
     const hostName = typeof data.host_name === "string" ? data.host_name.slice(0, 60) : "";
+    this.sync();
     const typed = (name ?? "").trim().slice(0, 60);
     let record = this.data.hosts.find((h) => h.id === id);
     if (!record) {
@@ -571,6 +599,7 @@ export class HostsClient {
     await this.leaveRemote(host).catch(() => {});
     this.sessions.delete(id);
     await this.opts.secrets.delete(hostSecretKey(id)).catch(() => {});
+    this.sync();
     this.data.hosts = this.data.hosts.filter((h) => h.id !== id);
     this.save();
   }

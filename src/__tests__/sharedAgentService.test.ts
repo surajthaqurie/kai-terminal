@@ -217,14 +217,14 @@ describe("sharing and joining", () => {
     const { a, b, host } = await pair();
     const inv = await ok(a.svc.handle({ op: "invite_create", expiresMinutes: 5 }));
     expect((await ok(a.svc.handle({ op: "share_status" }))).share.invites).toHaveLength(1);
-    const after = await ok(a.svc.handle({ op: "invite_cancel", id: inv.invite.id }));
+    const after = await ok(a.svc.handle({ op: "invite_cancel", inviteId: inv.invite.id }));
     expect(after.share.invites).toHaveLength(0);
     expect(await b.svc.handle({ op: "host_join", link: inv.invite.link })).toMatchObject({
       ok: false,
     });
 
     const device = after.share.devices[0];
-    const cut = await ok(a.svc.handle({ op: "device_disconnect", id: device.id }));
+    const cut = await ok(a.svc.handle({ op: "device_disconnect", deviceId: device.id }));
     expect(cut.share.devices[0].state).toBe("disconnected");
     // The receiver finds out on its next check, and shows it as needing a new link.
     await ok(b.svc.handle({ op: "hosts_list", refresh: true }));
@@ -235,7 +235,7 @@ describe("sharing and joining", () => {
     );
     const list = await ok(b.svc.handle({ op: "hosts_list" }));
     expect(list.hosts[0]).toMatchObject({ id: host.id, connected: false, online: null });
-    const gone = await ok(a.svc.handle({ op: "device_remove", id: device.id }));
+    const gone = await ok(a.svc.handle({ op: "device_remove", deviceId: device.id }));
     expect(gone.share.devices).toHaveLength(0);
   });
 
@@ -247,7 +247,7 @@ describe("sharing and joining", () => {
     const set = await ok(
       a.svc.handle({
         op: "device_grants",
-        id: device.id,
+        deviceId: device.id,
         grants: { ...defaultGrants(), models: { claude: "  claude-test  " }, maxMinutes: 30 },
       })
     );
@@ -262,7 +262,7 @@ describe("sharing and joining", () => {
       text: "echo: hello [model=claude-test]",
     });
 
-    const res = await a.svc.handle({ op: "device_history", id: device.id });
+    const res = await a.svc.handle({ op: "device_history", deviceId: device.id });
     if (!res.ok || !("history" in res)) throw new Error("no history");
     expect(res.history.tasks).toHaveLength(1);
     expect(res.history.tasks[0]).toMatchObject({
@@ -277,6 +277,19 @@ describe("sharing and joining", () => {
     const { b, host } = await pair();
     await ok(b.svc.handle({ op: "host_leave", hostId: host.id }));
     expect((await ok(b.svc.handle({ op: "hosts_list" }))).hosts).toHaveLength(0);
+  });
+
+  it("switches Use in terminal on for one PC, off again, and off when the PC is left", async () => {
+    const { b, host } = await pair();
+    expect(host.terminal).toBe(false);
+    const on = await ok(b.svc.handle({ op: "host_terminal", hostId: host.id }));
+    expect(on.hosts.find((h) => h.id === host.id)?.terminal).toBe(true);
+    const off = await ok(b.svc.handle({ op: "host_terminal", hostId: null }));
+    expect(off.hosts.every((h) => !h.terminal)).toBe(true);
+    await ok(b.svc.handle({ op: "host_terminal", hostId: host.id }));
+    await ok(b.svc.handle({ op: "host_leave", hostId: host.id }));
+    const unknown = await b.svc.handle({ op: "host_terminal", hostId: host.id });
+    expect(unknown).toMatchObject({ ok: false, error: { code: "bad_request" } });
   });
 
   it("turns agents off and sharing off", async () => {
@@ -424,7 +437,7 @@ describe("chat routing", () => {
   it("says so when the host removed this PC", async () => {
     const { a, b, host } = await pair();
     const id = (await ok(a.svc.handle({ op: "share_status" }))).share.devices[0].id;
-    await ok(a.svc.handle({ op: "device_remove", id }));
+    await ok(a.svc.handle({ op: "device_remove", deviceId: id }));
     const events = (await sendChat(b, host.id, "after removal")).events();
     expect(endOf(events)).toMatchObject({ status: "failed", route: "shared" });
   });
@@ -473,21 +486,24 @@ describe("request validation", () => {
       "a model for an unknown agent",
       { op: "share_agent_model", agent: "evil" as never, model: "x" },
     ],
-    ["permissions for an unknown PC", { op: "device_grants", id: "nope", grants: defaultGrants() }],
+    [
+      "permissions for an unknown PC",
+      { op: "device_grants", deviceId: "nope", grants: defaultGrants() },
+    ],
     [
       "a zero time limit",
-      { op: "device_grants", id: "nope", grants: { ...defaultGrants(), maxMinutes: 0 } },
+      { op: "device_grants", deviceId: "nope", grants: { ...defaultGrants(), maxMinutes: 0 } },
     ],
     [
       "a model with shell characters",
       {
         op: "device_grants",
-        id: "nope",
+        deviceId: "nope",
         grants: { ...defaultGrants(), models: { claude: "a b" } },
       },
     ],
-    ["missing permissions", { op: "device_grants", id: "nope", grants: null as never }],
-    ["the history of an unknown PC", { op: "device_history", id: "nope" }],
+    ["missing permissions", { op: "device_grants", deviceId: "nope", grants: null as never }],
+    ["the history of an unknown PC", { op: "device_history", deviceId: "nope" }],
     ["an unknown op", { op: "nope" } as never],
   ])("rejects %s", async (_n, req) => {
     const svc = makeSide("X").svc;
@@ -563,6 +579,22 @@ describe("engine process loop (stdio)", () => {
     expect(lines.filter((l) => l.ok === false)).toHaveLength(3);
     expect(lines.find((l) => l.id === 5)).toMatchObject({ ok: false });
     expect(lines.find((l) => l.id === 6)).toMatchObject({ ok: true });
+    input.end();
+    await done;
+  });
+
+  it("keeps a PC's id apart from the request id the desktop shell adds", async () => {
+    // The shell stamps a numeric `id` on every line; a device field named `id` was lost to it,
+    // which made Usage say "Invalid id." and Remove / Disconnect do nothing.
+    const { input, lines, done } = loop();
+    input.write('{"id":1,"op":"device_history","deviceId":"no-such-pc"}\n');
+    input.write('{"id":2,"op":"device_remove","deviceId":"no-such-pc"}\n');
+    input.write('{"id":3,"op":"invite_cancel","inviteId":"no-such-invite"}\n');
+    await waitFor(() => lines.length >= 3);
+    const history = lines.find((l) => l.id === 1) as { error?: { message: string } };
+    expect(history.error?.message).toBe("That PC is not in the list any more.");
+    expect(lines.find((l) => l.id === 2)).toMatchObject({ ok: true });
+    expect(lines.find((l) => l.id === 3)).toMatchObject({ ok: true });
     input.end();
     await done;
   });

@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { MessagesSquare, Plus, Send, Square } from "lucide-react";
+import { MenuItem, SharedAgentMenu } from "./SharedAgentMenu";
 import type { JoinedHost, SharedAgentEvent, SharedAgentId } from "../core/sharedAgent/types";
 import { onSharedAgentEvent, sendChat, stopChat } from "../services/sharedAgentService";
 import type { ChatMsg, ChatSnapshot } from "../services/sharedChatWindow";
@@ -37,6 +38,12 @@ interface ChatProps {
   onBusyChange?: (busy: boolean) => void;
   /** Extra header buttons (pop out / dock back). */
   actions?: (state: { busy: boolean; snapshot: ChatSnapshot }) => ReactNode;
+  /** More items for the header's "⋯" menu, after New chat (safety code, leave…). */
+  menuItems?: (close: () => void) => ReactNode;
+  /** A line under the header for this PC's switches (Use in terminal…). */
+  bar?: ReactNode;
+  /** The "⋯" menu closed (undoes a half-done confirm step among `menuItems`). */
+  onMenuClose?: () => void;
 }
 
 /** Chat with a joined PC's agent. Shared by the panel and the popped-out window. */
@@ -48,6 +55,9 @@ export const SharedAgentChat: FC<ChatProps> = ({
   onSnapshot,
   onBusyChange,
   actions,
+  menuItems,
+  bar,
+  onMenuClose,
 }) => {
   const [messages, setMessages] = useState<ChatMsg[]>(initial?.messages ?? []);
   const [agent, setAgent] = useState<SharedAgentId>(initial?.agent ?? "claude");
@@ -274,19 +284,25 @@ export const SharedAgentChat: FC<ChatProps> = ({
       <header className="sa-chat-head">
         <div className="sa-chat-who">
           <div className="sa-chat-title">
-            <h4 id="sa-chat-title">{host ? `Chat with ${host.name}` : "Chat"}</h4>
-            <span className="sa-badge sa-badge-own">read-only · empty folder</span>
+            <h4 id="sa-chat-title">{host ? host.name : "Chat"}</h4>
+            <span
+              className={`sa-route sa-tone-${route.tone}`}
+              aria-live="polite"
+              aria-label="Connection"
+              title={route.title}
+            >
+              <span className="sa-dot" aria-hidden="true" />
+              <span className="sr-only">{route.title}</span>
+              <span className="sa-badge sa-badge-tone">{route.badge}</span>
+            </span>
           </div>
-          <div
-            className={`sa-route sa-tone-${route.tone}`}
-            aria-live="polite"
-            aria-label="Connection"
-          >
-            <span className="sa-dot" aria-hidden="true" />
-            <span className="sa-route-title">{route.title}</span>
-            <span className="sa-badge sa-badge-tone">{route.badge}</span>
-            {route.detail && <span className="sa-muted sa-route-detail">{route.detail}</span>}
-          </div>
+          <span className="sa-muted sa-chat-sub">
+            {host
+              ? [host.address, host.internet ? "internet" : "same network", route.detail]
+                  .filter(Boolean)
+                  .join(" · ")
+              : route.detail}
+          </span>
         </div>
         <div className="sa-chat-tools">
           {onHostChange && hosts.length > 1 && (
@@ -304,7 +320,7 @@ export const SharedAgentChat: FC<ChatProps> = ({
               ))}
             </select>
           )}
-          {choices.length > 1 && (
+          {choices.length > 1 ? (
             <select
               className="select-input"
               aria-label="Agent"
@@ -318,20 +334,31 @@ export const SharedAgentChat: FC<ChatProps> = ({
                 </option>
               ))}
             </select>
+          ) : (
+            choices[0] && <span className="sa-badge sa-chat-agent">{choices[0].name}</span>
           )}
-          <button
-            type="button"
-            className="btn btn-secondary btn-small"
-            onClick={newChat}
-            disabled={busy || messages.length === 0}
-            title="Start a new conversation"
-          >
-            <Plus size={13} />
-            <span>New chat</span>
-          </button>
           {actions?.({ busy, snapshot })}
+          <SharedAgentMenu label="More chat actions" onClose={onMenuClose}>
+            {(close) => (
+              <>
+                <MenuItem
+                  onClick={() => {
+                    newChat();
+                    close();
+                  }}
+                  disabled={busy || messages.length === 0}
+                  title="Start a new conversation"
+                >
+                  <Plus size={13} aria-hidden="true" />
+                  New chat
+                </MenuItem>
+                {menuItems?.(close)}
+              </>
+            )}
+          </SharedAgentMenu>
         </div>
       </header>
+      {bar}
 
       <div className="sa-log" ref={logRef} role="log" aria-live="polite" aria-label="Conversation">
         {messages.length === 0 && (
@@ -391,37 +418,39 @@ export const SharedAgentChat: FC<ChatProps> = ({
         <textarea
           className="text-input"
           aria-label="Message"
-          rows={2}
+          aria-describedby="sa-composer-hint"
+          rows={1}
           value={input}
           maxLength={20000}
           disabled={!canSend}
-          placeholder={canSend && host ? `Ask ${host.name}'s agent…` : "Join a PC to chat"}
+          placeholder={canSend && host ? `Message ${host.name}'s agent…` : "Join a PC to chat"}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKey}
         />
-        <div className="sa-composer-foot">
-          <span className="sa-muted">Enter to send · Shift+Enter for a new line</span>
-          {busyChat ? (
-            <button
-              type="button"
-              className="btn btn-secondary btn-small sa-danger"
-              onClick={() => void stopChat(busyChat)}
-            >
-              <Square size={12} />
-              <span>Stop</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-primary btn-small"
-              onClick={() => void send()}
-              disabled={!input.trim() || !canSend}
-            >
-              <Send size={12} />
-              <span>Send</span>
-            </button>
-          )}
-        </div>
+        <span id="sa-composer-hint" className="sr-only">
+          Enter to send, Shift+Enter for a new line
+        </span>
+        {busyChat ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-small sa-danger"
+            onClick={() => void stopChat(busyChat)}
+          >
+            <Square size={12} />
+            <span>Stop</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-primary btn-small"
+            onClick={() => void send()}
+            disabled={!input.trim() || !canSend}
+            title="Enter to send · Shift+Enter for a new line"
+          >
+            <Send size={12} />
+            <span>Send</span>
+          </button>
+        )}
       </div>
     </section>
   );

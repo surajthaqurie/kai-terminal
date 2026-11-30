@@ -54,10 +54,10 @@ export const SharedAgentPanel: FC<Props> = ({ active }) => {
           title="Traffic is plain HTTP. Use only on a network you trust, and never port-forward."
         >
           <ShieldAlert size={12} aria-hidden="true" />
-          Plain HTTP · trusted networks only · never port-forward
+          Trusted networks only
         </p>
       </div>
-      <div className="sa-mode sa-scroll" hidden={mode !== "share"}>
+      <div className="sa-mode" hidden={mode !== "share"}>
         <SharedAgentShare active={active && mode === "share"} />
       </div>
       <div className="sa-mode" hidden={mode !== "receive"}>

@@ -1,5 +1,5 @@
 import { FC, useEffect, useId, useState } from "react";
-import { Lock, LoaderCircle } from "lucide-react";
+import { ChevronRight, Lock, LoaderCircle } from "lucide-react";
 import {
   isSharedAgentId,
   MODEL_RE,
@@ -91,21 +91,39 @@ export const SharedAgentProviders: FC<Props> = ({ share, onToggle, onModel }) =>
     (r) => r.kind === "shareable" && r.agent.available && r.agent.enabled
   ).length;
 
-  return (
-    <section className="sa-card sa-providers" aria-labelledby="sa-agents-title">
-      <div className="sa-card-head">
-        <h4 id="sa-agents-title" className="sa-card-title">
-          Agents on this PC
-        </h4>
-        <span className="sa-badge" title="Agents found on this PC, as in the AI Providers tab">
-          {rows.length} found · {sharedCount} shared
+  const otherRow = (r: Extract<Row, { kind: "other" }>) => (
+    <div key={r.key} className="sa-agent is-unshareable" title={r.reason}>
+      <span
+        className={`sa-agent-logo sa-agent-${r.key.replace(/[^a-z0-9-]/gi, "-")}`}
+        aria-hidden="true"
+      >
+        {r.name.charAt(0)}
+      </span>
+      <span className="sa-grow">
+        <span className="sa-agent-name">
+          {r.name}
+          {r.detail && <span className="sa-muted"> · {r.detail}</span>}
         </span>
+        <span className="sa-muted sa-block">{r.reason}</span>
+      </span>
+      <span className="sa-badge">Not shareable</span>
+    </div>
+  );
+
+  return (
+    <section className="sa-providers" aria-labelledby="sa-agents-title">
+      <div className="sa-sec-head">
+        <h4 id="sa-agents-title">Agents on this PC</h4>
+        <span className="sa-muted sa-grow">Switches and models apply to every PC.</span>
         {(checking || providers === null) && (
           <span className="sa-muted sa-checking" role="status">
             <LoaderCircle size={12} className="sa-spin" aria-hidden="true" />
             {providers === null ? "Detecting agents…" : "Checking versions…"}
           </span>
         )}
+        <span className="sa-badge" title="Agents found on this PC, as in the AI Providers tab">
+          {rows.length} found · {sharedCount} shared
+        </span>
       </div>
 
       {rows.length === 0 && providers !== null && (
@@ -115,14 +133,8 @@ export const SharedAgentProviders: FC<Props> = ({ share, onToggle, onModel }) =>
         </p>
       )}
 
-      {shareable.length > 0 && (
-        <>
-          <span className="sa-group-label">Can be shared</span>
-          <span className="sa-muted">
-            These switches and models apply to every PC. Switch an agent off here and no PC can use
-            it, whatever its own settings say. A PC given its own model in its Agent settings keeps
-            that one.
-          </span>
+      {rows.length > 0 && (
+        <div className="sa-card sa-list">
           {shareable.map(
             (r) =>
               r.kind === "shareable" && (
@@ -135,7 +147,7 @@ export const SharedAgentProviders: FC<Props> = ({ share, onToggle, onModel }) =>
                     {r.name.charAt(0)}
                   </span>
                   <span className="sa-grow">
-                    {r.name}
+                    <span className="sa-agent-name">{r.name}</span>
                     <span className="sa-muted sa-block">{r.detail}</span>
                   </span>
                   {r.agent.available && (
@@ -163,39 +175,31 @@ export const SharedAgentProviders: FC<Props> = ({ share, onToggle, onModel }) =>
                 </div>
               )
           )}
-        </>
+
+          {others.length > 0 &&
+            (shareable.length > 0 ? (
+              <details className="sa-more">
+                <summary>
+                  <ChevronRight size={13} className="sa-more-chev" aria-hidden="true" />
+                  {others.length} more found that can&apos;t be shared yet (
+                  {others.map((r) => r.name).join(", ")})
+                </summary>
+                {others.map((r) => r.kind === "other" && otherRow(r))}
+              </details>
+            ) : (
+              others.map((r) => r.kind === "other" && otherRow(r))
+            ))}
+        </div>
       )}
 
-      {others.length > 0 && (
-        <>
-          <span className="sa-group-label">Found · can&apos;t be shared yet</span>
-          {others.map(
-            (r) =>
-              r.kind === "other" && (
-                <div key={r.key} className="sa-agent is-unshareable" title={r.reason}>
-                  <span
-                    className={`sa-agent-logo sa-agent-${r.key.replace(/[^a-z0-9-]/gi, "-")}`}
-                    aria-hidden="true"
-                  >
-                    {r.name.charAt(0)}
-                  </span>
-                  <span className="sa-grow">
-                    {r.name}
-                    {r.detail && <span className="sa-muted"> · {r.detail}</span>}
-                    <span className="sa-muted sa-block">{r.reason}</span>
-                  </span>
-                  <span className="sa-badge">Not shareable</span>
-                </div>
-              )
-          )}
-        </>
-      )}
-
-      <span className="sa-muted sa-note">
-        <Lock size={11} aria-hidden="true" />
-        Read-only: PCs chat in an empty folder and can&apos;t read your files, run commands or use
-        MCP tools.
-      </span>
+      <p className="sa-note">
+        <Lock size={13} aria-hidden="true" />
+        <span>
+          Read-only: PCs chat in an empty folder and can&apos;t read your files, run commands or use
+          MCP tools. A PC given its own model under <b>Connected PCs → Agent settings</b> keeps that
+          one.
+        </span>
+      </p>
     </section>
   );
 };

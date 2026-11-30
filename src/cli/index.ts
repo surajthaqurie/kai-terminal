@@ -16,6 +16,8 @@ import { runList } from "./commands/list";
 import { runMcp } from "./commands/mcp";
 import { runIntegration } from "./commands/integration";
 import { runTeams } from "./commands/teams";
+import { runSharedAgent, terminalHost } from "./commands/shared";
+import { isSharedAgentId } from "../core/sharedAgent/types";
 import { runProvider } from "./commands/provider";
 import { runRemove } from "./commands/remove";
 import { findProvider } from "../core/integrations/providerCatalog";
@@ -201,7 +203,12 @@ async function dispatch(command: string, args: string[]): Promise<number> {
   if (findProvider(command)) return runProvider(args);
 
   // Internal command: AI agent execution (kai <agent> [path])
-  if (resolveAgent(command)) {
+  const resolved = resolveAgent(command);
+  if (resolved) {
+    // "Use in terminal" is on for a joined PC (Shared Agent panel): its agent, in this tab.
+    const id = resolved.agentId.toLowerCase();
+    const shared = isSharedAgentId(id) ? terminalHost() : null;
+    if (shared && isSharedAgentId(id)) return runSharedAgent(id, shared, args.slice(1));
     return executeAgentWorkflow(command, args[1] || process.cwd());
   }
 

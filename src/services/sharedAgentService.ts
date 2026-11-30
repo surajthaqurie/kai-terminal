@@ -4,6 +4,7 @@ import type {
   CreatedInvite,
   DeviceGrants,
   DeviceHistory,
+  FirewallStatus,
   InviteMinutes,
   JoinedHost,
   PortCheck,
@@ -103,6 +104,20 @@ export async function leaveHost(hostId: string): Promise<SharedResult<true>> {
   return done(await sharedAgentRpc({ op: "host_leave", hostId }));
 }
 
+/**
+ * "Use in terminal": `kai claude` / `kai opencode` in Kai Terminal use this
+ * joined PC's agents until it is switched off (null). Answers with the new list.
+ */
+export async function setTerminalHost(hostId: string | null): Promise<SharedResult<JoinedHost[]>> {
+  const res = await sharedAgentRpc({ op: "host_terminal", hostId });
+  if (!res.ok) return res;
+  const b = res as { hosts?: JoinedHost[] };
+  if (!Array.isArray(b.hosts)) {
+    return unavailable("The Shared Agent service returned an unexpected response.");
+  }
+  return { ok: true, value: b.hosts };
+}
+
 export interface ChatSendInput {
   chatId: string;
   hostId: string;
@@ -156,20 +171,33 @@ export const setAgentShared = (agent: SharedAgentId, enabled: boolean) =>
 export const setAgentModel = (agent: SharedAgentId, model: string | null) =>
   share({ op: "share_agent_model", agent, model: model?.trim() || null });
 export const setPublicUrl = (url: string | null) => share({ op: "share_public_url", url });
-export const cancelInvite = (id: string) => share({ op: "invite_cancel", id });
-export const disconnectDevice = (id: string) => share({ op: "device_disconnect", id });
-export const removeDevice = (id: string) => share({ op: "device_remove", id });
+export const cancelInvite = (id: string) => share({ op: "invite_cancel", inviteId: id });
+export const disconnectDevice = (id: string) => share({ op: "device_disconnect", deviceId: id });
+export const removeDevice = (id: string) => share({ op: "device_remove", deviceId: id });
 export const stopHostRun = (runId: string) => share({ op: "run_stop", runId });
 export const setDeviceGrants = (id: string, grants: DeviceGrants) =>
-  share({ op: "device_grants", id, grants });
+  share({ op: "device_grants", deviceId: id, grants });
 
 /** Whether a port is free to share on (the service opens it for a moment, then releases it). */
 export async function checkPort(port: number): Promise<SharedResult<PortCheck>> {
   return pick<PortCheck>(await sharedAgentRpc({ op: "port_check", port }), "port");
 }
 
+/** Windows: does the firewall let other PCs reach the share port? */
+export async function getFirewallStatus(): Promise<SharedResult<FirewallStatus>> {
+  return pick<FirewallStatus>(await sharedAgentRpc({ op: "firewall_status" }), "firewall");
+}
+
+/** Windows: adds Kai's inbound rule for the share port (Windows asks for admin rights). */
+export async function allowFirewall(): Promise<SharedResult<FirewallStatus>> {
+  return pick<FirewallStatus>(await sharedAgentRpc({ op: "firewall_allow" }), "firewall");
+}
+
 export async function getDeviceHistory(id: string): Promise<SharedResult<DeviceHistory>> {
-  return pick<DeviceHistory>(await sharedAgentRpc({ op: "device_history", id }), "history");
+  return pick<DeviceHistory>(
+    await sharedAgentRpc({ op: "device_history", deviceId: id }),
+    "history"
+  );
 }
 
 export async function createInvite(

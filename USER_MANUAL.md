@@ -238,25 +238,36 @@ kai teams                          # open the chat here (first time: kai integra
 
 ## Shared Agent
 
-Chat with the Claude Code or OpenCode installed on another PC, or let your other PCs use yours. It lives in the desktop app only: **AI Providers → Shared Agent**. While sharing is on, the AI Providers icon in the header shows a green dot. There is no `kai` command for it.
+Chat with the Claude Code or OpenCode installed on another PC, or let your other PCs use yours. It lives in the desktop app only: **AI Providers → Shared Agent**. While sharing is on, the AI Providers icon in the header shows a green dot. Sharing and joining happen in the app; a PC you joined can also be used from the terminal (see [Use in terminal](#use-in-terminal)).
 
 > Traffic on your network is plain HTTP. Use Shared Agent only on a network you trust, and never port-forward its port.
 
 ### Share my agent
 
-- **Start sharing** from **Share my agent** (the first tab of Shared Agent), or with one click on the header switch. Choose the **Port** first if you like (8765 by default, any number from 1024 to 65535; Kai remembers it): **Check port** tells you whether another program already uses it, and Kai checks again before starting. A taken port is never swapped for another one silently. **Stop sharing** ends every run, closes every connection and releases the port, and Kai confirms it is free again. Sharing is never remembered: it is off every time Kai starts.
-- **Agents you share**: only the coding agents installed on this PC are listed. Claude Code and OpenCode each get their own switch. Any other coding CLI Kai finds (for example Codex CLI, Gemini CLI, Antigravity `agy` or Aider) is listed too, greyed out, with why it can't be shared: sharing needs a mode Kai can hold to read-only. The list is checked again each time you open the panel.
-- **Invite a PC**: choose how long the link lives (5, 15 or 60 minutes, or **Until I turn it off**) and click **Generate invite link**. The link is shown once, works once, and can be cancelled. A link with no time limit stays valid until it is used, you cancel it, or you stop sharing. Send it to the other PC yourself.
-- **Connected PCs**: each PC that joined, with its own **permissions** (which of your shared agents it may use, which model, and how many minutes a run may take, 1 to 240, 10 by default), its token use, its recent tasks, and a way to remove it. Removing a PC ends its access at once; it needs a new link to come back. Up to 50 PCs can join.
+- **Start sharing** from **Share my agent** (the first tab of Shared Agent), or with one click on the header switch. Choose the **Port** first if you like (8765 by default, any number from 1024 to 65535; Kai remembers it): Kai checks that no other program uses it before starting. A taken port is never swapped for another one silently. **Stop sharing** ends every run, closes every connection and releases the port, and Kai confirms it is free again. Sharing is never remembered: it is off every time Kai starts.
+- **While sharing**: one status line shows that sharing is live, this PC's address, the safety code, how many PCs are connected, what is running and the tokens used. Below it, four tabs keep the rest apart: **Invite**, **Agents**, **Connected PCs** and **Network**.
+- **Agents you share** (the **Agents** tab): only the coding agents installed on this PC are listed. Claude Code and OpenCode each get their own switch. Any other coding CLI Kai finds (for example Codex CLI, Gemini CLI, Antigravity `agy` or Aider) is folded under **more found that can't be shared yet**, with why: sharing needs a mode Kai can hold to read-only. The list is checked again each time you open the panel.
+- **Invite a PC** (the **Invite** tab): choose how long the link lives (5, 15 or 60 minutes, or **Until I turn it off**) and click **Generate link**. The link is shown once, works once, and can be cancelled. A link with no time limit stays valid until it is used, you cancel it, or you stop sharing. Send it to the other PC yourself.
+- **Other PCs can't connect?** On Windows the **Network** tab checks whether Windows Firewall lets other PCs reach the port. If it may not, **Allow on my network** adds one inbound rule for that port, limited to your local network (Windows asks for permission first). To test from the other PC, open the **Same network** address in its browser: it should say "This PC is sharing an agent".
+- **Connected PCs**: each PC that joined, one row each. Click a row to open its details beside the list (**Agent settings** and **Usage**): its own **permissions** (which of your shared agents it may use, which model, and how many minutes a run may take, 1 to 240, 10 by default), its token use and its recent tasks. **Disconnect** and **Remove** are in the row's **⋯** menu: **Disconnect** ends its access but keeps it in the list with its usage; **Remove** ends its access and forgets it and its history (it needs a new link to come back). **Clear disconnected** removes every disconnected PC at once. Up to 50 PCs can join.
 - **Live runs**: what each PC is running right now.
-- **Internet access (optional)**: shows **LAN only** until you set it up, meaning only PCs on your own network (same Wi-Fi or LAN) can join. To let a PC outside your network join, point any HTTPS tunnel or reverse proxy at the port Kai shows, and paste its public `https://` address (just the host name, nothing after it). Invite links then come in two forms, **Same network** and **Internet**. Kai never starts a tunnel for you; **Turn off** forgets the address.
+- **Internet access (optional)**, in the **Network** tab with the addresses, port, firewall check and safety code: shows **LAN only** until you set it up, meaning only PCs on your own network (same Wi-Fi or LAN) can join. To let a PC outside your network join, point any HTTPS tunnel or reverse proxy at the port Kai shows, and paste its public `https://` address (just the host name, nothing after it). Invite links then come in two forms, **Same network** and **Internet**. Kai never starts a tunnel for you; **Turn off** forgets the address.
 
 ### Use a shared agent
 
-- **Join a PC**: paste the invite link (`http://192.168.1.20:8765/join#…` on the same network, `https://<tunnel address>/join#…` over the internet). The PC is added to **Joined PCs**, with whether it is online, how fast it answers, which agents it shares and the tokens you have used through it. The chat appears once a PC is joined.
-- **Chat**: type and press Enter (Shift+Enter for a new line). The answer appears as it is written. **New chat** starts over. The chat clears when you close the window.
+- **Join a PC**: paste the invite link (once a PC is joined, **+ Join** above the list opens the box again) (`http://192.168.1.20:8765/join#…` on the same network, `https://<tunnel address>/join#…` over the internet). The PC is added to **Joined PCs**, with whether it is online, how fast it answers, which agents it shares and the tokens you have used through it. The chat appears once a PC is joined.
+- **Chat**: type and press Enter (Shift+Enter for a new line). The answer appears as it is written. **New chat** (in the chat's **⋯** menu) starts over. The chat clears when you close the window.
+- **Each PC's details**: the bar under the chat header has its **Use in terminal** switch and its safety code; the **⋯** menu has its token use and **Leave**.
 - **Only the joined PC answers**: nothing runs on your own PC. If that PC is offline, busy, has removed you or fails, the chat says so; send the message again when it is back.
 - **Pop out**: opens the chat in its own window and carries the conversation over. **Dock** (or closing that window) brings it back to the panel.
+
+### Use in terminal
+
+Each joined PC has a **Use in terminal** switch, in the bar under its chat header. Switch it on for one PC and, until you switch it off, `kai claude` and `kai opencode` in any Kai Terminal tab chat with that PC's agent instead of this PC's. There is no PC name to type; the panel shows **Terminal uses <PC>** with a **Turn off** button.
+
+- Answers stream in as they are written. `/attach <file>` sends a text file with your next message (the agent runs on the other PC and cannot see your files), `/new` starts a new conversation, `/exit` or Ctrl+D leaves. Ctrl+C stops an answer; pressing it twice when idle leaves. `kai claude -p "…"` asks once and prints the answer.
+- Only one PC at a time. Switching another PC on moves the terminal to it; leaving the PC switches it off. If that PC doesn't share the agent you ran, or is offline, Kai says so and how to switch back.
+- Tokens used count toward that PC in the panel, like chats there. The same limits apply: read-only on the other PC, its owner's per-PC settings, and it refuses to run inside an AI agent's session.
 
 ### What a shared agent can do
 
