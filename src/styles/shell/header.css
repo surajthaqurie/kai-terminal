@@ -113,6 +113,25 @@
   pointer-events: none;
 }
 
+/* AI CLI providers: a red count of new messages from connected PCs. */
+.header-count-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--color-danger);
+  color: #fff;
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--bg-header);
+  pointer-events: none;
+}
+
 .header-icon-badge {
   position: absolute;
   top: 4px;

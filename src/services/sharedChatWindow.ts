@@ -23,7 +23,15 @@ export interface ChatSnapshot {
   messages: ChatMsg[];
   /** "<hostId>:<agent>" -> the host's session, so the agent remembers the conversation. */
   sessions: Record<string, string>;
+  /** What the window shows: the AI agent chat or messages with the person (missing = agent). */
+  view?: "agent" | "messages";
 }
+
+/** An empty conversation with a PC (for popping out its messages before any chat). */
+export const emptyChatSnapshot = (
+  hostId: string | null,
+  view: ChatSnapshot["view"] = "agent"
+): ChatSnapshot => ({ hostId, agent: "claude", messages: [], sessions: {}, view });
 
 const HANDOFF_KEY = "kai_shared_chat_handoff";
 const CLOSED_EVENT = "kai-shared-chat:closed";
@@ -56,6 +64,7 @@ export function loadChatHandoff(): ChatSnapshot | null {
         (m) => m && typeof m.text === "string" && typeof m.id === "number"
       ),
       sessions: v.sessions && typeof v.sessions === "object" ? v.sessions : {},
+      view: v.view === "messages" ? "messages" : "agent",
     };
   } catch {
     return null;

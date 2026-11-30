@@ -42,7 +42,11 @@ import {
   GrantsError,
   isSharedAgentId,
   MODEL_RE,
+  parseAccessAsk,
   parseGrants,
+  parsePeerText,
+  type AccessRequest,
+  type PeerMessage,
   SHARED_AGENT_NAMES,
   type AgentView,
   type JoinedHost,
@@ -82,6 +86,13 @@ interface HostStatus {
   latencyMs: number | null;
   checkedAt: string;
   agents: AgentView[];
+  /** The host's last answer on terminal use (missing: not known yet, treated as allowed). */
+  terminalAllowed?: boolean;
+  /** What this PC asked the host for, as the host last reported it. */
+  requests?: AccessRequest[];
+  /** Messages with the host's owner, and the newest id they were fetched at. */
+  messages?: PeerMessage[];
+  lastMessageId?: string;
   message?: string;
 }
 
@@ -204,9 +215,59 @@ export class SharedAgentService {
               `${host.name} removed this PC. Join it again with a new invite link.`
             );
           }
+          if (this.status.get(host.id)?.terminalAllowed === false) {
+            throw new BadRequest(
+              `${host.name} doesn't let this PC use its agents from the terminal. You can still chat with them here.`
+            );
+          }
           writeTerminalRoute(this.dir, host.id);
         }
         this.pushHosts(true);
+        return { ok: true, hosts: this.hostsView() };
+      }
+      case "host_request": {
+        const host = this.client.get(str(req.hostId, "hostId"));
+        if (!host) throw new BadRequest("That PC is not in your list.");
+        if (!host.connected) {
+          throw new BadRequest(
+            `${host.name} removed this PC. Join it again with a new invite link.`
+          );
+        }
+        let ask;
+        try {
+          ask = parseAccessAsk(req);
+        } catch (e) {
+          if (e instanceof GrantsError) throw new BadRequest(e.message);
+          throw e;
+        }
+        const request = await this.client.requestAccess(host.id, ask);
+        await this.checkOne(host.id);
+        this.pushHosts(true);
+        return { ok: true, request, hosts: this.hostsView() };
+      }
+      case "host_message": {
+        const host = this.client.get(str(req.hostId, "hostId"));
+        if (!host) throw new BadRequest("That PC is not in your list.");
+        if (!host.connected) {
+          throw new BadRequest(
+            `${host.name} removed this PC. Join it again with a new invite link.`
+          );
+        }
+        let text: string;
+        try {
+          text = parsePeerText(req.text);
+        } catch (e) {
+          if (e instanceof GrantsError) throw new BadRequest(e.message);
+          throw e;
+        }
+        await this.client.sendMessage(host.id, text);
+        await this.checkOne(host.id, true);
+        this.pushHosts(true);
+        return { ok: true, hosts: this.hostsView() };
+      }
+      case "host_messages": {
+        await this.checkOne(str(req.hostId, "hostId"));
+        this.pushHosts();
         return { ok: true, hosts: this.hostsView() };
       }
       case "chat_send":
@@ -314,6 +375,29 @@ export class SharedAgentService {
         }
         return { ok: true, share: this.shareStatus() };
       }
+      case "device_request": {
+        if (
+          !this.host.decideRequest(
+            str(req.deviceId, "PC"),
+            str(req.requestId, "request"),
+            req.approve === true
+          )
+        ) {
+          throw new BadRequest("That request is not there any more.");
+        }
+        return { ok: true, share: this.shareStatus() };
+      }
+      case "device_message": {
+        let msg;
+        try {
+          msg = this.host.sendMessage(str(req.deviceId, "PC"), req.text);
+        } catch (e) {
+          if (e instanceof GrantsError) throw new BadRequest(e.message);
+          throw e;
+        }
+        if (!msg) throw new BadRequest("That PC is not connected any more.");
+        return { ok: true, share: this.shareStatus() };
+      }
       case "device_history": {
         const history = this.host.deviceHistory(str(req.deviceId, "PC"));
         if (!history) throw new BadRequest("That PC is not in the list any more.");
@@ -362,6 +446,9 @@ export class SharedAgentService {
       connected: h.connected,
       safetyCode: this.client.safetyCodeOf(h.id),
       terminal: h.connected && terminalId === h.id,
+      terminalAllowed: s?.terminalAllowed ?? true,
+      ...(s?.requests ? { requests: s.requests } : {}),
+      ...(s?.messages?.length ? { messages: s.messages } : {}),
       online: h.connected ? (s?.online ?? null) : null,
       latencyMs: s?.latencyMs ?? null,
       checkedAt: s?.checkedAt ?? null,
@@ -385,13 +472,37 @@ export class SharedAgentService {
     this.deps.emit({ event: "hosts", hosts });
   }
 
-  private async checkOne(id: string): Promise<void> {
+  /** `refetchMessages`: fetch the messages even if the newest id looks unchanged. */
+  private async checkOne(id: string, refetchMessages = false): Promise<void> {
     const host = this.client.get(id);
     if (!host || !host.connected) return;
     const checkedAt = new Date().toISOString();
     try {
       const me = await this.client.me(id);
-      this.status.set(id, { online: true, latencyMs: me.latencyMs, checkedAt, agents: me.agents });
+      const prev = this.status.get(id);
+      let messages = prev?.messages;
+      let lastMessageId = prev?.lastMessageId;
+      if (!me.lastMessageId) {
+        messages = undefined;
+        lastMessageId = "";
+      } else if (refetchMessages || me.lastMessageId !== prev?.lastMessageId) {
+        try {
+          messages = await this.client.messages(id);
+          lastMessageId = me.lastMessageId;
+        } catch {
+          // Kept as they were; the next check tries again.
+        }
+      }
+      this.status.set(id, {
+        online: true,
+        latencyMs: me.latencyMs,
+        checkedAt,
+        agents: me.agents,
+        terminalAllowed: me.terminalAllowed,
+        requests: me.requests,
+        messages,
+        lastMessageId,
+      });
     } catch (e) {
       const message = e instanceof Error ? e.message : "";
       const prev = this.status.get(id);
@@ -401,6 +512,10 @@ export class SharedAgentService {
           latencyMs: null,
           checkedAt,
           agents: prev?.agents ?? [],
+          terminalAllowed: prev?.terminalAllowed,
+          requests: prev?.requests,
+          messages: prev?.messages,
+          lastMessageId: prev?.lastMessageId,
           message,
         });
       } else if (e instanceof ClientError && e.code === "removed") {
@@ -411,6 +526,10 @@ export class SharedAgentService {
           latencyMs: null,
           checkedAt,
           agents: prev?.agents ?? [],
+          terminalAllowed: prev?.terminalAllowed,
+          requests: prev?.requests,
+          messages: prev?.messages,
+          lastMessageId: prev?.lastMessageId,
           message,
         });
       }
@@ -643,6 +762,10 @@ export class SharedAgentService {
         latencyMs: null,
         checkedAt: new Date().toISOString(),
         agents: prev?.agents ?? [],
+        terminalAllowed: prev?.terminalAllowed,
+        requests: prev?.requests,
+        messages: prev?.messages,
+        lastMessageId: prev?.lastMessageId,
         message: e.message,
       });
     }

@@ -119,6 +119,7 @@ function draftSummary(d: AgentDraft, hostModel = ""): string {
  */
 export const DevicePermissions: FC<PermissionsProps> = ({ device, agents, apply, onClose }) => {
   const [draft, setDraft] = useState(() => draftFrom(device.grants));
+  const [terminal, setTerminal] = useState(() => device.grants.terminal !== false);
   const [open, setOpen] = useState<Set<SharedAgentId>>(() => new Set());
   const [problems, setProblems] = useState<Partial<Record<SharedAgentId, string>>>({});
   const [error, setError] = useState<string | null>(null);
@@ -140,6 +141,7 @@ export const DevicePermissions: FC<PermissionsProps> = ({ device, agents, apply,
 
   const reset = () => {
     setDraft(draftFrom(defaultGrants()));
+    setTerminal(defaultGrants().terminal);
     setProblems({});
     setError(null);
     setDirty(true);
@@ -165,6 +167,7 @@ export const DevicePermissions: FC<PermissionsProps> = ({ device, agents, apply,
         agents: Object.fromEntries(SHARED_AGENT_IDS.map((id) => [id, draft[id].allowed])),
         models: Object.fromEntries(SHARED_AGENT_IDS.map((id) => [id, draft[id].model])),
         maxMinutes: device.grants.maxMinutes,
+        terminal,
         // A not-allowed agent with leftover bad numbers keeps its earlier limits.
         limits: Object.fromEntries(
           SHARED_AGENT_IDS.map((id) =>
@@ -197,6 +200,32 @@ export const DevicePermissions: FC<PermissionsProps> = ({ device, agents, apply,
       <p className="sa-muted sa-line">
         Each agent has its own settings for this PC. Changes apply from its next message.
       </p>
+
+      <div className={`sa-acfg sa-acfg-pc${terminal ? "" : " is-off"}`}>
+        <div className="sa-acfg-head">
+          <span className="sa-acfg-toggle sa-acfg-static">
+            <strong>Use in terminal</strong>
+            <span className="sa-muted sa-block">
+              {terminal
+                ? "This PC may run kai claude / kai opencode with your agents from its terminal"
+                : "This PC can only chat in its Shared Agent panel, not from its terminal"}
+            </span>
+          </span>
+          <label className="sa-switch">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label="Allow use in terminal"
+              checked={terminal}
+              onChange={(e) => {
+                setTerminal(e.target.checked);
+                setDirty(true);
+              }}
+            />
+            <span aria-hidden="true" />
+          </label>
+        </div>
+      </div>
 
       {agents.every((a) => !a.available) && (
         <p className="sa-muted">No shareable agent is installed on this PC.</p>

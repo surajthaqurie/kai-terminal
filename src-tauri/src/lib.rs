@@ -900,6 +900,25 @@ fn list_sessions(state: State<'_, PtyManager>) -> Vec<PtySessionInfo> {
     state.list_sessions()
 }
 
+/// Names this process for the Windows taskbar with the bundle identifier, the
+/// same ID the installer puts on Kai's Start menu and desktop shortcuts.
+/// Without it Windows guesses from how Kai was started, and windows opened
+/// later can end up on their own taskbar button instead of in Kai's group
+/// (or apart from the pinned icon). Must run before the first window exists.
+#[cfg(all(feature = "tauri", target_os = "windows"))]
+fn set_taskbar_identity(identifier: &str) {
+    use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    let wide: Vec<u16> = identifier
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call.
+    let hr = unsafe { SetCurrentProcessExplicitAppUserModelID(wide.as_ptr()) };
+    if hr < 0 {
+        eprintln!("kai: could not set the taskbar identity (HRESULT {hr:#x})");
+    }
+}
+
 #[cfg(feature = "tauri")]
 pub fn run() {
     // A menu/Dock launch has a short PATH; take the login shell's so `az`,
@@ -930,6 +949,9 @@ pub fn run() {
             window.additional_browser_args = args.clone();
         }
         let _ = WEBVIEW2_ARGS.set(args);
+        // Every window (terminal windows, the chat, music) shares one taskbar
+        // button with a preview per window on hover, like a browser's windows.
+        set_taskbar_identity(&context.config().identifier);
     }
 
     tauri::Builder::default()

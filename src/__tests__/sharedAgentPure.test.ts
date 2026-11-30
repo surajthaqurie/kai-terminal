@@ -460,6 +460,36 @@ describe("agent output parsing", () => {
     expect(failed).toEqual([{ type: "error", text: "ProviderError" }]);
   });
 
+  it("reads OpenCode v2 errors, which put the message on the error itself", () => {
+    const state = newParseState();
+    const events = parseOpencode(
+      {
+        type: "error",
+        sessionID: "ses_abcdef123",
+        error: {
+          type: "provider.free-limit",
+          message: "Free usage limit reached. Connect a provider or switch models.",
+          status: 429,
+        },
+      },
+      state
+    );
+    expect(events).toContainEqual({
+      type: "error",
+      text: "Free usage limit reached. Connect a provider or switch models.",
+    });
+    expect(state.ok).toBe(false);
+    expect(state.error).toBe("Free usage limit reached. Connect a provider or switch models.");
+
+    const typeOnly = parseOpencode(
+      { type: "error", error: { type: "provider.auth" } },
+      newParseState()
+    );
+    expect(typeOnly).toEqual([{ type: "error", text: "provider.auth" }]);
+    const plain = parseOpencode({ type: "error", error: "boom" }, newParseState());
+    expect(plain).toEqual([{ type: "error", text: "boom" }]);
+  });
+
   it("converts token totals to and from the wire spelling", () => {
     const wire = toWireTokens({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4 });
     expect(wire).toEqual({ input: 1, output: 2, cache_read: 3, cache_write: 4 });
@@ -485,6 +515,11 @@ describe("per-PC permissions (parseGrants)", () => {
     expect(parseGrants({ models: { claude: null } }).models).toEqual({});
   });
 
+  it("allows terminal use unless switched off", () => {
+    expect(parseGrants({}).terminal).toBe(true);
+    expect(parseGrants({ terminal: false }).terminal).toBe(false);
+  });
+
   it.each<[string, unknown]>([
     ["not an object", "x"],
     ["an array", []],
@@ -500,6 +535,7 @@ describe("per-PC permissions (parseGrants)", () => {
     ["fractional minutes", { maxMinutes: 1.5 }],
     ["minutes as text", { maxMinutes: "10" }],
     ["NaN minutes", { maxMinutes: Number.NaN }],
+    ["a non-boolean terminal setting", { terminal: "no" }],
   ])("refuses %s", (_name, value) => {
     expect(() => parseGrants(value)).toThrow(GrantsError);
   });

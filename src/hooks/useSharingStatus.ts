@@ -1,14 +1,18 @@
 import { useEffect, useState } from "react";
 import type { ShareStatus } from "../core/sharedAgent/types";
 import { getShareStatus, onSharedAgentEvent } from "../services/sharedAgentService";
+import { observeShareDevices, totalUnread, useUnreadByDevice } from "../services/sharedAgentUnread";
 
 export interface SharingSummary {
   on: boolean;
   connected: number;
   internet: boolean;
+  /** New messages from connected PCs that nobody has opened yet. */
+  unread: number;
 }
 
-export const summarizeSharing = (share: ShareStatus | null): SharingSummary => ({
+export const summarizeSharing = (share: ShareStatus | null, unread = 0): SharingSummary => ({
+  unread,
   on: share?.enabled === true,
   connected: share?.devices.filter((d) => d.state === "connected").length ?? 0,
   internet: Boolean(share?.enabled && share.publicUrl),
@@ -28,10 +32,15 @@ export function useSharingStatus(): SharingSummary {
     let off = () => {};
     let cancelled = false;
     void onSharedAgentEvent((e) => {
-      if (e.event === "service_exit") setShare(null);
+      if (e.event === "service_exit") {
+        setShare(null);
+        observeShareDevices(null);
+      }
       if (e.event !== "share") return;
       void getShareStatus().then((r) => {
-        if (!cancelled && r.ok) setShare(r.value);
+        if (cancelled || !r.ok) return;
+        setShare(r.value);
+        observeShareDevices(r.value.devices);
       });
     }).then((unlisten) => {
       if (cancelled) unlisten();
@@ -43,5 +52,6 @@ export function useSharingStatus(): SharingSummary {
     };
   }, []);
 
-  return summarizeSharing(share);
+  const unread = totalUnread(useUnreadByDevice());
+  return summarizeSharing(share, unread);
 }

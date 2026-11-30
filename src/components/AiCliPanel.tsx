@@ -18,6 +18,7 @@ import { IntegrationsPanel } from "./IntegrationsPanel";
 import { Badge } from "./ui";
 import { SharedAgentPanel } from "./SharedAgentPanel";
 import { prefetchShareStatus } from "../services/sharedAgentService";
+import { totalUnread, useUnreadByDevice } from "../services/sharedAgentUnread";
 import {
   getAiCliDetails,
   checkCustomAiCliPath,
@@ -53,6 +54,7 @@ export const AiCliPanel: FC<AiCliPanelProps> = ({
   initialTab = "providers",
 }) => {
   const dialogRef = useModalBehavior(isOpen, onClose);
+  const sharedUnread = totalUnread(useUnreadByDevice());
   const [activeTab, setActiveTab] = useState<AiCliTab>(initialTab);
   // The Shared Agent tab is mounted on first visit and then kept (hidden), so a chat survives tab switches.
   const [sharedVisited, setSharedVisited] = useState(initialTab === "shared");
@@ -261,6 +263,14 @@ export const AiCliPanel: FC<AiCliPanelProps> = ({
           >
             <Share2 size={16} />
             <span>Shared Agent</span>
+            {sharedUnread > 0 && (
+              <span
+                className="sa-unread-dot"
+                role="status"
+                aria-label={`${sharedUnread} new message${sharedUnread === 1 ? "" : "s"}`}
+                title={`${sharedUnread} new message${sharedUnread === 1 ? "" : "s"} from connected PCs`}
+              />
+            )}
           </button>
         </div>
         {activeTab === "integrations" && <IntegrationsPanel projectDir={projectDir} />}

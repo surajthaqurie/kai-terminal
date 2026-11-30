@@ -386,6 +386,11 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     setAiCliTab("providers");
     setIsAiCliOpen(true);
   }, [effectiveProjectDir]);
+  const openSharedAgent = useCallback(() => {
+    setAiCliDir(effectiveProjectDir);
+    setAiCliTab("shared");
+    setIsAiCliOpen(true);
+  }, [effectiveProjectDir]);
   const openSettings = useCallback(() => setIsSettingsOpen(true), []);
   const openShortcutSettings = useCallback(() => {
     setSettingsTab("shortcuts");
@@ -526,6 +531,7 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
               )}
               onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
               onOpenAiCli={openAiCli}
+              onOpenSharedAgent={openSharedAgent}
               onOpenSettings={openSettings}
               updateAvailable={updates.updateInfo?.updateAvailable ?? false}
               latestVersion={updates.updateInfo?.latestVersion ?? null}

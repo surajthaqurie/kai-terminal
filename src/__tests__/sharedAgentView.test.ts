@@ -30,6 +30,7 @@ const host = (over: Partial<JoinedHost> = {}): JoinedHost => ({
   usage: emptyUsage(),
   safetyCode: "",
   terminal: false,
+  terminalAllowed: true,
   ...over,
 });
 

@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauriAvailable } from "./ptyService";
 import type {
+  AccessAsk,
+  AccessRequest,
   CreatedInvite,
   DeviceGrants,
   DeviceHistory,
@@ -118,6 +120,40 @@ export async function setTerminalHost(hostId: string | null): Promise<SharedResu
   return { ok: true, value: b.hosts };
 }
 
+/**
+ * Asks a joined PC's owner for more access (terminal use, an agent, a model).
+ * Answers with the request and the refreshed list of joined PCs.
+ */
+export async function requestAccess(
+  hostId: string,
+  ask: AccessAsk
+): Promise<SharedResult<{ request: AccessRequest; hosts: JoinedHost[] }>> {
+  const res = await sharedAgentRpc({ op: "host_request", hostId, ...ask });
+  if (!res.ok) return res;
+  const b = res as { request?: AccessRequest; hosts?: JoinedHost[] };
+  if (!b.request || !Array.isArray(b.hosts)) {
+    return unavailable("The Shared Agent service returned an unexpected response.");
+  }
+  return { ok: true, value: { request: b.request, hosts: b.hosts } };
+}
+
+async function hostsOf(req: SharedAgentRequest): Promise<SharedResult<JoinedHost[]>> {
+  const res = await sharedAgentRpc(req);
+  if (!res.ok) return res;
+  const b = res as { hosts?: JoinedHost[] };
+  if (!Array.isArray(b.hosts)) {
+    return unavailable("The Shared Agent service returned an unexpected response.");
+  }
+  return { ok: true, value: b.hosts };
+}
+
+/** Writes to a joined PC's owner (a person, not the AI agent). Answers with the refreshed list. */
+export const sendHostMessage = (hostId: string, text: string) =>
+  hostsOf({ op: "host_message", hostId, text });
+
+/** Fetches new messages from one joined PC now. Answers with the refreshed list. */
+export const refreshHostMessages = (hostId: string) => hostsOf({ op: "host_messages", hostId });
+
 export interface ChatSendInput {
   chatId: string;
   hostId: string;
@@ -177,6 +213,13 @@ export const removeDevice = (id: string) => share({ op: "device_remove", deviceI
 export const stopHostRun = (runId: string) => share({ op: "run_stop", runId });
 export const setDeviceGrants = (id: string, grants: DeviceGrants) =>
   share({ op: "device_grants", deviceId: id, grants });
+/** Approves (adds to that PC's permissions) or denies what a PC asked for. */
+export const decideRequest = (deviceId: string, requestId: string, approve: boolean) =>
+  share({ op: "device_request", deviceId, requestId, approve });
+
+/** The host's owner writes to a joined PC's owner. */
+export const sendDeviceMessage = (deviceId: string, text: string) =>
+  share({ op: "device_message", deviceId, text });
 
 /** Whether a port is free to share on (the service opens it for a moment, then releases it). */
 export async function checkPort(port: number): Promise<SharedResult<PortCheck>> {

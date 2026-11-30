@@ -17,6 +17,7 @@ import {
 import {
   INVITE_MINUTES,
   MAX_SHARE_PORT,
+  describeAsk,
   MIN_SHARE_PORT,
   parseSharePort,
   totalTokens,
@@ -31,12 +32,14 @@ import {
   cancelInvite,
   checkPort,
   createInvite,
+  decideRequest,
   disconnectDevice,
   getFirewallStatus,
   getShareStatus,
   onSharedAgentEvent,
   peekShareStatus,
   removeDevice,
+  sendDeviceMessage,
   setAgentModel,
   setAgentShared,
   setPublicUrl,
@@ -55,10 +58,17 @@ import {
   tokensUsed,
 } from "./sharedAgentViewModel";
 import { DevicePermissions, DeviceUsage } from "./SharedAgentDevice";
+import { SharedPeerMessages } from "./SharedPeerMessages";
+import {
+  markDeviceSeen,
+  observeShareDevices,
+  totalUnread,
+  useUnreadByDevice,
+} from "../services/sharedAgentUnread";
 import { MenuDivider, MenuItem, SharedAgentMenu } from "./SharedAgentMenu";
 import { SharedAgentProviders } from "./SharedAgentProviders";
 
-type DetailPanel = "usage" | "permissions";
+type DetailPanel = "usage" | "permissions" | "messages";
 type DeviceFilter = "all" | "active" | "disconnected";
 type ShareTab = "invite" | "agents" | "pcs" | "network";
 
@@ -182,6 +192,24 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
       clearInterval(tick);
     };
   }, [active, share?.enabled, refresh]);
+
+  // New messages: every status this view gets is fed to the unread counts, and the
+  // PC whose drawer is open (while the person is looking) has its messages read.
+  const unreadBy = useUnreadByDevice();
+  const unreadTotal = totalUnread(unreadBy);
+  useEffect(() => {
+    if (share) observeShareDevices(share.devices);
+  }, [share]);
+  const openId = active && tab === "pcs" ? (detail?.id ?? null) : null;
+  useEffect(() => {
+    if (openId && unreadBy[openId]) markDeviceSeen(openId);
+  }, [openId, unreadBy]);
+  // Opened while PCs have sent something new: go straight to them.
+  const unreadRef = useRef(unreadTotal);
+  unreadRef.current = unreadTotal;
+  useEffect(() => {
+    if (active && unreadRef.current > 0) setTab("pcs");
+  }, [active]);
 
   // A PC that was removed takes its open Usage / Agent settings panel with it.
   useEffect(() => {
@@ -413,6 +441,14 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
   const inviteLeft = invite?.expiresAt != null ? (invite.expiresAt - now) / 1000 : 0;
   const netWarnings = (firewall.blocked ? 1 : 0) + (noAddress ? 1 : 0);
   const detailDevice = detail ? share.devices.find((d) => d.id === detail.id) : undefined;
+  // Open access requests, oldest first, from PCs that may still connect.
+  const asks = share.devices
+    .filter((d) => d.state !== "disconnected")
+    .flatMap((d) =>
+      (d.requests ?? []).filter((r) => r.status === "pending").map((r) => ({ device: d, req: r }))
+    )
+    .sort((a, b) => a.req.createdAt.localeCompare(b.req.createdAt));
+  const askCount = asks.length;
 
   const tabs: { id: ShareTab; label: string; extra?: ReactNode }[] = [
     { id: "invite", label: "Invite" },
@@ -423,8 +459,24 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
       extra: (
         <>
           <span className="sa-count">{share.devices.length}</span>
+          {askCount > 0 && (
+            <span
+              className="sa-count is-warn"
+              title={`${askCount} request${askCount === 1 ? "" : "s"} for access`}
+            >
+              {askCount} ask{askCount === 1 ? "" : "s"}
+            </span>
+          )}
           {share.runs.length > 0 && (
             <span className="sa-dot sa-dot-ok sa-dot-live" title="An agent is running" />
+          )}
+          {unreadTotal > 0 && (
+            <span
+              className="sa-unread-dot"
+              role="status"
+              aria-label={`${unreadTotal} new message${unreadTotal === 1 ? "" : "s"}`}
+              title={`${unreadTotal} new message${unreadTotal === 1 ? "" : "s"}`}
+            />
           )}
         </>
       ),
@@ -721,6 +773,45 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
             </div>
           )}
 
+          {asks.length > 0 && (
+            <div className="sa-card sa-asks" aria-label="Requests for access">
+              {asks.map(({ device: d, req }) => (
+                <div key={req.id} className="sa-ask">
+                  <ShieldAlert size={14} aria-hidden="true" className="sa-ask-icon" />
+                  <span className="sa-grow">
+                    <strong>{d.name}</strong> asks to {describeAsk(req)}
+                    <span className="sa-muted"> · {formatAgo(req.createdAt, now)}</span>
+                    {req.note && <span className="sa-ask-note">“{req.note}”</span>}
+                    {req.kind === "model" && (
+                      <span className="sa-muted sa-block">
+                        Runs are billed to your account; a bigger model costs more.
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-small"
+                    disabled={busy}
+                    title="Adds it to this PC's Agent settings, from its next message"
+                    onClick={() => void run(() => decideRequest(d.id, req.id, true))}
+                  >
+                    <Check size={12} aria-hidden="true" />
+                    <span>Allow</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-small"
+                    disabled={busy}
+                    onClick={() => void run(() => decideRequest(d.id, req.id, false))}
+                  >
+                    <X size={12} aria-hidden="true" />
+                    <span>Deny</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           {share.runs.map((r) => (
             <div key={r.id} className="sa-run" aria-label="Live run">
               <span className="sa-dot sa-dot-ok sa-dot-live" aria-hidden="true" />
@@ -748,10 +839,11 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
                   const tokens = totalTokens(d.usage);
                   const gone = d.state === "disconnected";
                   const selected = detail?.id === d.id;
+                  const unread = unreadBy[d.id] ?? 0;
                   return (
                     <article
                       key={d.id}
-                      className={`sa-device${selected ? " is-selected" : ""}${gone ? " is-gone" : ""}`}
+                      className={`sa-device${selected ? " is-selected" : ""}${gone ? " is-gone" : ""}${unread ? " has-unread" : ""}`}
                       aria-label={d.name}
                     >
                       <button
@@ -762,12 +854,30 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
                         onClick={() =>
                           selected
                             ? setDetail(null)
-                            : openDetail(d.id, gone ? "usage" : "permissions")
+                            : openDetail(
+                                d.id,
+                                // New and the latest thing is its owner writing: open the messages.
+                                unread && d.messages?.[d.messages.length - 1]?.from === "pc"
+                                  ? "messages"
+                                  : gone || unread
+                                    ? "usage"
+                                    : "permissions"
+                              )
                         }
                       >
                         <span className="sa-avatar" aria-hidden="true">
                           {initials(d.name)}
                           <span className={`sa-dot sa-dot-${pill.tone}`} />
+                          {unread > 0 && (
+                            <span
+                              className="sa-unread-count"
+                              role="status"
+                              aria-label={`${unread} new message${unread === 1 ? "" : "s"}`}
+                              title={`${unread} new message${unread === 1 ? "" : "s"}`}
+                            >
+                              {unread > 99 ? "99+" : unread}
+                            </span>
+                          )}
                         </span>
                         <span className="sa-device-who">
                           <span className="sa-device-name">
@@ -775,6 +885,9 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
                             <span className={`sa-badge sa-badge-${pill.tone}`}>{pill.label}</span>
                             {d.activeRunId && (
                               <span className="sa-badge sa-badge-own">running</span>
+                            )}
+                            {!gone && d.requests?.some((r) => r.status === "pending") && (
+                              <span className="sa-badge sa-badge-warn">asks for access</span>
                             )}
                           </span>
                           <span className="sa-device-meta">
@@ -811,6 +924,14 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
                                 Agent settings
                               </MenuItem>
                             )}
+                            <MenuItem
+                              onClick={() => {
+                                openDetail(d.id, "messages");
+                                close();
+                              }}
+                            >
+                              Messages
+                            </MenuItem>
                             <MenuItem
                               onClick={() => {
                                 openDetail(d.id, "usage");
@@ -880,6 +1001,7 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
                     {(
                       [
                         ["permissions", "Agent settings"],
+                        ["messages", "Messages"],
                         ["usage", "Usage"],
                       ] as const
                     ).map(([panel, label]) => (
@@ -897,9 +1019,28 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
                   </div>
                   {detail.panel === "usage" ? (
                     <DeviceUsage device={detailDevice} now={now} />
+                  ) : detail.panel === "messages" ? (
+                    <SharedPeerMessages
+                      messages={detailDevice.messages ?? []}
+                      me="host"
+                      otherName={detailDevice.name}
+                      blocked={
+                        detailDevice.state === "disconnected"
+                          ? `${detailDevice.name} is disconnected. It needs a new invite before you can write to it.`
+                          : null
+                      }
+                      sub="Messages with the person on this PC, not your AI agent. They see them in Shared Agent → Joined PCs."
+                      onSend={async (text) => {
+                        const res = await sendDeviceMessage(detailDevice.id, text);
+                        if (!res.ok) return res.error.message;
+                        apply(res);
+                        return null;
+                      }}
+                    />
                   ) : (
                     <DevicePermissions
-                      key={detailDevice.id}
+                      // An approved request changes the grants: start the draft from them again.
+                      key={`${detailDevice.id}:${JSON.stringify(detailDevice.grants)}`}
                       device={detailDevice}
                       agents={share.agents}
                       apply={apply}

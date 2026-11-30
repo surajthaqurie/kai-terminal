@@ -10,7 +10,13 @@ import {
 } from "react";
 import { MessagesSquare, Plus, Send, Square } from "lucide-react";
 import { MenuItem, SharedAgentMenu } from "./SharedAgentMenu";
-import type { JoinedHost, SharedAgentEvent, SharedAgentId } from "../core/sharedAgent/types";
+import { useAutoGrow } from "../hooks/useAutoGrow";
+import type {
+  AgentView,
+  JoinedHost,
+  SharedAgentEvent,
+  SharedAgentId,
+} from "../core/sharedAgent/types";
 import { onSharedAgentEvent, sendChat, stopChat } from "../services/sharedAgentService";
 import type { ChatMsg, ChatSnapshot } from "../services/sharedChatWindow";
 import { agentChoices, describeRoute, hostStatusPill } from "./sharedAgentViewModel";
@@ -21,6 +27,13 @@ const newChatId = (): string =>
   typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
     : `chat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+/**
+ * "OpenCode (gpt-5)": the agent with the model the host runs it with for this
+ * PC, or "(default)" when the host left the agent's own default.
+ */
+const agentLabel = (a: AgentView): string =>
+  a.model === undefined ? a.name : `${a.name} (${a.model || "default"})`;
 
 const shown = (m: ChatMsg): string =>
   m.draft ? (m.text ? `${m.text}\n\n${m.draft}` : m.draft) : m.text;
@@ -40,7 +53,7 @@ interface ChatProps {
   actions?: (state: { busy: boolean; snapshot: ChatSnapshot }) => ReactNode;
   /** More items for the header's "⋯" menu, after New chat (safety code, leave…). */
   menuItems?: (close: () => void) => ReactNode;
-  /** A line under the header for this PC's switches (Use in terminal…). */
+  /** A line under the header (the encryption code…). */
   bar?: ReactNode;
   /** The "⋯" menu closed (undoes a half-done confirm step among `menuItems`). */
   onMenuClose?: () => void;
@@ -75,6 +88,8 @@ export const SharedAgentChat: FC<ChatProps> = ({
   } | null>(null);
   const seq = useRef(Math.max(0, ...(initial?.messages ?? []).map((m) => m.id)) + 1);
   const logRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  useAutoGrow(inputRef, input);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const lastHost = useRef(hostId);
@@ -330,12 +345,12 @@ export const SharedAgentChat: FC<ChatProps> = ({
             >
               {choices.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.name}
+                  {agentLabel(a)}
                 </option>
               ))}
             </select>
           ) : (
-            choices[0] && <span className="sa-badge sa-chat-agent">{choices[0].name}</span>
+            choices[0] && <span className="sa-badge sa-chat-agent">{agentLabel(choices[0])}</span>
           )}
           {actions?.({ busy, snapshot })}
           <SharedAgentMenu label="More chat actions" onClose={onMenuClose}>
@@ -416,6 +431,7 @@ export const SharedAgentChat: FC<ChatProps> = ({
 
       <div className="sa-composer">
         <textarea
+          ref={inputRef}
           className="text-input"
           aria-label="Message"
           aria-describedby="sa-composer-hint"

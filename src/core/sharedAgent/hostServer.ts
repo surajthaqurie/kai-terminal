@@ -79,15 +79,25 @@ import {
   KAI_CLIENT_HEADER,
   KAI_SERVICE,
   KAI_SERVICE_HEADER,
+  GrantsError,
+  MAX_PEER_MESSAGES_KEPT,
+  MAX_PENDING_REQUESTS,
+  MAX_REQUESTS_KEPT,
   MAX_TASKS_PER_DEVICE,
   MODEL_RE,
   NOT_KAI_CLIENT,
   SHARED_AGENT_IDS,
   SHARED_AGENT_NAMES,
+  askGranted,
   emptyUsage,
+  grantAsk,
   isSharedAgentId,
   limitsFor,
+  parseAccessAsk,
+  parsePeerText,
+  sameAsk,
   totalTokens,
+  type AccessRequest,
   type AgentUse,
   type DeviceGrants,
   type DeviceHistory,
@@ -100,6 +110,7 @@ import {
   type ShareDevice,
   type ShareInvite,
   type ShareRun,
+  type PeerMessage,
 } from "./types";
 
 const ONLINE_WINDOW_MS = 120_000;
@@ -190,6 +201,19 @@ export interface HostServerOptions {
 }
 
 const randomToken = (bytes: number): string => crypto.randomBytes(bytes).toString("base64url");
+
+/** A PC may send at most this many messages in {@link PEER_BURST_MS}. */
+const PEER_BURST_MAX = 20;
+const PEER_BURST_MS = 60_000;
+
+/** Adds a message to a PC's thread, dropping the oldest past the cap. */
+function appendMessage(dev: DeviceRecord, from: PeerMessage["from"], text: string): PeerMessage {
+  const msg: PeerMessage = { id: randomToken(9), from, text, at: new Date().toISOString() };
+  const list = (dev.messages ??= []);
+  list.push(msg);
+  if (list.length > MAX_PEER_MESSAGES_KEPT) list.splice(0, list.length - MAX_PEER_MESSAGES_KEPT);
+  return { ...msg };
+}
 
 export class HostServer {
   readonly runs: RunManager;
@@ -567,6 +591,8 @@ export class HostServer {
         today: Object.fromEntries(
           SHARED_AGENT_IDS.map((id) => [id, agentUseOf(x, id, now)])
         ) as Record<SharedAgentId, AgentUse>,
+        requests: (x.requests ?? []).map((r) => ({ ...r })),
+        messages: (x.messages ?? []).map((m) => ({ ...m })),
       }))
       .sort(
         (a, b) =>
@@ -634,6 +660,41 @@ export class HostServer {
     }
     this.opts.onChange?.();
     return true;
+  }
+
+  /**
+   * Approves or denies what a PC asked for. Approving adds it to the PC's
+   * permissions (from its next message). False when the PC or the request is gone.
+   */
+  decideRequest(deviceId: string, requestId: string, approve: boolean): boolean {
+    const result = this.opts.store.write((d): false | { grants: DeviceGrants | null } => {
+      const dev = d.devices[deviceId];
+      const req = dev?.requests?.find((r) => r.id === requestId);
+      if (!dev || !req) return false;
+      if (req.status !== "pending") return { grants: null };
+      req.status = approve ? "approved" : "denied";
+      req.decidedAt = new Date().toISOString();
+      return { grants: approve ? grantAsk(grantsOf(dev), req) : null };
+    });
+    if (!result) return false;
+    if (result.grants) this.setDeviceGrants(deviceId, result.grants);
+    else this.opts.onChange?.();
+    return true;
+  }
+
+  /**
+   * The host's owner writes to a PC's owner. The PC picks it up on its next
+   * check. Null when the PC is gone or no longer connected.
+   */
+  sendMessage(deviceId: string, raw: unknown): PeerMessage | null {
+    const text = parsePeerText(raw);
+    const msg = this.opts.store.write((d) => {
+      const dev = d.devices[deviceId];
+      if (!dev || dev.status !== "approved") return null;
+      return appendMessage(dev, "host", text);
+    });
+    if (msg) this.opts.onChange?.();
+    return msg;
   }
 
   /** One PC's totals (overall and per agent) and its recent tasks, newest first. */
@@ -925,6 +986,9 @@ export class HostServer {
       return { status: "disconnected" };
     }
     if (method === "POST" && p === "/runs") return this.startRun(body, device);
+    if (method === "POST" && p === "/requests") return this.requestAccess(body, device);
+    if (method === "GET" && p === "/messages") return { messages: device.messages ?? [] };
+    if (method === "POST" && p === "/messages") return this.pcMessage(body, device);
     const url = new URL(p, "http://inner");
     const m = /^\/runs\/([A-Za-z0-9_-]{4,40})\/(poll|stop)$/.exec(url.pathname);
     if (m) {
@@ -1077,9 +1141,100 @@ export class HostServer {
         )
       ),
       chat_workspace: "chat",
+      allow_terminal: grants.terminal,
+      requests: (device.requests ?? []).slice(-MAX_REQUESTS_KEPT),
+      // Only the newest id: the PC fetches /messages when it changes.
+      last_message_id: device.messages?.[device.messages.length - 1]?.id ?? "",
       host_name: this.opts.hostName,
       active_run: active ? { id: active.id, status: active.status } : null,
     };
+  }
+
+  /**
+   * The PC asks for more than it has. Kept as an open request for the host's
+   * owner to approve or deny in Connected PCs; asking again for the same thing
+   * answers with the open request instead of adding another.
+   */
+  private requestAccess(body: Record<string, unknown>, device: DeviceRecord): AccessRequest {
+    let ask;
+    try {
+      ask = parseAccessAsk(body);
+    } catch (e) {
+      if (e instanceof GrantsError) throw new HttpError(422, e.message);
+      throw e;
+    }
+    if (ask.agent && !this.opts.store.agentEnabled(ask.agent)) {
+      throw new HttpError(
+        409,
+        `This host doesn't share ${SHARED_AGENT_NAMES[ask.agent]} with any PC right now.`
+      );
+    }
+    if (askGranted(grantsOf(device), ask)) {
+      throw new HttpError(409, "This PC already has that.", "granted");
+    }
+    const result = this.opts.store.write((d) => {
+      const dev = d.devices[device.id];
+      if (!dev) return null;
+      const list = (dev.requests ??= []);
+      const open = list.find((r) => r.status === "pending" && sameAsk(r, ask));
+      if (open) {
+        if (ask.note) open.note = ask.note;
+        return { ...open };
+      }
+      if (list.filter((r) => r.status === "pending").length >= MAX_PENDING_REQUESTS) {
+        return "full" as const;
+      }
+      const req: AccessRequest = {
+        ...ask,
+        id: randomToken(9),
+        status: "pending",
+        createdAt: new Date().toISOString(),
+      };
+      list.push(req);
+      // Oldest decided ones go first; open ones are never dropped.
+      while (list.length > MAX_REQUESTS_KEPT) {
+        const i = list.findIndex((r) => r.status !== "pending");
+        if (i < 0) break;
+        list.splice(i, 1);
+      }
+      return { ...req };
+    });
+    if (result === null) throw new HttpError(401, "This PC is not approved. Join again.", "device");
+    if (result === "full") {
+      throw new HttpError(
+        429,
+        `This PC already has ${MAX_PENDING_REQUESTS} open requests. Wait for the host to answer them.`
+      );
+    }
+    this.opts.onChange?.();
+    return result;
+  }
+
+  /** The PC's owner writes to the host's owner. */
+  private pcMessage(body: Record<string, unknown>, device: DeviceRecord): PeerMessage {
+    let text: string;
+    try {
+      text = parsePeerText(body.text);
+    } catch (e) {
+      if (e instanceof GrantsError) throw new HttpError(422, e.message);
+      throw e;
+    }
+    const result = this.opts.store.write((d) => {
+      const dev = d.devices[device.id];
+      if (!dev) return null;
+      const since = Date.now() - PEER_BURST_MS;
+      const recent = (dev.messages ?? []).filter(
+        (m) => m.from === "pc" && Date.parse(m.at) >= since
+      ).length;
+      if (recent >= PEER_BURST_MAX) return "busy" as const;
+      return appendMessage(dev, "pc", text);
+    });
+    if (result === null) throw new HttpError(401, "This PC is not approved. Join again.", "device");
+    if (result === "busy") {
+      throw new HttpError(429, "Too many messages at once. Wait a moment and send again.");
+    }
+    this.opts.onChange?.();
+    return result;
   }
 
   private async startRun(
@@ -1093,6 +1248,13 @@ export class HostServer {
     }
     if (body.workspace !== "chat") {
       throw new HttpError(403, "Only plain chat is shared by this host");
+    }
+    if (body.source === "terminal" && !grants.terminal) {
+      throw new HttpError(
+        403,
+        "This host doesn't let this PC use its agents from the terminal. Chat with them in the Shared Agent panel instead.",
+        "terminal_off"
+      );
     }
     // Checked when a run starts: one already going finishes even if it passes a limit.
     const limits = limitsFor(grants, agent);

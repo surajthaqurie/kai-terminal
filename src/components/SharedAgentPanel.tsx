@@ -2,6 +2,7 @@ import { FC, useState } from "react";
 import { MessagesSquare, Share2, ShieldAlert } from "lucide-react";
 import { SharedAgentReceive } from "./SharedAgentReceive";
 import { SharedAgentShare } from "./SharedAgentShare";
+import { totalUnread, useUnreadByDevice } from "../services/sharedAgentUnread";
 
 type Mode = "receive" | "share";
 
@@ -17,6 +18,7 @@ interface Props {
  */
 export const SharedAgentPanel: FC<Props> = ({ active }) => {
   const [mode, setMode] = useState<Mode>("share");
+  const unread = totalUnread(useUnreadByDevice());
   return (
     <div
       className="modal-body sa-panel"
@@ -36,6 +38,13 @@ export const SharedAgentPanel: FC<Props> = ({ active }) => {
           >
             <Share2 size={13} aria-hidden="true" />
             Share my agent
+            {unread > 0 && (
+              <span
+                className="sa-unread-dot"
+                role="status"
+                aria-label={`${unread} new message${unread === 1 ? "" : "s"}`}
+              />
+            )}
           </button>
           <button
             type="button"

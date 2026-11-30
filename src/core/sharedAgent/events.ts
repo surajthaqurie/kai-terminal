@@ -211,8 +211,16 @@ export function parseOpencode(obj: Record<string, unknown>, state: ParseState): 
       cacheWrite: count(cache.write),
     });
   } else if (obj.type === "error") {
-    const err = rec(obj.error ?? part.error);
-    const text = textOf(rec(err.data).message) || textOf(err.name) || "error";
+    const raw = obj.error ?? part.error;
+    const err = rec(raw);
+    // OpenCode v1: { name, data: { message } }. v2: { type, message, status }.
+    const text =
+      textOf(rec(err.data).message).trim() ||
+      textOf(err.message).trim() ||
+      textOf(raw).trim() ||
+      textOf(err.name) ||
+      textOf(err.type) ||
+      "OpenCode reported an error with no message.";
     state.ok = false;
     state.error = clip(text, 500);
     events.push({ type: "error", text: state.error });

@@ -41,6 +41,8 @@ const svc = vi.hoisted(() => ({
   })),
   allowFirewall: vi.fn(),
   setTerminalHost: vi.fn(),
+  sendHostMessage: vi.fn(),
+  refreshHostMessages: vi.fn(),
 }));
 vi.mock("../services/sharedAgentService", () => svc);
 
@@ -95,6 +97,7 @@ const office = (over: Partial<JoinedHost> = {}): JoinedHost => ({
   usage: { input: 10_000, output: 2_000, cacheRead: 480, cacheWrite: 0, runs: 4, costUsd: 0.4 },
   safetyCode: "K7QF-2M9D-XR4T",
   terminal: false,
+  terminalAllowed: true,
   ...over,
 });
 const laptop = office({
@@ -376,25 +379,75 @@ describe("Use a shared agent", () => {
     expect(container.querySelector("[role=alert]")!.textContent).toContain("already used");
   });
 
-  it("switches Use in terminal on for a PC with no name to type, and off again", async () => {
-    svc.setTerminalHost.mockResolvedValueOnce({
+  it("has no Use in terminal switch, and shows the agent with its model in the picker", async () => {
+    svc.listHosts.mockResolvedValue({
       ok: true,
-      value: [office({ terminal: true }), laptop],
+      value: [
+        office({
+          agents: [
+            { id: "claude", name: "Claude Code", available: true, model: "opus" },
+            { id: "opencode", name: "OpenCode", available: true, model: "" },
+          ],
+        }),
+        laptop,
+      ],
     });
     await openReceive();
-    expect(text()).toContain("Switch on Use in terminal");
-    const sw = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Use Office-PC in the terminal"]'
-    )!;
-    expect(sw.checked).toBe(false);
-    await click(sw);
-    expect(svc.setTerminalHost).toHaveBeenCalledWith("h1");
-    expect(text()).toContain("Terminal uses Office-PC");
-    expect(text()).toContain("kai claude");
+    expect(text()).not.toContain("Use in terminal");
+    expect(container.querySelector('input[aria-label="Use Office-PC in the terminal"]')).toBeNull();
+    const options = [...container.querySelectorAll('select[aria-label="Agent"] option')].map(
+      (o) => o.textContent
+    );
+    expect(options).toEqual(["Claude Code (opus)", "OpenCode (default)"]);
+  });
+
+  it("still lets a PC left on Use in terminal from before be turned off", async () => {
+    svc.listHosts.mockResolvedValue({ ok: true, value: [office({ terminal: true }), laptop] });
     svc.setTerminalHost.mockResolvedValueOnce({ ok: true, value: [office(), laptop] });
+    await openReceive();
+    expect(text()).toContain("Terminal uses Office-PC");
     await click(buttonByText("Turn off"));
     expect(svc.setTerminalHost).toHaveBeenLastCalledWith(null);
     expect(text()).not.toContain("Terminal uses Office-PC");
+  });
+
+  it("writes to the person on a joined PC, and shows their new messages", async () => {
+    const from = (id: string, who: "host" | "pc", body: string, at: string) => ({
+      id,
+      from: who,
+      text: body,
+      at,
+    });
+    const hello = from("m1", "host", "Hi, need anything?", "2026-11-30T10:00:00.000Z");
+    svc.listHosts.mockResolvedValue({ ok: true, value: [office({ messages: [hello] }), laptop] });
+    svc.refreshHostMessages.mockResolvedValue({
+      ok: true,
+      value: [office({ messages: [hello] }), laptop],
+    });
+    await openReceive();
+    // One unread message from Office-PC's owner, on its row and on the Messages tab.
+    expect(container.querySelector(".sa-host .sa-unread-pill")?.textContent).toBe("1");
+    await click(buttonByText(/^Messages/));
+    expect(svc.refreshHostMessages).toHaveBeenCalledWith("h1");
+    expect(text()).toContain("Hi, need anything?");
+    expect(container.querySelector(".sa-unread-pill")).toBeNull();
+
+    const reply = from("m2", "pc", "Can I use opus?", "2026-11-30T10:01:00.000Z");
+    svc.sendHostMessage.mockResolvedValue({
+      ok: true,
+      value: [office({ messages: [hello, reply] }), laptop],
+    });
+    const box = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message to Office-PC"]'
+    )!;
+    await type(box, "Can I use opus?");
+    await click(container.querySelector(".sa-peer .sa-composer .btn-primary") ?? undefined);
+    expect(svc.sendHostMessage).toHaveBeenCalledWith("h1", "Can I use opus?");
+    expect(text()).toContain("Can I use opus?");
+    expect(box.value).toBe("");
+    // The agent chat is still there behind the AI agent tab.
+    await click(buttonByText(/^Chats*with its AI agent/));
+    expect(container.querySelector("#sa-chat-title")!.textContent).toBe("Office-PC");
   });
 
   it("leaves a PC only after a second click, from the chat's menu", async () => {
@@ -562,7 +615,7 @@ describe("Use a shared agent", () => {
 
       // The window opened: the panel says where the chat went.
       await act(async () => chatWindow.closed?.(true));
-      expect(text()).toContain("open in its own window");
+      expect(text()).toContain("open in their own window");
       expect(container.querySelector('textarea[aria-label="Message"]')).toBeNull();
 
       // The window hands back a longer conversation when it closes.
@@ -577,6 +630,27 @@ describe("Use a shared agent", () => {
       expect(container.querySelector(".sa-log")!.textContent).toContain("from the window");
       await send("again");
       expect(svc.sendChat.mock.calls[1][0].session).toBe("sess-1");
+    });
+
+    it("pops the messages out too, and docks back on the messages", async () => {
+      desktop.tauri = true;
+      svc.refreshHostMessages.mockResolvedValue({ ok: true, value: [office(), laptop] });
+      await openReceive();
+      await click(buttonByText(/^Messages/));
+      await click(
+        container.querySelector<HTMLButtonElement>('button[aria-label="Pop out messages"]') ??
+          undefined
+      );
+      const handed = chatWindow.popOutChat.mock.calls[0][0];
+      expect(handed).toMatchObject({ hostId: "h1", view: "messages" });
+
+      await act(async () => chatWindow.closed?.(true));
+      expect(text()).toContain("open in their own window");
+      expect(container.querySelector('textarea[aria-label="Message to Office-PC"]')).toBeNull();
+
+      localStorage.setItem("kai_shared_chat_handoff", JSON.stringify(handed));
+      await act(async () => chatWindow.closed?.(false));
+      expect(container.querySelector('textarea[aria-label="Message to Office-PC"]')).not.toBeNull();
     });
 
     it("lets the service's exit end a chat in progress", async () => {
@@ -1039,12 +1113,20 @@ describe("Share my agent", () => {
       panel.querySelector<HTMLInputElement>('input[aria-label="Claude Code requests per hour"]')!,
       "20"
     );
+    // Use in terminal is a PC-wide switch, on by default.
+    const term = panel.querySelector<HTMLInputElement>(
+      'input[aria-label="Allow use in terminal"]'
+    )!;
+    expect(term.checked).toBe(true);
+    await click(term);
+    expect(panel.textContent).toContain("can only chat in its Shared Agent panel");
     expect(panel.textContent).toContain("Unsaved changes");
     await click(buttonByText("Save"));
     expect(svc.setDeviceGrants).toHaveBeenCalledWith("d1", {
       agents: { claude: true, opencode: true },
       models: { claude: "haiku" },
       maxMinutes: 10,
+      terminal: false,
       limits: {
         claude: { maxMinutes: 5, dailyTokens: 50_000, perHour: 20 },
         opencode: { maxMinutes: 10, dailyTokens: null, perHour: null },

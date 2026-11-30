@@ -558,17 +558,98 @@
   list-style: none;
 }
 
-.sa-host {
-  border-radius: var(--radius-md);
+.sa-host,
+.sa-rail-item {
+  position: relative;
+  border-radius: var(--radius-sm);
+  transition: background-color var(--transition-fast);
 }
 
-.sa-host:hover {
+.sa-host:hover,
+.sa-rail-item:hover {
   background: var(--state-hover);
 }
 
-.sa-host.is-active {
-  background: var(--bg-surface-elevated);
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
+/* Selected: the search palette's look (accent tint plus a short rounded bar). */
+.sa-host.is-active,
+.sa-rail-item.is-active {
+  background: var(--accent-subtle);
+}
+
+.sa-host.is-active::before,
+.sa-rail-item.is-active::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 3px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent-primary);
+}
+
+/* Bottom of the Joined PCs list: Chat (AI agent) or Messages (the person). */
+.sa-rail-foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sa-rail-foot-title {
+  overflow: hidden;
+  padding: 0 8px 4px 14px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sa-rail-foot-title b {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.sa-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px 7px 14px;
+  background: none;
+  border: 0;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sa-rail-item svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.sa-rail-item.is-active svg {
+  color: var(--accent-primary);
+}
+
+.sa-rail-item:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: -2px;
+}
+
+.sa-rail-item-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sa-rail-item-main .sa-muted {
+  font-size: var(--text-xs);
 }
 
 .sa-host.is-gone {
@@ -581,7 +662,8 @@
   gap: 10px;
   width: 100%;
   min-width: 0;
-  padding: 8px;
+  /* Room on the left for the selection bar. */
+  padding: 8px 8px 8px 14px;
   background: none;
   border: 0;
   color: inherit;
@@ -1069,6 +1151,8 @@
 
 .sa-composer textarea.text-input {
   flex: 1;
+  /* One line tall to start; script grows it with the text up to max-height. */
+  height: 32px;
   min-height: 32px;
   max-height: 160px;
   padding: 6px 8px;
@@ -1077,7 +1161,9 @@
   box-shadow: none;
   outline: none;
   resize: none;
-  field-sizing: content;
+  overflow-y: hidden;
+  line-height: 20px;
+  scrollbar-width: thin;
 }
 
 /* The chat popped out into its own window */
@@ -1089,8 +1175,30 @@
   color: var(--text-primary);
 }
 
-.sa-chat-window > .sa-chat {
+.sa-chat-window > .sa-chat,
+.sa-chat-window > .sa-chat-slot {
   flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* The popped-out window: Chat or Messages, side by side at the top. */
+.sa-window-views {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface-sunken);
+}
+
+.sa-window-views .sa-rail-item {
+  width: auto;
+  padding-right: 14px;
+}
+
+.sa-window-views .sa-rail-item:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .sa-chat-window > .sa-empty {
@@ -1666,6 +1774,38 @@
   font-size: var(--text-xs);
 }
 
+/* Requests for access from joined PCs, waiting for Allow / Deny. */
+.sa-asks {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border-color: color-mix(in srgb, var(--color-warning) 35%, transparent);
+}
+
+.sa-ask {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: var(--text-sm);
+}
+
+.sa-ask + .sa-ask {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sa-ask-icon {
+  flex: none;
+  color: var(--color-warning);
+}
+
+.sa-ask-note {
+  display: block;
+  color: var(--text-secondary);
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
 /* The list, and the details drawer beside it. */
 .sa-pcs {
   display: grid;
@@ -1901,6 +2041,15 @@
 
 .sa-acfg-toggle .sa-muted {
   font-size: var(--text-xs);
+}
+
+.sa-acfg-static {
+  cursor: default;
+}
+
+/* The PC-wide row (Use in terminal) sits apart from the per-agent rows below it. */
+.sa-acfg-pc {
+  margin-bottom: 4px;
 }
 
 .sa-acfg-body {
@@ -2185,4 +2334,107 @@
   .sa-addr-list {
     padding-left: 0;
   }
+}
+
+/* New messages from connected PCs: a red dot on the tabs, a red count on the PC. */
+.sa-unread-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-danger);
+}
+
+.sa-avatar .sa-unread-count {
+  position: absolute;
+  top: -4px;
+  right: -6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--color-danger);
+  color: #fff;
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--bg-surface-elevated);
+  box-sizing: border-box;
+}
+
+.sa-device.has-unread .sa-device-name strong {
+  font-weight: 800;
+}
+
+/* ---------------------------------------------------------------------------
+ * Messages between the people on two connected PCs (not the AI agent)
+ * ------------------------------------------------------------------------- */
+
+/* Joined PCs: the right-hand column holds the AI agent / Messages switch and the active view. */
+.sa-chat-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sa-chat-slot {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.sa-chat-slot[hidden] {
+  display: none;
+}
+
+.sa-chat-slot > .sa-chat,
+.sa-chat-col > .sa-peer {
+  flex: 1 1 auto;
+}
+
+/* A small red count: new messages from the person on a PC. */
+.sa-unread-pill {
+  display: inline-block;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--color-danger);
+  color: #fff;
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+.sa-msg-peer {
+  align-self: flex-start;
+}
+
+.sa-msg-peer .sa-bubble {
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-bottom-left-radius: var(--radius-xs);
+}
+
+.sa-msg-time {
+  opacity: 0.8;
+}
+
+.sa-peer-error {
+  margin: 0;
+  padding: 4px 14px 0;
+  font-size: var(--text-xs);
+}
+
+/* Inside the host's PC drawer: a fixed-height thread that scrolls. */
+.sa-drawer .sa-peer {
+  height: min(460px, 60vh);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
 }

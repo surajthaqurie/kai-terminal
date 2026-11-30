@@ -108,6 +108,8 @@ export interface AgentView {
   id: SharedAgentId;
   name: string;
   available: boolean;
+  /** The model the host runs it with for this PC ("" = the agent's default; missing = not said). */
+  model?: string;
 }
 
 export interface JoinedHost {
@@ -140,6 +142,15 @@ export interface JoinedHost {
    * in Kai Terminal use its agents until it is switched off.
    */
   terminal: boolean;
+  /**
+   * False when the host doesn't let this PC use its agents from the terminal
+   * (its Agent settings for this PC). True until the first check says otherwise.
+   */
+  terminalAllowed: boolean;
+  /** What this PC asked the host for, newest last (missing = not known yet / older host). */
+  requests?: AccessRequest[];
+  /** Messages with the host's owner, oldest first (missing = none yet / older host). */
+  messages?: PeerMessage[];
   message?: string;
 }
 
@@ -244,6 +255,11 @@ export interface DeviceGrants {
   maxMinutes: number;
   /** Each agent's own limits for this PC. Read through {@link limitsFor}. */
   limits?: Partial<Record<SharedAgentId, AgentLimits>>;
+  /**
+   * May this PC use the shared agents from its terminal (`kai claude` /
+   * `kai opencode` with "Use in terminal")? Chat in its app is not affected.
+   */
+  terminal: boolean;
 }
 
 export const defaultGrants = (): DeviceGrants => ({
@@ -253,6 +269,7 @@ export const defaultGrants = (): DeviceGrants => ({
   >,
   models: {},
   maxMinutes: DEFAULT_RUN_MINUTES,
+  terminal: true,
 });
 
 /** One agent's limits for a PC, with the PC-wide time limit for anything not set. */
@@ -318,6 +335,10 @@ export function parseGrants(value: unknown): DeviceGrants {
   }
   out.maxMinutes = minutes;
 
+  const terminal = v.terminal ?? true;
+  if (typeof terminal !== "boolean") throw new GrantsError("Invalid terminal setting.");
+  out.terminal = terminal;
+
   const limits = v.limits ?? {};
   if (!limits || typeof limits !== "object" || Array.isArray(limits)) {
     throw new GrantsError("Invalid agent limits.");
@@ -360,6 +381,170 @@ function parseAgentLimits(
   return { maxMinutes: minutes, dailyTokens: daily, perHour };
 }
 
+// ---------------------------------------------------------------------------
+// Access requests: a joined PC asks the host for more than it has
+// ---------------------------------------------------------------------------
+
+/**
+ * What a joined PC can ask its host for:
+ *  - `terminal`: use the shared agents from its terminal (`kai claude`).
+ *  - `agent`: an agent the host shares, but not with this PC.
+ *  - `model`: a different model with one agent (the host's account pays, so
+ *    only the host decides; the PC can only ask).
+ */
+export const ACCESS_REQUEST_KINDS = ["terminal", "agent", "model"] as const;
+export type AccessRequestKind = (typeof ACCESS_REQUEST_KINDS)[number];
+export type AccessRequestStatus = "pending" | "approved" | "denied";
+
+/** What a PC sends when it asks. */
+export interface AccessAsk {
+  kind: AccessRequestKind;
+  /** Required for `agent` and `model`. */
+  agent?: SharedAgentId;
+  /** Required for `model`. */
+  model?: string;
+  /** Why, in the PC owner's words (optional, at most {@link MAX_REQUEST_NOTE_CHARS}). */
+  note?: string;
+}
+
+export interface AccessRequest extends AccessAsk {
+  id: string;
+  status: AccessRequestStatus;
+  createdAt: string;
+  decidedAt?: string;
+}
+
+export const MAX_REQUEST_NOTE_CHARS = 200;
+/** Open requests one PC may have at once. */
+export const MAX_PENDING_REQUESTS = 5;
+/** Requests (open and decided) a host keeps per PC, newest last. */
+export const MAX_REQUESTS_KEPT = 20;
+
+// ---------------------------------------------------------------------------
+// Messages: the people on the host and on a joined PC write to each other
+// ---------------------------------------------------------------------------
+
+/** One message between the host's owner and a joined PC's owner (not the AI agent). */
+export interface PeerMessage {
+  id: string;
+  /** Who wrote it: the host's owner or the joined PC's owner. */
+  from: "host" | "pc";
+  text: string;
+  /** ISO time the host received it. */
+  at: string;
+}
+
+export const MAX_PEER_MESSAGE_CHARS = 2000;
+/** Messages a host keeps per PC, newest last. */
+export const MAX_PEER_MESSAGES_KEPT = 200;
+
+/** Trims a message and checks its length. Throws {@link GrantsError} when it can't be sent. */
+export function parsePeerText(raw: unknown): string {
+  if (typeof raw !== "string") throw new GrantsError("Write a message first.");
+  const text = raw.replace(/\r\n?/g, "\n").trim();
+  if (!text) throw new GrantsError("Write a message first.");
+  if (text.length > MAX_PEER_MESSAGE_CHARS) {
+    throw new GrantsError(`Messages can be at most ${MAX_PEER_MESSAGE_CHARS} characters.`);
+  }
+  return text;
+}
+
+/** Reads messages from a host's reply, dropping anything malformed. */
+export function readPeerMessages(raw: unknown): PeerMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PeerMessage[] = [];
+  for (const m of raw.slice(-MAX_PEER_MESSAGES_KEPT) as Array<Record<string, unknown>>) {
+    if (!m || typeof m !== "object") continue;
+    if (typeof m.id !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(m.id)) continue;
+    if (m.from !== "host" && m.from !== "pc") continue;
+    if (typeof m.text !== "string" || !m.text) continue;
+    out.push({
+      id: m.id,
+      from: m.from,
+      text: m.text.slice(0, MAX_PEER_MESSAGE_CHARS),
+      at: typeof m.at === "string" ? m.at.slice(0, 40) : "",
+    });
+  }
+  return out;
+}
+
+/** "use Claude Code with the model opus" — reads after "asks to" / "asked to". */
+export function describeAsk(a: AccessAsk): string {
+  const name = a.agent ? SHARED_AGENT_NAMES[a.agent] : "the agents";
+  switch (a.kind) {
+    case "terminal":
+      return "use your agents from its terminal";
+    case "agent":
+      return `use ${name}`;
+    case "model":
+      return `use ${name} with the model ${a.model ?? "?"}`;
+  }
+}
+
+/** Validates what a PC asks for. Throws {@link GrantsError} with a readable reason. */
+export function parseAccessAsk(value: unknown): AccessAsk {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new GrantsError("A request must be an object.");
+  }
+  const v = value as Record<string, unknown>;
+  if (!(ACCESS_REQUEST_KINDS as readonly unknown[]).includes(v.kind)) {
+    throw new GrantsError("Unknown kind of request.");
+  }
+  const kind = v.kind as AccessRequestKind;
+  const out: AccessAsk = { kind };
+  if (kind === "agent" || kind === "model") {
+    if (!isSharedAgentId(v.agent)) throw new GrantsError("Say which agent.");
+    out.agent = v.agent;
+  }
+  if (kind === "model") {
+    const model = typeof v.model === "string" ? v.model.trim() : "";
+    if (!model) throw new GrantsError("Say which model.");
+    if (!MODEL_RE.test(model)) throw new GrantsError("That model name has invalid characters.");
+    out.model = model;
+  }
+  if (v.note !== undefined && v.note !== null) {
+    if (typeof v.note !== "string") throw new GrantsError("Invalid note.");
+    // eslint-disable-next-line no-control-regex
+    const note = v.note.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+    if (note.length > MAX_REQUEST_NOTE_CHARS) {
+      throw new GrantsError(`Keep the note under ${MAX_REQUEST_NOTE_CHARS} characters.`);
+    }
+    if (note) out.note = note;
+  }
+  return out;
+}
+
+/** Two asks for the same thing (the note doesn't count). */
+export const sameAsk = (a: AccessAsk, b: AccessAsk): boolean =>
+  a.kind === b.kind && (a.agent ?? "") === (b.agent ?? "") && (a.model ?? "") === (b.model ?? "");
+
+/** True when the PC already has what it asks for. */
+export function askGranted(grants: DeviceGrants, a: AccessAsk): boolean {
+  switch (a.kind) {
+    case "terminal":
+      return grants.terminal;
+    case "agent":
+      return Boolean(a.agent && grants.agents[a.agent]);
+    case "model":
+      return Boolean(a.agent && grants.agents[a.agent] && grants.models[a.agent] === a.model);
+  }
+}
+
+/** The PC's permissions with an approved ask added. */
+export function grantAsk(grants: DeviceGrants, a: AccessAsk): DeviceGrants {
+  const g: DeviceGrants = {
+    ...grants,
+    agents: { ...grants.agents },
+    models: { ...grants.models },
+  };
+  if (a.kind === "terminal") g.terminal = true;
+  else if (a.agent) {
+    g.agents[a.agent] = true;
+    if (a.kind === "model" && a.model) g.models[a.agent] = a.model;
+  }
+  return g;
+}
+
 export type TaskStatus = "completed" | "failed" | "stopped" | "timeout";
 
 /** One finished run, as the host remembers it. */
@@ -398,6 +583,10 @@ export interface ShareDevice {
   grants: DeviceGrants;
   /** What it has used of each agent today and in the last hour (missing = older service). */
   today?: Partial<Record<SharedAgentId, AgentUse>>;
+  /** What it asked for, newest last (missing = none / older service). */
+  requests?: AccessRequest[];
+  /** Messages with that PC's owner, oldest first (missing = none / older service). */
+  messages?: PeerMessage[];
 }
 
 export interface ShareRun {
@@ -505,6 +694,16 @@ export type SharedAgentRequest =
   | { op: "device_remove"; deviceId: string }
   | { op: "device_grants"; deviceId: string; grants: DeviceGrants }
   | { op: "device_history"; deviceId: string }
+  /** Approves (adds it to that PC's permissions) or denies what a PC asked for. */
+  | { op: "device_request"; deviceId: string; requestId: string; approve: boolean }
+  /** Asks a joined PC's owner for more access. Answers with the request as the host keeps it. */
+  | ({ op: "host_request"; hostId: string } & AccessAsk)
+  /** Writes to a joined PC's owner. Answers with the refreshed list of joined PCs. */
+  | { op: "host_message"; hostId: string; text: string }
+  /** Fetches new messages from one joined PC now (while its Messages view is open). */
+  | { op: "host_messages"; hostId: string }
+  /** The host's owner writes to a joined PC's owner. Answers with the share status. */
+  | { op: "device_message"; deviceId: string; text: string }
   /** Windows: is there an inbound firewall rule for the share port? */
   | { op: "firewall_status" }
   /** Windows: adds that rule (asks for administrator rights once). */
@@ -521,6 +720,7 @@ export type SharedAgentResponse =
   | { ok: true; history: DeviceHistory }
   | { ok: true; port: PortCheck }
   | { ok: true; firewall: FirewallStatus }
+  | { ok: true; request: AccessRequest; hosts: JoinedHost[] }
   | { ok: false; error: SharedAgentErrorBody };
 
 /** Things the service says without being asked (a line with an `event` key). */

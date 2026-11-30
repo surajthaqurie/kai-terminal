@@ -23,6 +23,8 @@ interface HeaderActionsProps {
   paletteShortcut: string;
   onOpenCommandPalette: () => void;
   onOpenAiCli: () => void;
+  /** Opens AI CLI providers on the Shared Agent tab (used while PCs have sent new messages). */
+  onOpenSharedAgent?: () => void;
   onOpenSettings: () => void;
   updateAvailable?: boolean;
   latestVersion?: string | null;
@@ -46,6 +48,7 @@ export const HeaderActions: FC<HeaderActionsProps> = ({
   paletteShortcut,
   onOpenCommandPalette,
   onOpenAiCli,
+  onOpenSharedAgent,
   onOpenSettings,
   updateAvailable = false,
   latestVersion,
@@ -58,6 +61,10 @@ export const HeaderActions: FC<HeaderActionsProps> = ({
         sharing.connected === 1 ? "" : "s"
       } connected${sharing.internet ? " · internet on" : ""}`
     : "AI CLI providers";
+  const unreadText =
+    sharing.unread > 0
+      ? `${sharing.unread} new message${sharing.unread === 1 ? "" : "s"} from connected PCs`
+      : "";
 
   const entries = useMemo<MenuEntry[]>(() => {
     const byId = new Map(actions.map((a) => [a.id, a]));
@@ -106,13 +113,19 @@ export const HeaderActions: FC<HeaderActionsProps> = ({
       <button
         type="button"
         className="header-icon-btn"
-        onClick={onOpenAiCli}
-        title={aiCliTitle}
-        aria-label="Open AI CLI providers"
+        onClick={sharing.unread > 0 && onOpenSharedAgent ? onOpenSharedAgent : onOpenAiCli}
+        title={unreadText ? `${aiCliTitle} · ${unreadText}` : aiCliTitle}
+        aria-label={unreadText ? `Open AI CLI providers (${unreadText})` : "Open AI CLI providers"}
       >
         <Bot size={15} aria-hidden="true" />
-        {sharing.on && (
-          <span className="header-status-dot" role="status" aria-label="Sharing your agents" />
+        {sharing.unread > 0 ? (
+          <span className="header-count-badge" role="status" aria-label={unreadText}>
+            {sharing.unread > 99 ? "99+" : sharing.unread}
+          </span>
+        ) : (
+          sharing.on && (
+            <span className="header-status-dot" role="status" aria-label="Sharing your agents" />
+          )
         )}
       </button>
       <button

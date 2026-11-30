@@ -660,6 +660,117 @@ describe("host server: per-PC permissions and history", () => {
     expect(server.devices().find((d) => d.name === "Desk-PC")!.grants).toEqual(defaultGrants());
   });
 
+  it("lets a host keep one PC's agents out of its terminal, not its chat", async () => {
+    const host = await join();
+    expect((await client.me(host.id)).terminalAllowed).toBe(true);
+    const [device] = server.devices();
+    server.setDeviceGrants(device.id, grants({ terminal: false }));
+
+    expect((await client.me(host.id)).terminalAllowed).toBe(false);
+    await expect(
+      client.startRun(host.id, { agent: "claude", message: "hi", source: "terminal" })
+    ).rejects.toMatchObject({ code: "rejected" });
+    // Chat in the app still works.
+    const run = await client.startRun(host.id, { agent: "claude", message: "hi" });
+    await server.runs.get(run.runId)?.done();
+  });
+
+  it("lets a PC ask for more, and the host allow or deny it", async () => {
+    const host = await join();
+    const [device] = server.devices();
+    server.setDeviceGrants(device.id, grants({ terminal: false }));
+
+    const asked = await client.requestAccess(host.id, { kind: "terminal", note: "for scripts" });
+    expect(asked).toMatchObject({ kind: "terminal", status: "pending", note: "for scripts" });
+    // Asking again for the same thing gives the open request, not a second one.
+    expect((await client.requestAccess(host.id, { kind: "terminal" })).id).toBe(asked.id);
+    const model = await client.requestAccess(host.id, {
+      kind: "model",
+      agent: "claude",
+      model: "opus",
+    });
+    expect(server.devices()[0].requests?.map((r) => r.status)).toEqual(["pending", "pending"]);
+
+    expect(server.decideRequest(device.id, asked.id, true)).toBe(true);
+    expect(server.decideRequest(device.id, model.id, false)).toBe(true);
+    const me = await client.me(host.id);
+    expect(me.terminalAllowed).toBe(true);
+    expect(me.requests.map((r) => [r.kind, r.status])).toEqual([
+      ["terminal", "approved"],
+      ["model", "denied"],
+    ]);
+    expect(server.devices()[0].grants.models.claude).toBeUndefined();
+    // Deciding twice changes nothing; an unknown request is gone.
+    expect(server.decideRequest(device.id, model.id, true)).toBe(true);
+    expect(server.devices()[0].grants.models.claude).toBeUndefined();
+    expect(server.decideRequest(device.id, "nope", true)).toBe(false);
+  });
+
+  it("lets the people on the host and the PC write to each other, PC by PC", async () => {
+    const host = await join();
+    const { other, host: otherHost } = await secondPc();
+    const laptop = server.devices().find((d) => d.name === "Laptop-PC")!;
+    expect((await client.me(host.id)).lastMessageId).toBe("");
+    expect(await client.messages(host.id)).toEqual([]);
+
+    const sent = await client.sendMessage(host.id, "  Can I use opus for a bit?\r\n");
+    expect(sent).toMatchObject({ from: "pc", text: "Can I use opus for a bit?" });
+    const reply = server.sendMessage(laptop.id, "Sure, for today.");
+    expect(reply).toMatchObject({ from: "host", text: "Sure, for today." });
+
+    expect((await client.me(host.id)).lastMessageId).toBe(reply!.id);
+    expect((await client.messages(host.id)).map((m) => [m.from, m.text])).toEqual([
+      ["pc", "Can I use opus for a bit?"],
+      ["host", "Sure, for today."],
+    ]);
+    expect(server.devices().find((d) => d.id === laptop.id)!.messages).toHaveLength(2);
+    // The other PC sees none of it.
+    expect(await other.messages(otherHost.id)).toEqual([]);
+    expect((await other.me(otherHost.id)).lastMessageId).toBe("");
+  });
+
+  it("refuses empty or oversized messages, floods, and writing to a PC that is gone", async () => {
+    const host = await join();
+    const [device] = server.devices();
+    await expect(client.sendMessage(host.id, "   ")).rejects.toThrow(/Write a message/);
+    await expect(client.sendMessage(host.id, "x".repeat(2001))).rejects.toThrow(/at most/);
+    expect(() => server.sendMessage(device.id, "")).toThrow(/Write a message/);
+    for (let i = 0; i < 20; i++) await client.sendMessage(host.id, `m${i}`);
+    await expect(client.sendMessage(host.id, "one more")).rejects.toThrow(/Too many/);
+
+    server.disconnectDevice(device.id);
+    expect(server.sendMessage(device.id, "hello?")).toBeNull();
+    expect(server.sendMessage("nope", "hello?")).toBeNull();
+  });
+
+  it("approving a model request sets that PC's model", async () => {
+    const host = await join();
+    const req = await client.requestAccess(host.id, {
+      kind: "model",
+      agent: "claude",
+      model: "opus",
+    });
+    server.decideRequest(server.devices()[0].id, req.id, true);
+    expect(server.devices()[0].grants.models.claude).toBe("opus");
+    expect((await client.me(host.id)).agents.find((a) => a.id === "claude")?.model).toBe("opus");
+  });
+
+  it("refuses asks for what the PC has, bad asks, and too many open ones", async () => {
+    const host = await join();
+    await expect(client.requestAccess(host.id, { kind: "terminal" })).rejects.toMatchObject({
+      message: expect.stringContaining("already has that"),
+    });
+    await expect(
+      client.requestAccess(host.id, { kind: "model", agent: "claude", model: "--auto" })
+    ).rejects.toThrow(/invalid characters/);
+    for (const m of ["a1", "a2", "a3", "a4", "a5"]) {
+      await client.requestAccess(host.id, { kind: "model", agent: "claude", model: m });
+    }
+    await expect(
+      client.requestAccess(host.id, { kind: "model", agent: "claude", model: "a6" })
+    ).rejects.toThrow(/open requests/);
+  });
+
   it("keeps the host-wide switch on top of a PC's permission", async () => {
     const host = await join();
     server.setAgentEnabled("claude", false);
@@ -912,6 +1023,8 @@ describe("host server: per-PC permissions and history", () => {
       ...defaultGrants(),
       agents: { claude: false, opencode: true },
     });
+    // Saved before the terminal setting existed: allowed, as it was.
+    expect(grantsOf({ grants: partial }).terminal).toBe(true);
   });
 
   it("titles a task by its first words", () => {

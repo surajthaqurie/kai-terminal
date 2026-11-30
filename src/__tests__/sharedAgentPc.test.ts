@@ -5,6 +5,7 @@ import { PassThrough } from "stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   composeMessage,
+  parseRequestCommand,
   printMessage,
   runSharedAgent,
   terminalHost,
@@ -17,7 +18,12 @@ import {
   allowThroughFirewall,
   firewallStatus,
 } from "../core/sharedAgent/firewall";
-import { emptyUsage, type AgentView } from "../core/sharedAgent/types";
+import {
+  emptyUsage,
+  type AccessAsk,
+  type AccessRequest,
+  type AgentView,
+} from "../core/sharedAgent/types";
 
 const host = (id: string, name: string, ip: string, connected = true): HostRecord => ({
   id,
@@ -37,20 +43,43 @@ const opencode: AgentView = { id: "opencode", name: "OpenCode", available: true 
 interface FakeOpts {
   hosts: HostRecord[];
   agents?: Record<string, AgentView[] | Error>;
+  /** Host ids that don't allow this PC's terminal. */
+  noTerminal?: string[];
   events?: WireEvent[];
+  /** What the host reports this PC asked for. */
+  requests?: AccessRequest[];
 }
 
 function fakeClient(o: FakeOpts) {
   const usage = vi.fn();
   const started: Array<{ id: string; agent: string; message: string; session?: string | null }> =
     [];
+  const asked: AccessAsk[] = [];
   const client: PcClient = {
     list: () => o.hosts.map((h) => ({ ...h })),
     get: (id) => o.hosts.find((h) => h.id === id),
     me: async (id) => {
       const a = o.agents?.[id] ?? [claude];
       if (a instanceof Error) throw a;
-      return { hostName: id, agents: a, latencyMs: 3 };
+      return {
+        hostName: id,
+        agents: a,
+        latencyMs: 3,
+        terminalAllowed: !o.noTerminal?.includes(id),
+        requests: o.requests ?? [],
+        lastMessageId: "",
+      };
+    },
+    requestAccess: async (_id, ask) => {
+      asked.push(ask);
+      const req: AccessRequest = {
+        ...ask,
+        id: `req-${asked.length}`,
+        status: "pending",
+        createdAt: "2026-11-30T00:00:00.000Z",
+      };
+      (o.requests ??= []).push(req);
+      return req;
     },
     startRun: async (id, req) => {
       started.push({ id, ...req });
@@ -74,7 +103,7 @@ function fakeClient(o: FakeOpts) {
     stop: async () => {},
     addUsage: usage,
   };
-  return { client, usage, started };
+  return { client, usage, started, asked };
 }
 
 function io(input = "") {
@@ -146,7 +175,9 @@ describe("kai claude / kai opencode on a shared PC", () => {
     const { client, usage, started } = fakeClient({ hosts: [pc] });
     const t = io();
     expect(await runSharedAgent("claude", pc, ["-p", "say hello"], { ...t.deps, client })).toBe(0);
-    expect(started).toEqual([{ id: "a", agent: "claude", message: "say hello", session: null }]);
+    expect(started).toEqual([
+      { id: "a", agent: "claude", message: "say hello", session: null, source: "terminal" },
+    ]);
     // Streamed pieces are not printed a second time when the whole block arrives.
     expect(t.out().match(/Hello/g)).toHaveLength(1);
     expect(t.out()).toContain("15 tokens · $0.02");
@@ -179,6 +210,55 @@ describe("kai claude / kai opencode on a shared PC", () => {
       "DESKTOP-1 doesn't share Claude Code with this PC (it shares OpenCode)"
     );
     expect(t.err()).toContain("Turn off “Use in terminal”");
+  });
+
+  it("explains a host that doesn't allow its agents in this PC's terminal", async () => {
+    const { client, started } = fakeClient({ hosts: [pc], noTerminal: ["a"] });
+    const t = io();
+    expect(await runSharedAgent("claude", pc, ["-p", "x"], { ...t.deps, client })).toBe(1);
+    expect(started).toEqual([]);
+    expect(t.err()).toContain("DESKTOP-1 doesn't let this PC use its agents from the terminal");
+    expect(t.err()).toContain("Turn off “Use in terminal”");
+  });
+
+  it("sends /request from the chat, and tells the owner's answer after the next message", async () => {
+    const opts = { hosts: [pc] } as FakeOpts;
+    const { client, asked } = fakeClient(opts);
+    const t = io("/request model opus need deeper review\n/requests\nhi\n/exit\n");
+    // The owner allows it while the chat goes on.
+    const real = client.startRun;
+    client.startRun = async (id, req) => {
+      for (const r of opts.requests ?? []) r.status = "approved";
+      return real(id, req);
+    };
+    expect(await runSharedAgent("claude", pc, [], { ...t.deps, client })).toBe(0);
+    expect(asked).toEqual([
+      { kind: "model", agent: "claude", model: "opus", note: "need deeper review" },
+    ]);
+    expect(t.out()).toContain(
+      "Asked DESKTOP-1's owner to let you use Claude Code with the model opus"
+    );
+    expect(t.out()).toContain("… waiting");
+    expect(t.out()).toContain("DESKTOP-1's owner allowed it");
+  });
+
+  it("does not prompt to ask when the input is not a terminal", async () => {
+    const { client, asked } = fakeClient({ hosts: [pc], noTerminal: ["a"] });
+    const t = io();
+    expect(await runSharedAgent("claude", pc, ["-p", "x"], { ...t.deps, client })).toBe(1);
+    expect(asked).toEqual([]);
+    expect(t.err()).toContain("Ask for access");
+  });
+
+  it("says when terminal use was already asked for", async () => {
+    const { client } = fakeClient({
+      hosts: [pc],
+      noTerminal: ["a"],
+      requests: [{ id: "r1", kind: "terminal", status: "pending", createdAt: "" }],
+    });
+    const t = io();
+    expect(await runSharedAgent("claude", pc, ["-p", "x"], { ...t.deps, client })).toBe(1);
+    expect(t.err()).toContain("You already asked; waiting for DESKTOP-1's owner");
   });
 
   it("explains an offline PC", async () => {
@@ -252,5 +332,26 @@ describe("Windows Firewall rule", () => {
     const res = await allowThroughFirewall(8765, { platform: "win32", run });
     expect(res.allowed).toBe(false);
     expect(res.message).toContain("administrator prompt was declined");
+  });
+});
+
+describe("/request", () => {
+  it("reads what is asked for, with a note", () => {
+    expect(parseRequestCommand(" terminal please", "claude")).toEqual({
+      ask: { kind: "terminal", note: "please" },
+    });
+    expect(parseRequestCommand("agent OpenCode", "claude")).toEqual({
+      ask: { kind: "agent", agent: "opencode" },
+    });
+    expect(parseRequestCommand("model sonnet", "opencode")).toEqual({
+      ask: { kind: "model", agent: "opencode", model: "sonnet" },
+    });
+  });
+
+  it("refuses what it can't send", () => {
+    expect(parseRequestCommand("", "claude")).toHaveProperty("error");
+    expect(parseRequestCommand("agent gpt", "claude")).toHaveProperty("error");
+    expect(parseRequestCommand("model --auto", "claude")).toHaveProperty("error");
+    expect(parseRequestCommand(`terminal ${"x".repeat(300)}`, "claude")).toHaveProperty("error");
   });
 });

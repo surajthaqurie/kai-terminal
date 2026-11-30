@@ -11,6 +11,7 @@ const svc = vi.hoisted(() => ({
 vi.mock("../services/sharedAgentService", () => svc);
 
 import { HeaderActions } from "../components/HeaderActions";
+import { resetUnreadForTests } from "../services/sharedAgentUnread";
 
 const status = (over: Partial<ShareStatus> = {}): ShareStatus => ({
   enabled: false,
@@ -28,14 +29,18 @@ const status = (over: Partial<ShareStatus> = {}): ShareStatus => ({
 let container: HTMLDivElement;
 let root: Root;
 let push: (e: SharedAgentEvent) => void;
+const openAiCli = vi.fn();
+const openShared = vi.fn();
 
 const aiCli = () =>
-  container.querySelector<HTMLButtonElement>('button[aria-label="Open AI CLI providers"]')!;
+  container.querySelector<HTMLButtonElement>('button[aria-label^="Open AI CLI providers"]')!;
 const dot = () => aiCli().querySelector(".header-status-dot");
 
 beforeEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.clearAllMocks();
+  localStorage.clear();
+  resetUnreadForTests();
   svc.onSharedAgentEvent.mockImplementation(async (cb: (e: SharedAgentEvent) => void) => {
     push = cb;
     return () => {};
@@ -49,7 +54,8 @@ beforeEach(async () => {
         actions={[]}
         paletteShortcut="Ctrl+Shift+P"
         onOpenCommandPalette={() => {}}
-        onOpenAiCli={() => {}}
+        onOpenAiCli={openAiCli}
+        onOpenSharedAgent={openShared}
         onOpenSettings={() => {}}
       />
     )
@@ -84,7 +90,12 @@ describe("sharing status on the AI CLI providers icon", () => {
             lastSeen: "",
             usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, runs: 0, costUsd: 0 },
             activeRunId: null,
-            grants: { agents: { claude: true, opencode: true }, models: {}, maxMinutes: 10 },
+            grants: {
+              agents: { claude: true, opencode: true },
+              models: {},
+              maxMinutes: 10,
+              terminal: true,
+            },
           },
         ],
       }),
@@ -108,5 +119,53 @@ describe("sharing status on the AI CLI providers icon", () => {
     expect(dot()).not.toBeNull();
     await act(async () => push({ event: "service_exit" }));
     expect(dot()).toBeNull();
+  });
+
+  it("counts new messages from connected PCs in red, and opens Shared Agent", async () => {
+    const pc = (runs: number, activeRunId: string | null) => ({
+      id: "d1",
+      name: "Laptop",
+      address: "192.168.1.34",
+      state: "connected" as const,
+      lastSeen: "",
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, runs, costUsd: 0 },
+      activeRunId,
+      grants: {
+        agents: { claude: true, opencode: false },
+        models: {},
+        maxMinutes: 10,
+        terminal: false,
+      },
+    });
+    const badge = () => aiCli().querySelector(".header-count-badge");
+    // Its earlier requests are history, not new.
+    svc.getShareStatus.mockResolvedValue({
+      ok: true,
+      value: status({ enabled: true, devices: [pc(3, null)] }),
+    });
+    await act(async () => push({ event: "share" }));
+    expect(badge()).toBeNull();
+    expect(dot()).not.toBeNull();
+
+    svc.getShareStatus.mockResolvedValue({
+      ok: true,
+      value: status({ enabled: true, devices: [pc(3, "r4")] }),
+    });
+    await act(async () => push({ event: "share" }));
+    expect(badge()?.textContent).toBe("1");
+    expect(dot()).toBeNull();
+    expect(aiCli().title).toContain("1 new message from connected PCs");
+
+    // Finishing that run does not count it twice; a second one does count.
+    svc.getShareStatus.mockResolvedValue({
+      ok: true,
+      value: status({ enabled: true, devices: [pc(5, null)] }),
+    });
+    await act(async () => push({ event: "share" }));
+    expect(badge()?.textContent).toBe("2");
+
+    act(() => aiCli().click());
+    expect(openShared).toHaveBeenCalledTimes(1);
+    expect(openAiCli).not.toHaveBeenCalled();
   });
 });

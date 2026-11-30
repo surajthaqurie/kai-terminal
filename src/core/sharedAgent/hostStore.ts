@@ -19,9 +19,11 @@ import {
   emptyUsage,
   MODEL_RE,
   parseSharePort,
+  type AccessRequest,
   type AgentUse,
   type DeviceGrants,
   type DeviceTask,
+  type PeerMessage,
   type SharedAgentId,
   type UsageTotals,
 } from "./types";
@@ -66,6 +68,10 @@ export interface DeviceRecord {
   tasks?: DeviceTask[];
   /** Tokens used per agent on one day (host's local date), for the daily limits. */
   daily?: { day: string; tokens: Partial<Record<SharedAgentId, number>> };
+  /** What it asked for, oldest first, at most {@link MAX_REQUESTS_KEPT}. */
+  requests?: AccessRequest[];
+  /** Messages with this PC's owner, oldest first, at most {@link MAX_PEER_MESSAGES_KEPT}. */
+  messages?: PeerMessage[];
 }
 
 /** A PC's permissions, with defaults for anything missing (older files, new agents). */
@@ -77,6 +83,7 @@ export function grantsOf(device: Pick<DeviceRecord, "grants">): DeviceGrants {
     agents: { ...base.agents, ...g.agents },
     models: { ...g.models },
     maxMinutes: g.maxMinutes || base.maxMinutes,
+    terminal: g.terminal ?? base.terminal,
     ...(g.limits ? { limits: { ...g.limits } } : {}),
   };
 }

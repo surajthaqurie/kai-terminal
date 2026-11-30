@@ -1,18 +1,21 @@
-import { ClipboardEvent, FC, SubmitEvent, useEffect, useMemo, useState } from "react";
+import { ClipboardEvent, FC, SubmitEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   ClipboardPaste,
   ExternalLink,
   Link2,
+  Bot,
   Lock,
+  MessageCircle,
   PictureInPicture2,
   Plus,
-  SquareTerminal,
 } from "lucide-react";
 import { readInviteLink } from "../core/sharedAgent/invite";
 import { readClipboardText } from "../services/clipboardService";
 import { joinHost, leaveHost, setTerminalHost } from "../services/sharedAgentService";
+import { usePeerUnread } from "../services/sharedPeerSeen";
 import {
   closeChatWindow,
+  emptyChatSnapshot,
   isChatPoppedOut,
   loadChatHandoff,
   onChatPoppedOut,
@@ -22,6 +25,7 @@ import {
 import { isTauriAvailable } from "../services/ptyService";
 import { useJoinedHosts } from "../hooks/useJoinedHosts";
 import { SharedAgentChat } from "./SharedAgentChat";
+import { JoinedPeerMessages } from "./SharedPeerMessages";
 import { MenuDivider, MenuItem } from "./SharedAgentMenu";
 import { formatCost, hostStatusPill, tokenBreakdown, tokensUsed } from "./sharedAgentViewModel";
 import type { JoinedHost } from "../core/sharedAgent/types";
@@ -43,7 +47,10 @@ interface ReceiveProps {
   active: boolean;
 }
 
-/** "Use a shared agent": join a PC, then chat with its agent (here or in its own window). */
+/**
+ * "Use a shared agent": join a PC, then chat with its agent (here or in its own
+ * window), or write to the person on it.
+ */
 export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
   const { hosts, setHosts, loaded, error: loadError, refresh } = useJoinedHosts(active);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -66,6 +73,9 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
     snapshot: null,
   });
   const reading = useMemo(() => (link.trim() ? readInviteLink(link) : null), [link]);
+  // The AI agent, or messages with the person on that PC.
+  const [view, setView] = useState<"agent" | "messages">("agent");
+  const peerUnread = usePeerUnread();
 
   // Pick a PC to talk to once there is one, and drop one that was left.
   useEffect(() => {
@@ -80,6 +90,8 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
         if (open) return;
         const back = loadChatHandoff();
         if (back?.hostId && hosts.some((h) => h.id === back.hostId)) setActiveId(back.hostId);
+        // Docked back on whatever the window showed: the agent chat or the messages.
+        setView(back?.view ?? "agent");
         setRestored((r) => ({ key: r.key + 1, snapshot: back }));
       }),
     [hosts]
@@ -135,7 +147,7 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
   };
 
   const [termBusy, setTermBusy] = useState(false);
-  /** "Use in terminal" on for this PC (null: off). Only one PC at a time. */
+  /** Turns off "Use in terminal" left on from before (it can no longer be switched on here). */
   const setTerminal = async (id: string | null) => {
     setTermBusy(true);
     const res = await setTerminalHost(id);
@@ -147,6 +159,34 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
     setRailError(null);
     setHosts(res.value);
   };
+
+  // The agent conversation as it stands, so either view can pop out with it.
+  const chatSnap = useRef<ChatSnapshot | null>(null);
+  /** Moves the agent chat and the messages into their own window, showing `v`. */
+  const popOut = (v: "agent" | "messages", snapshot?: ChatSnapshot) => {
+    const base = snapshot ?? chatSnap.current ?? emptyChatSnapshot(activeId);
+    void popOutChat({ ...base, hostId: activeId, view: v });
+  };
+  const popOutButton = (v: "agent" | "messages", disabled = false) =>
+    isTauriAvailable() ? (
+      <button
+        type="button"
+        className="btn btn-secondary btn-small"
+        onClick={() => popOut(v)}
+        disabled={disabled}
+        title={
+          disabled
+            ? "Wait for the answer, then pop out"
+            : v === "agent"
+              ? "Open the chat in its own window"
+              : "Open the messages in their own window"
+        }
+        aria-label={v === "agent" ? "Pop out chat" : "Pop out messages"}
+      >
+        <PictureInPicture2 size={13} />
+        <span>Pop out</span>
+      </button>
+    ) : null;
 
   const selectHost = (id: string) => {
     if (id === activeId || busy) return;
@@ -278,6 +318,7 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
   }
 
   const host = hosts.find((h) => h.id === activeId) ?? null;
+  const hostUnread = host ? peerUnread(host.id, host.messages) : 0;
 
   return (
     <div className="sa-receive">
@@ -313,6 +354,7 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
         <ul className="sa-hosts" aria-label="Joined PCs">
           {hosts.map((h) => {
             const pill = hostStatusPill(h);
+            const unread = peerUnread(h.id, h.messages);
             return (
               <li
                 key={h.id}
@@ -323,15 +365,18 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
                   className="sa-host-select"
                   onClick={() => selectHost(h.id)}
                   aria-pressed={h.id === activeId}
-                  aria-label={`Chat with ${h.name}`}
+                  aria-label={`Chat with ${h.name}${unread ? `, ${unread} new message${unread === 1 ? "" : "s"}` : ""}`}
                 >
                   <span className={`sa-dot sa-dot-${pill.tone}`} aria-hidden="true" />
                   <span className="sa-host-main">
                     <span className="sa-host-name">
                       <strong>{h.name}</strong>
-                      {h.terminal && (
-                        <span className="sa-badge sa-badge-ok" title="The terminal uses this PC">
-                          <SquareTerminal size={10} aria-hidden="true" /> terminal
+                      {unread > 0 && (
+                        <span
+                          className="sa-unread-pill"
+                          title={`${unread} new message${unread === 1 ? "" : "s"} from ${h.name}`}
+                        >
+                          {unread > 99 ? "99+" : unread}
                         </span>
                       )}
                     </span>
@@ -352,129 +397,138 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
           })}
         </ul>
         <TerminalStatus hosts={hosts} onOff={() => void setTerminal(null)} busy={termBusy} />
-      </aside>
-
-      {poppedOut ? (
-        <section className="sa-chat sa-chat-away" aria-label="Chat">
-          <div className="sa-log-hint">
-            <ExternalLink size={26} aria-hidden="true" />
-            <p>The chat is open in its own window.</p>
+        {/* What to show for the selected PC: its AI agent, or the person on it. */}
+        {host && (
+          <div className="sa-rail-foot" role="tablist" aria-label={`Talk to ${host.name}`}>
+            <span className="sa-rail-foot-title">
+              Talk to <b>{host.name}</b>
+            </span>
             <button
               type="button"
-              className="btn btn-secondary btn-small"
-              onClick={() => void closeChatWindow()}
+              role="tab"
+              aria-selected={view === "agent"}
+              className={`sa-rail-item${view === "agent" ? " is-active" : ""}`}
+              onClick={() => setView("agent")}
             >
-              Bring it back here
+              <Bot size={15} aria-hidden="true" />
+              <span className="sa-rail-item-main">
+                <span>Chat</span>
+                <span className="sa-muted">with its AI agent</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === "messages"}
+              className={`sa-rail-item${view === "messages" ? " is-active" : ""}`}
+              onClick={() => setView("messages")}
+            >
+              <MessageCircle size={15} aria-hidden="true" />
+              <span className="sa-rail-item-main">
+                <span>Messages</span>
+                <span className="sa-muted">with the person on it</span>
+              </span>
+              {hostUnread > 0 && view !== "messages" && (
+                <span className="sa-unread-pill" aria-label={`${hostUnread} new`}>
+                  {hostUnread > 99 ? "99+" : hostUnread}
+                </span>
+              )}
             </button>
           </div>
-        </section>
-      ) : (
-        <SharedAgentChat
-          key={restored.key}
-          hosts={hosts}
-          hostId={activeId}
-          initial={restored.snapshot}
-          onBusyChange={setBusy}
-          onMenuClose={() => setLeaving(null)}
-          bar={
-            host && (
-              <div className="sa-chat-bar">
-                <label
-                  className="sa-chat-bar-term"
-                  title={
-                    host.connected
-                      ? "While on, kai claude and kai opencode in any Kai Terminal tab use this PC's agents. Stays on until you switch it off."
-                      : "This PC removed you. Join it again to use it in the terminal."
-                  }
+        )}
+      </aside>
+
+      <div className="sa-chat-col">
+        {/* Kept mounted while the messages show, so the agent conversation isn't lost. */}
+        <div className="sa-chat-slot" hidden={view !== "agent" && !!host && !poppedOut}>
+          {poppedOut ? (
+            <section className="sa-chat sa-chat-away" aria-label="Chat">
+              <div className="sa-log-hint">
+                <ExternalLink size={26} aria-hidden="true" />
+                <p>Chat and messages are open in their own window.</p>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-small"
+                  onClick={() => void closeChatWindow()}
                 >
-                  <span className="sa-switch">
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      aria-label={`Use ${host.name} in the terminal`}
-                      checked={host.terminal}
-                      disabled={!host.connected || termBusy}
-                      onChange={(e) => void setTerminal(e.target.checked ? host.id : null)}
-                    />
-                    <span aria-hidden="true" />
-                  </span>
-                  Use in terminal
-                </label>
-                {host.safetyCode && (
-                  <span
-                    className="sa-safety"
-                    title="End-to-end encrypted. This code should match the one on the host's Share screen."
-                  >
-                    <Lock size={11} aria-hidden="true" /> Encrypted · code{" "}
-                    <code className="sa-code">{host.safetyCode}</code>
-                  </span>
-                )}
-                <span className="sa-grow" />
-                <span>Read-only on the host</span>
+                  Bring it back here
+                </button>
               </div>
-            )
-          }
-          menuItems={(close) =>
-            host && (
-              <>
-                <span className="sa-menu-info" title={tokenBreakdown(host.usage)}>
-                  Usage: {tokensUsed(host.usage)} tokens · {formatCost(host.usage.costUsd)}
-                </span>
-                <MenuDivider />
-                <MenuItem
-                  danger
-                  ariaLabel={`${leaving === host.id ? "Confirm leaving" : "Leave"} ${host.name}`}
-                  onClick={() => {
-                    if (leaving === host.id) close();
-                    void onLeave(host.id);
-                  }}
-                >
-                  {leaving === host.id ? "Confirm leave" : `Leave ${host.name}…`}
-                </MenuItem>
-              </>
-            )
-          }
-          actions={({ busy: chatBusy, snapshot: s }) =>
-            isTauriAvailable() ? (
-              <button
-                type="button"
-                className="btn btn-secondary btn-small"
-                onClick={() => void popOutChat(s)}
-                disabled={chatBusy}
-                title={
-                  chatBusy ? "Wait for the answer, then pop out" : "Open the chat in its own window"
-                }
-                aria-label="Pop out chat"
-              >
-                <PictureInPicture2 size={13} />
-                <span>Pop out</span>
-              </button>
-            ) : null
-          }
-        />
-      )}
+            </section>
+          ) : (
+            <SharedAgentChat
+              key={restored.key}
+              hosts={hosts}
+              hostId={activeId}
+              initial={restored.snapshot}
+              onBusyChange={setBusy}
+              onSnapshot={(s) => {
+                chatSnap.current = s;
+              }}
+              onMenuClose={() => setLeaving(null)}
+              bar={
+                host?.safetyCode ? (
+                  <div className="sa-chat-bar">
+                    <span
+                      className="sa-safety"
+                      title="End-to-end encrypted. This code should match the one on the host's Share screen."
+                    >
+                      <Lock size={11} aria-hidden="true" /> Encrypted · code{" "}
+                      <code className="sa-code">{host.safetyCode}</code>
+                    </span>
+                    <span className="sa-grow" />
+                    <span>Read-only on the host</span>
+                  </div>
+                ) : undefined
+              }
+              menuItems={(close) =>
+                host && (
+                  <>
+                    <span className="sa-menu-info" title={tokenBreakdown(host.usage)}>
+                      Usage: {tokensUsed(host.usage)} tokens · {formatCost(host.usage.costUsd)}
+                    </span>
+                    <MenuDivider />
+                    <MenuItem
+                      danger
+                      ariaLabel={`${leaving === host.id ? "Confirm leaving" : "Leave"} ${host.name}`}
+                      onClick={() => {
+                        if (leaving === host.id) close();
+                        void onLeave(host.id);
+                      }}
+                    >
+                      {leaving === host.id ? "Confirm leave" : `Leave ${host.name}…`}
+                    </MenuItem>
+                  </>
+                )
+              }
+              actions={({ busy: chatBusy }) => popOutButton("agent", chatBusy)}
+            />
+          )}
+        </div>
+        {view === "messages" && host && !poppedOut && (
+          <JoinedPeerMessages
+            host={host}
+            setHosts={setHosts}
+            visible={active}
+            actions={popOutButton("messages", busy)}
+          />
+        )}
+      </div>
     </div>
   );
 };
 
-/** Which PC the terminal uses right now, and a way to switch it off. */
+/**
+ * Only when "Use in terminal" was left on from before: which PC the terminal
+ * uses, and a way to switch it off. It can't be switched on here any more.
+ */
 const TerminalStatus: FC<{ hosts: JoinedHost[]; onOff: () => void; busy: boolean }> = ({
   hosts,
   onOff,
   busy,
 }) => {
   const host = hosts.find((h) => h.terminal);
-  if (!host) {
-    return (
-      <p className="sa-muted sa-term-hint">
-        <SquareTerminal size={12} aria-hidden="true" />
-        <span>
-          Switch on <b>Use in terminal</b> for a PC and <code className="sa-code">kai claude</code>{" "}
-          in any tab uses its agents.
-        </span>
-      </p>
-    );
-  }
+  if (!host) return null;
   const agents = host.agents.filter((a) => a.available);
   return (
     <div className="sa-term-status" role="status" aria-label="Terminal uses a shared PC">

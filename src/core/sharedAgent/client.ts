@@ -40,13 +40,22 @@ import {
   type SessionKeys,
 } from "./secureChannel";
 import {
+  ACCESS_REQUEST_KINDS,
   emptyUsage,
   isSharedAgentId,
   KAI_CLIENT_HEADER,
+  MAX_REQUESTS_KEPT,
+  MAX_REQUEST_NOTE_CHARS,
+  MODEL_RE,
   KAI_SERVICE,
   KAI_SERVICE_HEADER,
   SHARED_AGENT_NAMES,
+  readPeerMessages,
+  type AccessAsk,
+  type AccessRequest,
+  type AccessRequestKind,
   type AgentView,
+  type PeerMessage,
   type SharedAgentErrorCode,
   type SharedAgentId,
   type TokenTotals,
@@ -607,7 +616,17 @@ export class HostsClient {
   // ---------------------------------------------------------------- using a host
 
   /** Is it reachable, still ours, and which agents does it share with us? */
-  async me(id: string): Promise<{ hostName: string; agents: AgentView[]; latencyMs: number }> {
+  async me(id: string): Promise<{
+    hostName: string;
+    agents: AgentView[];
+    latencyMs: number;
+    /** May this PC use the host's agents from its terminal? Hosts before this setting: yes. */
+    terminalAllowed: boolean;
+    /** What this PC asked the host for, newest last (empty from hosts before requests). */
+    requests: AccessRequest[];
+    /** The newest message's id ("" = none, or a host before messages). */
+    lastMessageId: string;
+  }> {
     const host = this.get(id);
     if (!host) throw new ClientError("bad_request", "That PC is not in your list.");
     const started = Date.now();
@@ -621,6 +640,9 @@ export class HostsClient {
           id: row.id,
           name: SHARED_AGENT_NAMES[row.id],
           available: row.available === true,
+          ...(typeof row.model === "string" && (row.model === "" || MODEL_RE.test(row.model))
+            ? { model: row.model }
+            : {}),
         });
       }
     }
@@ -628,12 +650,49 @@ export class HostsClient {
       hostName: typeof data.host_name === "string" ? data.host_name : "",
       agents,
       latencyMs,
+      terminalAllowed: data.allow_terminal !== false,
+      requests: readRequests(data.requests),
+      lastMessageId: typeof data.last_message_id === "string" ? data.last_message_id : "",
     };
+  }
+
+  /** Messages with the host's owner, oldest first. */
+  async messages(id: string): Promise<PeerMessage[]> {
+    const host = this.get(id);
+    if (!host) throw new ClientError("bad_request", "That PC is not in your list.");
+    const data = await this.authed(host, "GET", "/messages");
+    return readPeerMessages(data.messages);
+  }
+
+  /** Writes to the host's owner. Answers with the message as the host keeps it. */
+  async sendMessage(id: string, text: string): Promise<PeerMessage> {
+    const host = this.get(id);
+    if (!host) throw new ClientError("bad_request", "That PC is not in your list.");
+    const data = await this.authed(host, "POST", "/messages", { body: { text } });
+    const [msg] = readPeerMessages([data]);
+    if (!msg) throw new ClientError("failed", "The host sent an unexpected reply.");
+    return msg;
+  }
+
+  /** Asks the host's owner for more access. Answers with the request as the host keeps it. */
+  async requestAccess(id: string, ask: AccessAsk): Promise<AccessRequest> {
+    const host = this.get(id);
+    if (!host) throw new ClientError("bad_request", "That PC is not in your list.");
+    const data = await this.authed(host, "POST", "/requests", { body: ask });
+    const [req] = readRequests([data]);
+    if (!req) throw new ClientError("failed", "The host sent an unexpected reply.");
+    return req;
   }
 
   async startRun(
     id: string,
-    req: { agent: SharedAgentId; message: string; session?: string | null }
+    req: {
+      agent: SharedAgentId;
+      message: string;
+      session?: string | null;
+      /** Where the message came from: the host may not allow its terminal. */
+      source?: "app" | "terminal";
+    }
   ): Promise<{ runId: string; sessionId: string }> {
     const host = this.get(id);
     if (!host) throw new ClientError("bad_request", "That PC is not in your list.");
@@ -643,6 +702,7 @@ export class HostsClient {
         workspace: "chat",
         prompt: req.message,
         session: req.session || "new",
+        source: req.source ?? "app",
       },
     });
     if (typeof data.run_id !== "string" || typeof data.session_id !== "string") {
@@ -732,4 +792,29 @@ async function readLimitedJson(res: Response): Promise<Record<string, unknown>> 
     // empty or non-JSON body
   }
   return {};
+}
+
+/** Requests as a host reports them; anything malformed is dropped (the host is not trusted to be tidy). */
+export function readRequests(raw: unknown): AccessRequest[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AccessRequest[] = [];
+  for (const r of raw.slice(-MAX_REQUESTS_KEPT) as Array<Record<string, unknown>>) {
+    if (!r || typeof r !== "object") continue;
+    if (!(ACCESS_REQUEST_KINDS as readonly unknown[]).includes(r.kind)) continue;
+    if (typeof r.id !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(r.id)) continue;
+    if (r.status !== "pending" && r.status !== "approved" && r.status !== "denied") continue;
+    const req: AccessRequest = {
+      id: r.id,
+      kind: r.kind as AccessRequestKind,
+      status: r.status,
+      createdAt: typeof r.createdAt === "string" ? r.createdAt.slice(0, 40) : "",
+    };
+    if (isSharedAgentId(r.agent)) req.agent = r.agent;
+    if (typeof r.model === "string" && MODEL_RE.test(r.model)) req.model = r.model;
+    if (typeof r.note === "string" && r.note) req.note = r.note.slice(0, MAX_REQUEST_NOTE_CHARS);
+    if (typeof r.decidedAt === "string") req.decidedAt = r.decidedAt.slice(0, 40);
+    if ((req.kind !== "terminal" && !req.agent) || (req.kind === "model" && !req.model)) continue;
+    out.push(req);
+  }
+  return out;
 }
