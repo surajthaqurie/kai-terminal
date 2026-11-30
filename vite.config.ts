@@ -1,9 +1,9 @@
 /// <reference types="vitest/config" />
-import { defineConfig, Plugin } from 'vite';
-import react from '@vitejs/plugin-react';
+import { defineConfig, Plugin } from "vite";
+import react from "@vitejs/plugin-react";
 
 const YOUTUBE_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const TITLE_PATTERN = '"title":{"runs":[{"text":"';
 
 interface YouTubeItem {
@@ -36,7 +36,7 @@ function parseYouTubeItems(html: string, rendererPattern: string, limit: number)
           ? videoId
           : chunk
               .slice(tIdx + TITLE_PATTERN.length, tEnd)
-              .replace(/\\u0026/g, '&')
+              .replace(/\\u0026/g, "&")
               .replace(/\\"/g, '"');
       items.push({ videoId, title });
     }
@@ -55,7 +55,10 @@ function parseMixItems(html: string, limit: number): YouTubeItem[] {
     const raw = entry.startsWith('"title":{')
       ? /"simpleText":"((?:[^"\\]|\\.)*)"/.exec(entry)?.[1]
       : undefined;
-    const title = raw?.replace(/\\u0026/g, '&').replace(/\\"/g, '"').trim();
+    const title = raw
+      ?.replace(/\\u0026/g, "&")
+      .replace(/\\"/g, '"')
+      .trim();
     items.push({ videoId, title: title || videoId });
     if (items.length >= limit) break;
   }
@@ -65,9 +68,9 @@ function parseMixItems(html: string, limit: number): YouTubeItem[] {
 async function fetchMixItems(listId: string, seed: string | null, limit: number) {
   const derived = /^RD(?:AMVM)?([\w-]{11})$/.exec(listId)?.[1];
   const v = seed ?? derived;
-  const url = `https://www.youtube.com/watch?${v ? `v=${v}&` : ''}list=${encodeURIComponent(listId)}`;
+  const url = `https://www.youtube.com/watch?${v ? `v=${v}&` : ""}list=${encodeURIComponent(listId)}`;
   try {
-    const resp = await fetch(url, { headers: { 'User-Agent': YOUTUBE_USER_AGENT } });
+    const resp = await fetch(url, { headers: { "User-Agent": YOUTUBE_USER_AGENT } });
     return parseMixItems(await resp.text(), limit);
   } catch {
     return [];
@@ -80,7 +83,7 @@ async function fetchYouTubeItems(
   limit: number
 ): Promise<YouTubeItem[]> {
   try {
-    const resp = await fetch(url, { headers: { 'User-Agent': YOUTUBE_USER_AGENT } });
+    const resp = await fetch(url, { headers: { "User-Agent": YOUTUBE_USER_AGENT } });
     return parseYouTubeItems(await resp.text(), rendererPattern, limit);
   } catch {
     return [];
@@ -89,18 +92,18 @@ async function fetchYouTubeItems(
 
 function youtubeMediaPlugin(): Plugin {
   return {
-    name: 'youtube-media-api',
+    name: "youtube-media-api",
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        const url = new URL(req.url ?? '', `http://${req.headers.host || 'localhost'}`);
+        const url = new URL(req.url ?? "", `http://${req.headers.host || "localhost"}`);
         const respond = (items: YouTubeItem[]) => {
-          res.setHeader('Content-Type', 'application/json');
+          res.setHeader("Content-Type", "application/json");
           res.end(JSON.stringify(items));
         };
 
         // Suggestions: /api/youtube-search?q=<words>
-        if (url.pathname.startsWith('/api/youtube-search')) {
-          const q = url.searchParams.get('q')?.trim();
+        if (url.pathname.startsWith("/api/youtube-search")) {
+          const q = url.searchParams.get("q")?.trim();
           return respond(
             q
               ? await fetchYouTubeItems(
@@ -113,13 +116,16 @@ function youtubeMediaPlugin(): Plugin {
         }
 
         // Playlist items: /api/youtube-playlist?list=<id>
-        if (url.pathname.startsWith('/api/youtube-playlist')) {
-          const listId = url.searchParams.get('list')?.trim();
-          const limit = Math.max(1, Math.min(500, parseInt(url.searchParams.get('limit') ?? '24', 10) || 24));
+        if (url.pathname.startsWith("/api/youtube-playlist")) {
+          const listId = url.searchParams.get("list")?.trim();
+          const limit = Math.max(
+            1,
+            Math.min(500, parseInt(url.searchParams.get("limit") ?? "24", 10) || 24)
+          );
           if (!listId || !/^[A-Za-z0-9_-]{10,64}$/.test(listId)) return respond([]);
-          const v = url.searchParams.get('v');
+          const v = url.searchParams.get("v");
           const seed = v && /^[\w-]{11}$/.test(v) ? v : null;
-          const mix = listId.startsWith('RD') ? await fetchMixItems(listId, seed, limit) : [];
+          const mix = listId.startsWith("RD") ? await fetchMixItems(listId, seed, limit) : [];
           return respond(
             mix.length > 0
               ? mix
@@ -142,20 +148,24 @@ export default defineConfig({
   // Vite options tailored for Tauri development
   clearScreen: false,
   server: {
-    host: '0.0.0.0',
+    host: "0.0.0.0",
     port: 1420,
     strictPort: true,
     watch: {
-      ignored: ['**/src-tauri/**'],
+      ignored: ["**/src-tauri/**"],
     },
   },
   test: {
-    exclude: ['**/node_modules/**', '**/.git/**', 'scripts/**/*.live.test.ts'],
+    exclude: ["**/node_modules/**", "**/.git/**", "scripts/**/*.live.test.ts"],
     // Never touch the developer's real ~/.kai (see the helper).
-    setupFiles: ['src/__tests__/helpers/isolateKaiHome.ts'],
+    setupFiles: ["src/__tests__/helpers/isolateKaiHome.ts"],
     // Lock-contention and crash-recovery tests block synchronously for ~6 s by
     // design (bounded retry loops); Vitest 5 enforces the timeout on elapsed
     // time even for synchronous blocking, so the 5 s default is too tight.
     testTimeout: 30000,
+    // Half the cores, not all but one: many test files start real shells and
+    // servers, and a full burst right after the Rust build (the pre-push hook)
+    // starved worker start-up ("Timeout waiting for worker to respond").
+    maxWorkers: "50%",
   },
 });

@@ -33,8 +33,12 @@ describe("setup-cli PowerShell quoting", () => {
 
 // Process scope only: the real script targets the User registry PATH, which a test must not touch.
 describe.runIf(process.platform === "win32")("PATH update script run in PowerShell", () => {
-  const run = (dir: string): string | null =>
-    runPowerShell(buildPathUpdateScript("Process"), 30000, { [PATH_DIR_ENV]: dir });
+  // null = PowerShell did not start or answer in time (a busy machine); try once more.
+  const run = (dir: string): string | null => {
+    const once = () =>
+      runPowerShell(buildPathUpdateScript("Process"), 30000, { [PATH_DIR_ENV]: dir });
+    return once() ?? once();
+  };
 
   it.each([
     ["an apostrophe", "C:\\Users\\O'Brien\\.kai\\bin"],
