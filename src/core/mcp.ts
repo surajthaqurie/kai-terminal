@@ -8,9 +8,8 @@ import {
   resolveCanonicalPath,
   isWithinProjectBoundary,
 } from "./registry";
-import { indexProject } from "./indexer";
 import { recordMetric } from "./telemetry";
-import { getGraphFreshness, ensureFreshIndex } from "./codeModeWorkflow";
+import { getGraphFreshness, ensureFreshIndex, refreshIndexShared } from "./codeModeWorkflow";
 import { startGraphWatcher } from "./graphWatcher";
 import {
   MAX_ID_BYTES,
@@ -613,7 +612,10 @@ async function dispatchMcpMessage(
 
       // Auto-index if not indexed
       if (!index) {
-        index = await indexProject(meta);
+        // There was none: any complete build another session publishes meanwhile
+        // will do (0 = reuse whatever is published); the freshness gate below
+        // still reconciles later drift.
+        index = await refreshIndexShared(meta, 0);
       }
 
       // Automatic synchronization gate for graph-dependent reads. External

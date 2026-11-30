@@ -182,6 +182,13 @@ export interface ProjectIndex {
   rules: string[]; // Content of detected project rules (.cursorrules, AGENTS.md, etc.)
   totalTokensEstimated: number;
   generatedAt: string;
+  /**
+   * When the scan that produced this snapshot began (after the project lock was
+   * taken). Everything on disk before this moment is reflected in the snapshot,
+   * so a session that saw the graph go stale earlier can reuse it instead of
+   * scanning again. Optional: legacy snapshots and graph-sync publishes omit it.
+   */
+  scanStartedAt?: string;
   changes?: IndexChangeSet;
   /** Files inspected but intentionally not indexed, keyed by relative path. Optional for legacy snapshots. */
   skipped?: Record<string, SkippedFileRecord>;

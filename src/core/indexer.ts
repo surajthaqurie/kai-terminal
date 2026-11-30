@@ -12,6 +12,7 @@ import type {
   ScanSummary,
 } from "./types";
 import {
+  checkPersistenceConsistency,
   loadProjectIndex,
   saveProjectIndex,
   ProjectLock,
@@ -732,6 +733,25 @@ function detectUntrackedNewFiles(
 }
 
 /**
+ * The published snapshot, if a complete, consistent build of it started scanning
+ * at or after `sinceMs`. Caller holds the project lock, so nothing is mid-publish.
+ */
+function publishedSnapshotScannedSince(projectId: string, sinceMs: number): ProjectIndex | null {
+  try {
+    const existing = loadProjectIndex(projectId);
+    if (!existing || typeof existing.scanStartedAt !== "string") return null;
+    const startedMs = Date.parse(existing.scanStartedAt);
+    if (!Number.isFinite(startedMs) || startedMs < sinceMs) return null;
+    if (existing.meta?.status !== "ready") return null;
+    if (existing.extractorVersion !== EXTRACTOR_VERSION) return null;
+    if (!checkPersistenceConsistency(projectId).consistent) return null;
+    return existing;
+  } catch {
+    return null; // Unreadable or torn: rebuild as before.
+  }
+}
+
+/**
  * Safe incremental project indexer
  */
 export async function indexProject(
@@ -742,6 +762,13 @@ export async function indexProject(
     dryRun?: boolean;
     /** File-count cap for this scan (tests and constrained callers); overrides `KAI_MAX_INDEX_FILES`, never above HARD_MAX_TOTAL_FILES. */
     maxTotalFiles?: number;
+    /**
+     * Epoch ms at which the caller saw the graph go stale. If the published
+     * snapshot's scan started at or after this moment (another session or
+     * request rebuilt it meanwhile), it already covers what the caller saw:
+     * return it instead of scanning the tree again.
+     */
+    reuseIfScannedSince?: number;
   } = {}
 ): Promise<ProjectIndex> {
   const lock = new ProjectLock(meta.id);
@@ -750,6 +777,11 @@ export async function indexProject(
   }
 
   try {
+    if (options.reuseIfScannedSince !== undefined && !options.forceRebuild && !options.dryRun) {
+      const reusable = publishedSnapshotScannedSince(meta.id, options.reuseIfScannedSince);
+      if (reusable) return reusable;
+    }
+    const scanStartedAt = new Date().toISOString();
     // Update status to indexing (inside try so a write failure here still
     // releases the lock via finally instead of wedging later acquisitions).
     const indexingMeta: ProjectMeta = {
@@ -1147,6 +1179,7 @@ export async function indexProject(
       rules,
       totalTokensEstimated: totalTokens,
       generatedAt: nowIso,
+      scanStartedAt,
       changes,
       skipped,
       scan,

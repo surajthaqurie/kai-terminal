@@ -15,6 +15,7 @@ import { detectStaleIndexEntries, indexProject, isSensitiveFile, toPosixRel } fr
 import {
   getProjectMeta,
   checkPersistenceConsistency,
+  isProjectLockHeld,
   isWithinProjectBoundary,
   loadProjectIndex,
   markProjectGraphStatus,
@@ -970,6 +971,56 @@ export function synchronizeGraphDeduped(
   return task;
 }
 
+/**
+ * Longest a refresh waits for another process's build (the same bound the lock
+ * itself used to wait). Past it the caller falls back to the last-known index
+ * with a warning; the next read reuses the build once it is published.
+ */
+const SHARED_REFRESH_WAIT_MS = 6_000;
+const SHARED_REFRESH_POLL_MS = 100;
+
+/** Per-project tail of this process's refreshes, so they run one after another. */
+const refreshChains = new Map<string, Promise<unknown>>();
+
+/** False if another build still holds the project lock when the wait runs out. */
+async function waitForOtherIndexer(projectId: string): Promise<boolean> {
+  const deadline = Date.now() + SHARED_REFRESH_WAIT_MS;
+  while (isProjectLockHeld(projectId)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, SHARED_REFRESH_POLL_MS));
+  }
+  return true;
+}
+
+/**
+ * Bring the index up to date once for everyone who needs it. Every agent session
+ * runs its own MCP server, and they used to rebuild the same project one after
+ * another when it went stale. Now:
+ * - requests in this process queue up instead of each blocking on the lock;
+ * - a build another process is running is awaited (up to 6 s) without
+ *   blocking the event loop, as the lock's own synchronous wait would;
+ * - a snapshot whose scan started at or after `observedAt` is reused, not rebuilt.
+ */
+export function refreshIndexShared(meta: ProjectMeta, observedAt: number): Promise<ProjectIndex> {
+  const previous = refreshChains.get(meta.id) ?? Promise.resolve();
+  const task = previous
+    .catch(() => undefined)
+    .then(async () => {
+      if (!(await waitForOtherIndexer(meta.id))) {
+        throw new Error(
+          `Could not acquire index lock for project ${meta.name} (id: ${meta.id}): another build is still running`
+        );
+      }
+      return indexProject(meta, { reuseIfScannedSince: observedAt });
+    });
+  refreshChains.set(meta.id, task);
+  const clear = () => {
+    if (refreshChains.get(meta.id) === task) refreshChains.delete(meta.id);
+  };
+  task.then(clear, clear);
+  return task;
+}
+
 const CLEAN_STALENESS: KnownStaleness = { isStale: false, staleFiles: [], deletedFiles: [] };
 
 export type RefreshOutcome = "not-required" | "refreshed" | "refresh-failed";
@@ -996,6 +1047,8 @@ export async function ensureFreshIndex(
   meta: ProjectMeta,
   index: ProjectIndex | null
 ): Promise<FreshIndexResult> {
+  // Taken before the drift scan: any build whose scan starts after this covers what it finds.
+  const observedAt = Date.now();
   const freshnessBefore = getGraphFreshness(index);
   // Crash-recovery: a partial write between meta.json and index.json must
   // never read as fresh. Force a rebuild when the copies disagree.
@@ -1023,7 +1076,7 @@ export async function ensureFreshIndex(
     };
   }
   try {
-    const refreshed = await indexProject(meta);
+    const refreshed = await refreshIndexShared(meta, observedAt);
     const freshnessAfter = getSnapshotFreshness(refreshed);
     return {
       index: refreshed,
