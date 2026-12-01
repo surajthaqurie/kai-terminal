@@ -35,7 +35,7 @@ html.music-pip-window #root {
 }
 .music-pip button,
 .music-pip input {
-  cursor: pointer;
+  cursor: default;
 }
 .music-pip-video {
   position: absolute;
@@ -119,7 +119,7 @@ html.music-pip-window #root {
   border-radius: var(--radius-xs);
   background: transparent;
   color: #fff;
-  cursor: pointer;
+  cursor: default;
 }
 .music-pip-icon-btn:hover {
   background: rgba(255, 255, 255, 0.2);
@@ -170,7 +170,7 @@ html.music-pip-window #root {
   color: var(--text-primary);
   font-size: var(--text-xs);
   padding: 4px 10px;
-  cursor: pointer;
+  cursor: default;
 }
 .music-pip-return:hover {
   background: var(--accent-primary);

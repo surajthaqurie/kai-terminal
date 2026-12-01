@@ -272,7 +272,7 @@ body.tab-dragging * {
   height: 20px;
   padding: 0;
   border-radius: var(--radius-xs);
-  cursor: pointer;
+  cursor: default;
   transition:
     background-color var(--transition-fast),
     color var(--transition-fast);
@@ -312,7 +312,7 @@ body.tab-dragging * {
   background: transparent;
   border: none;
   color: var(--text-secondary);
-  cursor: pointer;
+  cursor: default;
   transition:
     background-color var(--transition-fast),
     color var(--transition-fast);
@@ -343,7 +343,7 @@ body.tab-dragging * {
   padding: 5px;
   margin-left: 6px;
   margin-bottom: 2px;
-  cursor: pointer;
+  cursor: default;
   border-radius: var(--radius-sm);
   display: flex;
   align-items: center;
@@ -405,7 +405,7 @@ body.tab-dragging * {
   font-size: var(--text-sm);
   padding: 7px 10px;
   border-radius: var(--radius-sm);
-  cursor: pointer;
+  cursor: default;
   text-align: left;
   width: 100%;
   transition: background-color var(--transition-fast);
@@ -457,7 +457,7 @@ body.tab-dragging * {
   border-radius: 50%;
   border: 1px solid var(--border-strong);
   background: transparent;
-  cursor: pointer;
+  cursor: default;
   padding: 0;
   transition:
     transform var(--transition-fast),
@@ -479,7 +479,9 @@ body.tab-dragging * {
   background: conic-gradient(#f38ba8, #f9e2af, #a6e3a1, #94e2d5, #89b4fa, #cba6f7, #f38ba8);
 }
 
-/* The native picker behind "Custom"; opened from the menu, never shown itself. */
+/* The native picker behind "Custom"; opened from the menu, never shown itself.
+   TabBar moves it under the Custom swatch before opening so the picker dialog
+   anchors there instead of the top-left corner. */
 .tab-color-input {
   position: fixed;
   top: 0;

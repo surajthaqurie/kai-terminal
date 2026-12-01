@@ -101,7 +101,7 @@
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   padding: 7px;
-  cursor: pointer;
+  cursor: default;
   /* Explicit properties: never animate layout. */
   transition-property: background-color, border-color, color, box-shadow, opacity, transform;
   transition-duration: var(--duration-fast);
@@ -168,7 +168,7 @@
 .slider-input {
   flex: 1;
   accent-color: var(--accent-primary);
-  cursor: pointer;
+  cursor: default;
   height: 6px;
   border-radius: var(--radius-xs);
   background: var(--bg-surface-elevated);
@@ -287,13 +287,13 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  cursor: pointer;
+  cursor: default;
   font-size: var(--text-base);
   color: var(--text-primary);
 }
 
 .checkbox-label input {
-  cursor: pointer;
+  cursor: default;
   accent-color: var(--accent-primary);
 }
 

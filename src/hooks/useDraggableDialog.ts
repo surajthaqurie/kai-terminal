@@ -8,9 +8,8 @@ interface Placement {
 }
 
 const NARROW = "(max-width: 600px)";
-/** How much of the dialog must stay on screen while it is dragged. */
-const KEEP_VISIBLE_PX = 96;
-const HEADER_PX = 48;
+/** Gap kept between the dialog and the window's edges. */
+const EDGE_PX = 8;
 
 function readPlacement(key: string): Placement | null {
   try {
@@ -40,8 +39,8 @@ function savePlacement(key: string, p: Placement): void {
  * Lets a dialog be moved by its header and resized from its corner, and
  * remembers where it was left.
  *
- * - Drag the header (not its buttons) to move it; it always keeps part of
- *   itself and its header on screen.
+ * - Drag the header (not its buttons) to move it; it always stays fully
+ *   inside the window (or, if larger, with its header on screen).
  * - Resize from the bottom-right corner (CSS `resize`, see `.is-movable`).
  * - Double-click the header to put it back in the middle at its usual size.
  * - Keyboard: focus the header, then Alt+arrows (Alt+Shift for bigger steps).
@@ -78,19 +77,32 @@ export function useDraggableDialog(
       "Alt and the arrow keys move this window. Double-click to put it back."
     );
 
+    // The offset currently on screen; x / y may already hold the next one.
+    let shownX = 0;
+    let shownY = 0;
     const place = () => {
       dialog.style.translate = x || y ? `${x}px ${y}px` : "";
+      shownX = x;
+      shownY = y;
     };
-    /** Keeps the header and some of the dialog inside the window. */
+    /**
+     * Keeps the whole dialog inside the window, so its header and close button
+     * can never be dragged (or resized) out of sight. When the window is too
+     * small for it, the top-left corner wins: the header stays reachable.
+     */
     const clamp = () => {
       const r = dialog.getBoundingClientRect();
-      const left = r.left - x;
-      const top = r.top - y;
-      x = Math.min(
-        Math.max(x, KEEP_VISIBLE_PX - r.width - left),
-        innerWidth - KEEP_VISIBLE_PX - left
-      );
-      y = Math.min(Math.max(y, -top), innerHeight - HEADER_PX - top);
+      // Layout size, not the on-screen rect: the opening scale animation shrinks
+      // the rect around its centre for a moment.
+      const w = dialog.offsetWidth || r.width;
+      const h = dialog.offsetHeight || r.height;
+      // Where it sits with no offset (the rect still shows the offset on screen).
+      const left = r.left - (w - r.width) / 2 - shownX;
+      const top = r.top - (h - r.height) / 2 - shownY;
+      const fit = (v: number, start: number, size: number, room: number) =>
+        Math.max(Math.min(v, room - EDGE_PX - size - start), EDGE_PX - start);
+      x = fit(x, left, w, innerWidth);
+      y = fit(y, top, h, innerHeight);
     };
     const save = () =>
       savePlacement(storageKey, {
@@ -99,8 +111,11 @@ export function useDraggableDialog(
         width: dialog.style.width || undefined,
         height: dialog.style.height || undefined,
       });
+    // A placement saved off screen (smaller window, other monitor, older
+    // version) is pulled back in and the fixed spot remembered.
     clamp();
     place();
+    if (saved && (x !== saved.x || y !== saved.y)) save();
 
     let start: { px: number; py: number; x: number; y: number; id: number } | null = null;
     const onDown = (e: PointerEvent) => {
@@ -149,11 +164,14 @@ export function useDraggableDialog(
       place();
       save();
     };
-    // A resize from the corner is remembered when it ends.
+    // A resize from the corner stays on screen and is remembered.
     const resized =
       typeof ResizeObserver === "undefined"
         ? null
         : new ResizeObserver(() => {
+            if (start) return;
+            clamp();
+            place();
             if (dialog.style.width || dialog.style.height) save();
           });
     const onWindowResize = () => {

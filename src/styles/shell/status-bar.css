@@ -42,7 +42,7 @@
 }
 
 button.status-mode-pill {
-  cursor: pointer;
+  cursor: default;
   font-family: inherit;
   transition:
     opacity 0.15s ease,
@@ -85,7 +85,7 @@ button.status-mode-pill.status-mode-terminal:hover {
   border: 1px solid transparent;
   border-radius: var(--radius-xs);
   color: var(--text-tertiary);
-  cursor: pointer;
+  cursor: default;
   transition:
     background-color var(--transition-fast),
     color var(--transition-fast);
@@ -129,7 +129,7 @@ button.status-git-btn-clickable {
   font-family: inherit;
   font-size: inherit;
   color: var(--color-success);
-  cursor: pointer;
+  cursor: default;
   transition:
     background-color var(--transition-fast),
     border-color var(--transition-fast);
@@ -205,7 +205,7 @@ button.status-git-btn-clickable:focus-visible {
   font-size: var(--text-xs);
   font-weight: 600;
   padding: 2px 7px;
-  cursor: pointer;
+  cursor: default;
   font-family: var(--font-mono);
   /* Explicit properties: never animate layout. */
   transition-property: background-color, border-color, color, box-shadow, opacity, transform;
@@ -223,7 +223,7 @@ button.status-git-btn-clickable:focus-visible {
   background: transparent;
   border: none;
   color: var(--text-tertiary);
-  cursor: pointer;
+  cursor: default;
   padding: 4px;
   border-radius: var(--radius-xs);
   display: flex;

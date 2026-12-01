@@ -320,7 +320,7 @@
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 9px;
-  cursor: pointer;
+  cursor: default;
   /* Explicit properties: never animate layout. */
   transition-property: background-color, border-color, color, box-shadow, opacity, transform;
   transition-duration: var(--duration-fast);
@@ -382,7 +382,7 @@
   background: var(--bg-surface-sunken);
   border-radius: 2px;
   outline: none;
-  cursor: pointer;
+  cursor: default;
 }
 
 .music-dim-slider:focus-visible {
@@ -398,7 +398,7 @@
   border-radius: 50%;
   background: var(--accent-primary);
   box-shadow: 0 0 6px var(--accent-glow);
-  cursor: pointer;
+  cursor: default;
   border: 2px solid var(--bg-surface-elevated);
 }
 
@@ -428,7 +428,7 @@
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   border-radius: 4px;
-  cursor: pointer;
+  cursor: default;
   text-align: center;
   /* Explicit properties: never animate layout. */
   transition-property: background-color, border-color, color, box-shadow, opacity, transform;
@@ -482,7 +482,7 @@
   color: var(--text-inverse);
   border: 0;
   padding: 6px 9px;
-  cursor: pointer;
+  cursor: default;
   display: flex;
   align-items: center;
   transition: background-color var(--transition-fast);
@@ -625,7 +625,7 @@
   background: var(--bg-surface-sunken);
   border-radius: 2px;
   outline: none;
-  cursor: pointer;
+  cursor: default;
   transition: height 0.1s ease;
 }
 
@@ -648,7 +648,7 @@
   border-radius: 50%;
   background: var(--accent-primary);
   box-shadow: 0 0 4px var(--accent-glow);
-  cursor: pointer;
+  cursor: default;
   border: none;
 }
 .music-progress-slider::-moz-range-thumb {
@@ -657,7 +657,7 @@
   border-radius: 50%;
   background: var(--accent-primary);
   box-shadow: 0 0 4px var(--accent-glow);
-  cursor: pointer;
+  cursor: default;
   border: none;
 }
 .music-controls {
@@ -683,7 +683,7 @@
   color: var(--text-secondary);
   background: transparent;
   border: 1px solid transparent;
-  cursor: pointer;
+  cursor: default;
   transition:
     background-color var(--transition-fast),
     border-color var(--transition-fast),
@@ -728,7 +728,7 @@
   background: var(--bg-surface-sunken);
   border-radius: 2px;
   outline: none;
-  cursor: pointer;
+  cursor: default;
   transition: width 0.15s ease;
 }
 
@@ -743,7 +743,7 @@
   height: 10px;
   border-radius: 50%;
   background: var(--accent-primary);
-  cursor: pointer;
+  cursor: default;
   border: none;
 }
 .music-volume-slider::-moz-range-thumb {
@@ -751,7 +751,7 @@
   height: 10px;
   border-radius: 50%;
   background: var(--accent-primary);
-  cursor: pointer;
+  cursor: default;
   border: none;
 }
 /* Backdrop overlay: covers player content when bottom drawer is open so clicking outside closes it */
@@ -765,7 +765,7 @@
   backdrop-filter: blur(2px);
   -webkit-backdrop-filter: blur(2px);
   z-index: 34;
-  cursor: pointer;
+  cursor: default;
 }
 
 /* Bottom slider / drawer for Next Playing and Search Results */
@@ -823,7 +823,7 @@
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
-  cursor: pointer;
+  cursor: default;
   padding: 0;
   border-radius: var(--radius-sm);
   transition:
@@ -869,7 +869,7 @@
   text-transform: uppercase;
   letter-spacing: 0.5px;
   padding: 3px 10px;
-  cursor: pointer;
+  cursor: default;
   white-space: nowrap;
   transition:
     background-color 0.15s ease,
@@ -890,7 +890,7 @@
 
 /* Favorite rows are div-based (they contain a nested remove button). */
 .music-favorite-item {
-  cursor: pointer;
+  cursor: default;
   outline: none;
 }
 
@@ -909,7 +909,7 @@
   border: none;
   border-radius: 50%;
   color: var(--accent-primary);
-  cursor: pointer;
+  cursor: default;
   padding: 0;
   transition:
     background-color 0.15s ease,
@@ -948,7 +948,7 @@
   border: none;
   color: var(--text-tertiary);
   font-size: var(--text-micro);
-  cursor: pointer;
+  cursor: default;
   padding: 2px 6px;
   border-radius: 4px;
   transition:
@@ -982,7 +982,7 @@
   color: var(--text-secondary);
   font-size: var(--text-xs);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition:
     background-color 0.12s ease,
     border-color 0.12s ease,
@@ -1139,7 +1139,7 @@
   border: 0;
   background: var(--accent-primary);
   color: var(--text-inverse);
-  cursor: pointer;
+  cursor: default;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1191,7 +1191,7 @@
   position: relative;
   user-select: none;
   touch-action: none;
-  cursor: pointer;
+  cursor: default;
   /* Dimmed at rest; full strength on hover, focus or interaction. */
   opacity: 0.68;
   transition:
@@ -1211,7 +1211,7 @@
   background: transparent;
   border: 0;
   color: inherit;
-  cursor: pointer;
+  cursor: default;
   padding: 0;
   font: inherit;
   font-size: var(--text-xs);

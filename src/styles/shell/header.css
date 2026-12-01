@@ -46,7 +46,7 @@
   color: var(--text-tertiary);
   font-size: var(--text-sm);
   font-family: inherit;
-  cursor: pointer;
+  cursor: default;
   transition:
     border-color var(--transition-fast),
     color var(--transition-fast);
@@ -88,7 +88,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
-  cursor: pointer;
+  cursor: default;
   transition:
     background-color var(--transition-fast),
     color var(--transition-fast);

@@ -831,10 +831,15 @@ export const TabBar: FC<TabBarProps> = ({
                 title={customColor ? `Custom (${menuTab.color})` : "Custom color…"}
                 aria-label="Custom tab color…"
                 aria-pressed={customColor}
-                onClick={() => {
+                onClick={(e) => {
                   pickColorFor.current = menuTab.id;
                   const input = colorInputRef.current;
                   if (input) {
+                    // The native picker opens anchored to the input, so park it under this
+                    // swatch; otherwise the dialog appears in the window's top-left corner.
+                    const r = e.currentTarget.getBoundingClientRect();
+                    input.style.left = `${Math.round(r.left)}px`;
+                    input.style.top = `${Math.round(r.bottom)}px`;
                     input.value = customColor && menuTab.color ? menuTab.color : "#89b4fa";
                     input.click();
                   }

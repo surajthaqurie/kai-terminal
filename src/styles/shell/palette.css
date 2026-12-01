@@ -79,7 +79,7 @@
   padding: 8px 12px;
   border-radius: var(--radius-sm);
   gap: 12px;
-  cursor: pointer;
+  cursor: default;
   transition: background-color var(--transition-fast);
 }
 

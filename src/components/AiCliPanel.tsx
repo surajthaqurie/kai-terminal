@@ -557,11 +557,7 @@ export const AiCliPanel: FC<AiCliPanelProps> = ({
             </div>
           </div>
         </div>
-        <div className="modal-footer">
-          <button className="btn" onClick={onClose}>
-            Close
-          </button>
-        </div>
+        {/* No footer Close button: the header X, Escape and a backdrop click close it. */}
       </div>
     </div>
   );

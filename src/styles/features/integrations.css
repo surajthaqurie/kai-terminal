@@ -206,7 +206,7 @@
   border: 1px solid var(--border-default);
   background: transparent;
   color: var(--text-secondary);
-  cursor: pointer;
+  cursor: default;
 }
 
 .integration-icon-btn:hover:not(:disabled) {
@@ -448,7 +448,7 @@
   font: inherit;
   font-size: var(--text-sm);
   color: var(--accent-primary);
-  cursor: pointer;
+  cursor: default;
 }
 
 .integration-toggle svg {

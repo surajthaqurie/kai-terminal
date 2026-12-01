@@ -335,7 +335,7 @@
   background: transparent;
   border: none;
   color: var(--text-tertiary);
-  cursor: pointer;
+  cursor: default;
   font-size: var(--text-xs);
   padding: 2px 6px;
   border-radius: var(--radius-xs);
@@ -355,7 +355,7 @@
   align-items: center;
   gap: 8px;
   padding: 5px 12px;
-  cursor: pointer;
+  cursor: default;
   border-left: 2px solid transparent;
   transition:
     background-color var(--transition-fast),
@@ -476,7 +476,7 @@
   color: var(--text-tertiary);
   padding: 3px;
   border-radius: var(--radius-xs);
-  cursor: pointer;
+  cursor: default;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -614,7 +614,7 @@
   font-size: var(--text-xs);
   padding: 3px 8px;
   border-radius: var(--radius-xs);
-  cursor: pointer;
+  cursor: default;
   /* Explicit properties: never animate layout. */
   transition-property: background-color, border-color, color, box-shadow, opacity, transform;
   transition-duration: var(--duration-fast);

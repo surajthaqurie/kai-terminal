@@ -59,7 +59,7 @@
   background: transparent;
   border: none;
   color: var(--text-secondary);
-  cursor: pointer;
+  cursor: default;
   padding: 4px;
   border-radius: var(--radius-sm);
   display: flex;
@@ -97,7 +97,7 @@
   color: var(--text-secondary);
   font-size: var(--text-sm);
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
   /* Explicit properties: never animate layout. */
   transition-property: background-color, border-color, color, box-shadow, opacity, transform;
   transition-duration: var(--duration-fast);

@@ -70,7 +70,7 @@
   color: var(--text-tertiary);
   padding: 4px 5px;
   border-radius: var(--radius-xs);
-  cursor: pointer;
+  cursor: default;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -106,7 +106,7 @@
   color: var(--text-secondary);
   padding: 4px;
   border-radius: var(--radius-xs);
-  cursor: pointer;
+  cursor: default;
   display: flex;
   align-items: center;
   justify-content: center;

@@ -20,7 +20,7 @@
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  cursor: pointer;
+  cursor: default;
   transition:
     background-color var(--transition-fast),
     border-color var(--transition-fast),
@@ -90,7 +90,7 @@
   color: var(--text-primary);
   font-family: inherit;
   font-size: var(--text-sm);
-  cursor: pointer;
+  cursor: default;
 }
 
 .shell-confirm-btn:hover {

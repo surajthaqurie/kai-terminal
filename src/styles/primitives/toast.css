@@ -65,7 +65,7 @@
   border: 0;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
-  cursor: pointer;
+  cursor: default;
 }
 
 .toast-action {
