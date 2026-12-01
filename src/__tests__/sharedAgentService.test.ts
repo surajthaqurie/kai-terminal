@@ -273,6 +273,34 @@ describe("sharing and joining", () => {
     expect(res.history.byAgent.claude?.runs).toBe(1);
   });
 
+  it("names a joined PC, and an empty name goes back to its computer name", async () => {
+    const { b, host } = await pair();
+    const named = await ok(
+      b.svc.handle({ op: "host_rename", hostId: host.id, name: "  Desk upstairs " })
+    );
+    expect(named.hosts[0]).toMatchObject({ name: "Desk upstairs", hostName: "Office-PC" });
+    // Kept across a fresh list (it is saved).
+    expect((await ok(b.svc.handle({ op: "hosts_list" }))).hosts[0].name).toBe("Desk upstairs");
+    const back = await ok(b.svc.handle({ op: "host_rename", hostId: host.id, name: "" }));
+    expect(back.hosts[0].name).toBe("Office-PC");
+    const unknown = await b.svc.handle({ op: "host_rename", hostId: "nope", name: "x" });
+    expect(unknown).toMatchObject({ ok: false });
+  });
+
+  it("names a connected PC on the host only, and an empty name goes back to its own", async () => {
+    const { a } = await pair();
+    const [device] = (await ok(a.svc.handle({ op: "share_status" }))).share.devices;
+    const own = device.name;
+    const named = await ok(
+      a.svc.handle({ op: "device_rename", deviceId: device.id, name: " Sam's laptop " })
+    );
+    expect(named.share.devices[0]).toMatchObject({ name: "Sam's laptop", pcName: own });
+    const back = await ok(a.svc.handle({ op: "device_rename", deviceId: device.id, name: "" }));
+    expect(back.share.devices[0]).toMatchObject({ name: own, pcName: own });
+    const unknown = await a.svc.handle({ op: "device_rename", deviceId: "nope", name: "x" });
+    expect(unknown).toMatchObject({ ok: false, error: { code: "bad_request" } });
+  });
+
   it("leaves a host", async () => {
     const { b, host } = await pair();
     await ok(b.svc.handle({ op: "host_leave", hostId: host.id }));

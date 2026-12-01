@@ -120,6 +120,20 @@ export async function connectHost(hostId: string): Promise<SharedResult<JoinedHo
   return { ok: true, value: b.hosts };
 }
 
+/** Names a joined PC ("" = its own computer name). Answers with the new list. */
+export async function renameHost(
+  hostId: string,
+  name: string
+): Promise<SharedResult<JoinedHost[]>> {
+  const res = await sharedAgentRpc({ op: "host_rename", hostId, name });
+  if (!res.ok) return res;
+  const b = res as { hosts?: JoinedHost[] };
+  if (!Array.isArray(b.hosts)) {
+    return unavailable("The Shared Agent service returned an unexpected response.");
+  }
+  return { ok: true, value: b.hosts };
+}
+
 /**
  * "Use in terminal": `kai claude` / `kai opencode` in Kai Terminal use this
  * joined PC's agents until it is switched off (null). Answers with the new list.
@@ -224,6 +238,9 @@ export const setPublicUrl = (url: string | null) => share({ op: "share_public_ur
 export const cancelInvite = (id: string) => share({ op: "invite_cancel", inviteId: id });
 export const disconnectDevice = (id: string) => share({ op: "device_disconnect", deviceId: id });
 export const removeDevice = (id: string) => share({ op: "device_remove", deviceId: id });
+/** Names a connected PC here only ("" = the name it gave itself). */
+export const renameDevice = (id: string, name: string) =>
+  share({ op: "device_rename", deviceId: id, name });
 export const stopHostRun = (runId: string) => share({ op: "run_stop", runId });
 export const setDeviceGrants = (id: string, grants: DeviceGrants) =>
   share({ op: "device_grants", deviceId: id, grants });

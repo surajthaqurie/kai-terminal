@@ -45,7 +45,10 @@ export interface InviteRecord {
 
 export interface DeviceRecord {
   id: string;
+  /** The name the PC gave itself when it joined. */
   name: string;
+  /** The name this PC's owner gave it (missing = use {@link name}). */
+  label?: string;
   platform: string;
   ip: string;
   /**
@@ -239,5 +242,8 @@ export class HostStore {
 /** True once a timed invite has run out. An invite with no time limit never does. */
 export const inviteExpired = (inv: Pick<InviteRecord, "createdMs" | "ttlSeconds">, now: number) =>
   inv.ttlSeconds > 0 && now - inv.createdMs > inv.ttlSeconds * 1000;
+
+/** What the host's owner sees a PC called. */
+export const deviceLabel = (d: Pick<DeviceRecord, "name" | "label">): string => d.label || d.name;
 
 export const newDeviceUsage = (): UsageTotals => emptyUsage();

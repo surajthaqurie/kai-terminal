@@ -4,7 +4,7 @@ import { SharedAgentReceive } from "./SharedAgentReceive";
 import { SharedAgentShare } from "./SharedAgentShare";
 import { totalUnread, useUnreadByDevice } from "../services/sharedAgentUnread";
 import { useSharingStatus } from "../hooks/useSharingStatus";
-import { ActivityColorsButton, ActivityDot } from "./SharedAgentActivity";
+import { ActivityDot } from "./SharedAgentActivity";
 
 type Mode = "receive" | "share";
 
@@ -62,7 +62,6 @@ export const SharedAgentPanel: FC<Props> = ({ active }) => {
             <ActivityDot state={sharing.using ? "use" : null} />
           </button>
         </div>
-        <ActivityColorsButton />
         <p
           className="sa-trust"
           role="note"

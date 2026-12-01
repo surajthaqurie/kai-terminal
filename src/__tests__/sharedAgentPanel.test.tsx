@@ -42,6 +42,8 @@ const svc = vi.hoisted(() => ({
   allowFirewall: vi.fn(),
   setTerminalHost: vi.fn(),
   connectHost: vi.fn(),
+  renameHost: vi.fn(),
+  renameDevice: vi.fn(),
   decideRequest: vi.fn(),
   sendDeviceMessage: vi.fn(),
   sendHostMessage: vi.fn(),
@@ -553,6 +555,36 @@ describe("Use a shared agent", () => {
     expect(container.querySelector("#sa-chat-title")!.textContent).toBe("Office-PC");
   });
 
+  it("renames a joined PC from the chat's menu; Escape cancels", async () => {
+    svc.renameHost.mockResolvedValue({
+      ok: true,
+      value: [office({ name: "Work desk" }), laptop],
+    });
+    await openReceive();
+    await openMenu("More chat actions");
+    await click(buttonByText("Rename…"));
+    const field = container.querySelector<HTMLInputElement>('input[aria-label="PC name"]')!;
+    expect(field.value).toBe("Office-PC");
+    expect(field.placeholder).toBe("Office-PC");
+    // Escape leaves it as it was.
+    await act(async () => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector('input[aria-label="PC name"]')).toBeNull();
+    expect(svc.renameHost).not.toHaveBeenCalled();
+
+    await openMenu("More chat actions");
+    await click(buttonByText("Rename…"));
+    const again = container.querySelector<HTMLInputElement>('input[aria-label="PC name"]')!;
+    await type(again, "Work desk");
+    await click(container.querySelector('button[aria-label="Save name"]')!);
+    expect(svc.renameHost).toHaveBeenCalledWith("h1", "Work desk");
+    expect(container.querySelector("#sa-chat-title")!.textContent).toBe("Work desk");
+    expect(container.querySelector('[aria-labelledby="sa-join-title"]')!.textContent).toContain(
+      "Work desk"
+    );
+  });
+
   it("leaves a PC only after a second click, from the chat's menu", async () => {
     await openReceive();
     await click(
@@ -774,22 +806,6 @@ describe("Use a shared agent", () => {
     expect(container.querySelector('[aria-labelledby="sa-join-title"]')!.textContent).toContain(
       "99,999"
     );
-  });
-});
-
-describe("Status colours", () => {
-  it("picks a colour for sharing and for using another PC, and resets to the theme", async () => {
-    await mount();
-    await click(buttonByText("Colours"));
-    const pop = container.querySelector('[role="dialog"]')!;
-    expect(pop.textContent).toContain("Status colours");
-    expect(pop.textContent).toContain("Both");
-    const share = pop.querySelector<HTMLInputElement>('input[aria-label="Sharing colour"]')!;
-    await type(share, "#ff8800");
-    expect(document.documentElement.style.getPropertyValue("--sa-share-color")).toBe("#ff8800");
-    expect(pop.textContent).toContain("#ff8800");
-    await click(buttonByText("Use theme colours"));
-    expect(document.documentElement.style.getPropertyValue("--sa-share-color")).toBe("");
   });
 });
 
@@ -1131,6 +1147,38 @@ describe("Share my agent", () => {
     expect(svc.removeDevice).not.toHaveBeenCalled();
     await click(buttonByText("Confirm remove"));
     expect(svc.removeDevice).toHaveBeenCalledWith("d2");
+  });
+
+  it("renames a connected PC and still shows the name it gave itself", async () => {
+    const amit: ShareDevice = {
+      id: "d1",
+      name: "Amit-Laptop",
+      pcName: "Amit-Laptop",
+      address: "192.168.1.34",
+      state: "connected",
+      lastSeen: new Date().toISOString(),
+      activeRunId: null,
+      usage: emptyUsage(),
+      grants: defaultGrants(),
+    };
+    const on = shareStatus({ enabled: true, devices: [amit] });
+    svc.getShareStatus.mockResolvedValue({ ok: true, value: on });
+    svc.renameDevice.mockResolvedValue({
+      ok: true,
+      value: { ...on, devices: [{ ...amit, name: "Amit's work laptop" }] },
+    });
+    await openShare();
+    await openMenu("More for Amit-Laptop");
+    await click(buttonByText("Rename…"));
+    const field = container.querySelector<HTMLInputElement>('input[aria-label="PC name"]')!;
+    await type(field, "Amit's work laptop");
+    await act(async () => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flush();
+    expect(svc.renameDevice).toHaveBeenCalledWith("d1", "Amit's work laptop");
+    expect(container.querySelector("#sa-pc-title")!.textContent).toBe("Amit's work laptop");
+    expect(container.querySelector(".sa-chat-sub")!.textContent).toContain("Amit-Laptop ·");
   });
 
   it("offers to clear every disconnected PC at once", async () => {

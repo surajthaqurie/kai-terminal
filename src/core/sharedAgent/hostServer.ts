@@ -38,6 +38,7 @@ import {
 } from "./agentRunner";
 import {
   agentUseOf,
+  deviceLabel,
   grantsOf,
   inviteExpired,
   localDay,
@@ -581,7 +582,8 @@ export class HostServer {
     return Object.values(this.opts.store.read((d) => d.devices))
       .map((x) => ({
         id: x.id,
-        name: x.name,
+        name: deviceLabel(x),
+        pcName: x.name,
         address: x.ip,
         state: deviceState(x, now),
         lastSeen: x.lastSeen,
@@ -599,6 +601,20 @@ export class HostServer {
           Number(a.state === "disconnected") - Number(b.state === "disconnected") ||
           a.name.localeCompare(b.name)
       );
+  }
+
+  /** Names a PC here only (it is not told); "" goes back to the name it gave itself. */
+  renameDevice(id: string, name: string): boolean {
+    const label = name.trim().slice(0, 64);
+    const ok = this.opts.store.write((d) => {
+      const dev = d.devices[id];
+      if (!dev) return false;
+      if (label && label !== dev.name) dev.label = label;
+      else delete dev.label;
+      return true;
+    });
+    if (ok) this.opts.onChange?.();
+    return ok;
   }
 
   activeRuns(): ShareRun[] {
@@ -1303,7 +1319,7 @@ export class HostServer {
         prompt,
         cwd: ensureChatDir(this.opts.chatDir),
         deviceId: device.id,
-        deviceName: device.name,
+        deviceName: deviceLabel(device),
         resume,
         model,
         maxMinutes: limits.maxMinutes,

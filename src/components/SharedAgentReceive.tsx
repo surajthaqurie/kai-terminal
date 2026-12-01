@@ -7,12 +7,19 @@ import {
   Lock,
   MessageCircle,
   PictureInPicture2,
+  Pencil,
   Plus,
   SquareTerminal,
 } from "lucide-react";
 import { readInviteLink } from "../core/sharedAgent/invite";
 import { readClipboardText } from "../services/clipboardService";
-import { connectHost, joinHost, leaveHost, setTerminalHost } from "../services/sharedAgentService";
+import {
+  connectHost,
+  joinHost,
+  leaveHost,
+  renameHost,
+  setTerminalHost,
+} from "../services/sharedAgentService";
 import { usePeerUnread } from "../services/sharedPeerSeen";
 import {
   closeChatWindow,
@@ -28,6 +35,7 @@ import { useJoinedHosts } from "../hooks/useJoinedHosts";
 import { SharedAgentChat } from "./SharedAgentChat";
 import { JoinedPeerMessages } from "./SharedPeerMessages";
 import { MenuDivider, MenuItem } from "./SharedAgentMenu";
+import { PcRenameField } from "./SharedAgentRename";
 import { formatCost, hostStatusPill, tokenBreakdown, tokensUsed } from "./sharedAgentViewModel";
 
 const IDLE_HINT =
@@ -60,6 +68,8 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** The joined PC whose name is being edited. */
+  const [renaming, setRenaming] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<string | null>(null);
   // The "+ Join" box over the list of joined PCs.
   const [joinOpen, setJoinOpen] = useState(false);
@@ -220,6 +230,17 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
   const selectHost = (id: string) => {
     if (id === activeId || busy) return;
     setActiveId(id);
+  };
+
+  const onRename = async (id: string, name: string): Promise<boolean> => {
+    const res = await renameHost(id, name);
+    if (!res.ok) {
+      setRailError(res.error.message);
+      return false;
+    }
+    setRailError(null);
+    setHosts(res.value);
+    return true;
   };
 
   const onLeave = async (id: string) => {
@@ -560,9 +581,30 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
                   </div>
                 ) : undefined
               }
+              title={
+                host && renaming === host.id ? (
+                  <PcRenameField
+                    name={host.name}
+                    original={host.hostName}
+                    onSave={(name) => onRename(host.id, name)}
+                    onDone={() => setRenaming(null)}
+                  />
+                ) : undefined
+              }
               menuItems={(close) =>
                 host && (
                   <>
+                    <MenuItem
+                      title="Give this PC a name that is easy to remember. Only this PC sees it."
+                      onClick={() => {
+                        close();
+                        setRenaming(host.id);
+                      }}
+                    >
+                      <Pencil size={13} aria-hidden="true" />
+                      Rename…
+                    </MenuItem>
+                    <MenuDivider />
                     <span className="sa-menu-info" title={tokenBreakdown(host.usage)}>
                       Usage: {tokensUsed(host.usage)} tokens · {formatCost(host.usage.costUsd)}
                     </span>

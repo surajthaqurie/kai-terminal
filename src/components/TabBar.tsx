@@ -165,6 +165,9 @@ export const TabBar: FC<TabBarProps> = ({
   const onDetachTabRef = useRef(onDetachTab);
   onDetachTabRef.current = onDetachTab;
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const colorInputRef = useRef<HTMLInputElement | null>(null);
+  /** The tab the custom colour picker is choosing for. */
+  const pickColorFor = useRef<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pendingRef = useRef<{
     id: string;
@@ -585,6 +588,8 @@ export const TabBar: FC<TabBarProps> = ({
   ];
 
   const menuTab = menu ? tabs.find((t) => t.id === menu.tabId) : undefined;
+  /** A colour picked with the picker rather than one of the presets. */
+  const customColor = !!menuTab?.color && !TAB_COLOR_PRESETS.includes(menuTab.color.toLowerCase());
   const menuIndex = menuTab ? tabs.findIndex((t) => t.id === menuTab.id) : -1;
 
   return (
@@ -754,6 +759,19 @@ export const TabBar: FC<TabBarProps> = ({
       {children}
       <WindowControls onClose={onCloseWindow} />
 
+      {/* The custom tab colour picker. Outside the menu: the menu closes while the picker is open. */}
+      <input
+        ref={colorInputRef}
+        type="color"
+        className="tab-color-input"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          const id = pickColorFor.current;
+          if (id) onSetTabColor?.(id, e.target.value.toLowerCase());
+        }}
+      />
+
       {menu && menuTab && (
         <div
           ref={menuRef}
@@ -806,6 +824,23 @@ export const TabBar: FC<TabBarProps> = ({
                   }}
                 />
               ))}
+              <button
+                type="button"
+                className={`tab-color-swatch tab-color-custom${customColor ? " selected" : ""}`}
+                style={customColor ? { background: menuTab.color } : undefined}
+                title={customColor ? `Custom (${menuTab.color})` : "Custom color…"}
+                aria-label="Custom tab color…"
+                aria-pressed={customColor}
+                onClick={() => {
+                  pickColorFor.current = menuTab.id;
+                  const input = colorInputRef.current;
+                  if (input) {
+                    input.value = customColor && menuTab.color ? menuTab.color : "#89b4fa";
+                    input.click();
+                  }
+                  setMenu(null);
+                }}
+              />
             </div>
           </div>
           <button

@@ -325,6 +325,19 @@ export class HostsClient {
     this.save();
   }
 
+  /**
+   * Names a joined PC so it is easy to recognise. "" goes back to the host's own
+   * computer name (or its address when it never said one).
+   */
+  rename(id: string, name: string): HostRecord {
+    this.sync();
+    const host = this.data.hosts.find((h) => h.id === id);
+    if (!host) throw new ClientError("bad_request", "That PC is not in your list.");
+    host.name = name.trim().slice(0, 60) || host.hostName || displayAddress(host.origin);
+    this.save();
+    return { ...host, usage: { ...host.usage } };
+  }
+
   /** The safety code of a joined host's pinned key ("" for rows that must join again). */
   safetyCodeOf(id: string): string {
     const key = this.get(id)?.hostKey;

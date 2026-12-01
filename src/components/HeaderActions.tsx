@@ -17,7 +17,7 @@ import { PopupMenu, type MenuEntry } from "./PopupMenu";
 import { useShortcutTitle } from "../hooks/useShortcutHints";
 import { useSharingStatus } from "../hooks/useSharingStatus";
 import { ActivityDot } from "./SharedAgentActivity";
-import { activityState } from "../services/sharedAgentColors";
+import { activityState } from "../services/sharedAgentActivity";
 
 interface HeaderActionsProps {
   /** The palette's action list: the "more" menu reuses its handlers and shortcuts. */

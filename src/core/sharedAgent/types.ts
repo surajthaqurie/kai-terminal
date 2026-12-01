@@ -580,7 +580,10 @@ export interface DeviceHistory {
 
 export interface ShareDevice {
   id: string;
+  /** What this PC calls it: the name given here, else the name it gave itself. */
   name: string;
+  /** The name that PC gave itself when it joined (missing = older service). */
+  pcName?: string;
   address: string;
   state: DeviceState;
   lastSeen: string;
@@ -671,6 +674,8 @@ export type SharedAgentRequest =
   | { op: "host_leave"; hostId: string }
   /** Connects to this joined PC and disconnects the one that was connected (one at a time). */
   | { op: "host_connect"; hostId: string }
+  /** Names a joined PC so it is easy to recognise; "" goes back to its own computer name. */
+  | { op: "host_rename"; hostId: string; name: string }
   /** "Use in terminal": this joined PC (only one at a time), or off with null. */
   | { op: "host_terminal"; hostId: string | null }
   | {
@@ -700,6 +705,8 @@ export type SharedAgentRequest =
   | { op: "invite_cancel"; inviteId: string }
   | { op: "device_disconnect"; deviceId: string }
   | { op: "device_remove"; deviceId: string }
+  /** Names a connected PC here only; "" goes back to the name it gave itself. */
+  | { op: "device_rename"; deviceId: string; name: string }
   | { op: "device_grants"; deviceId: string; grants: DeviceGrants }
   | { op: "device_history"; deviceId: string }
   /** Approves (adds it to that PC's permissions) or denies what a PC asked for. */

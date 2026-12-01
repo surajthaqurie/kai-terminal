@@ -4,6 +4,7 @@ import {
   Bot,
   Check,
   MessageCircle,
+  Pencil,
   ShieldAlert,
   Square,
   SquareTerminal,
@@ -21,11 +22,13 @@ import {
   decideRequest,
   disconnectDevice,
   removeDevice,
+  renameDevice,
   sendDeviceMessage,
   stopHostRun,
   type SharedResult,
 } from "../services/sharedAgentService";
 import { markDeviceSeen, useUnreadByDevice } from "../services/sharedAgentUnread";
+import { PcRenameField } from "./SharedAgentRename";
 import {
   describeRequest,
   formatAgo,
@@ -127,6 +130,9 @@ export const SharedAgentDevices: FC<DevicesProps> = ({
     if (unreadBy[d.id] && d.messages?.[d.messages.length - 1]?.from === "pc") setPanel("messages");
   };
 
+  /** The connected PC whose name is being edited. */
+  const [renaming, setRenaming] = useState<string | null>(null);
+
   const run = async (fn: () => Promise<SharedResult<ShareStatus>>) => {
     setBusy(true);
     apply(await fn());
@@ -184,6 +190,17 @@ export const SharedAgentDevices: FC<DevicesProps> = ({
     >
       {(close) => (
         <>
+          <MenuItem
+            title="Give this PC a name that is easy to remember. Only you see it; that PC is not told."
+            onClick={() => {
+              close();
+              setRenaming(device.id);
+            }}
+          >
+            <Pencil size={13} aria-hidden="true" />
+            Rename…
+          </MenuItem>
+          <MenuDivider />
           {!isGone && (
             <MenuItem
               title="Ends its access now. It stays in the list with its usage."
@@ -400,12 +417,23 @@ export const SharedAgentDevices: FC<DevicesProps> = ({
               <header className="sa-chat-head">
                 <div className="sa-chat-who">
                   <div className="sa-chat-title">
-                    <h4 id="sa-pc-title">{device.name}</h4>
+                    {renaming === device.id ? (
+                      <PcRenameField
+                        name={device.name}
+                        original={device.pcName}
+                        max={64}
+                        onSave={async (name) => apply(await renameDevice(device.id, name))}
+                        onDone={() => setRenaming(null)}
+                      />
+                    ) : (
+                      <h4 id="sa-pc-title">{device.name}</h4>
+                    )}
                     <span className={`sa-badge sa-badge-${deviceTone(device).tone}`}>
                       {deviceTone(device).label}
                     </span>
                   </div>
                   <span className="sa-muted sa-chat-sub">
+                    {device.pcName && device.pcName !== device.name ? `${device.pcName} · ` : ""}
                     {device.address} · seen {formatAgo(device.lastSeen, now)} · {device.usage.runs}{" "}
                     request{device.usage.runs === 1 ? "" : "s"}
                   </span>

@@ -244,11 +244,9 @@ Chat with the Claude Code or OpenCode installed on another PC, or let your other
 
 | Dot | Meaning |
 | --- | --- |
-| Sharing colour (theme default: blue) | This PC shares its agents. |
-| Using colour (theme default: green) | This PC is connected to another PC's agent, and that PC answers. |
+| Blue (the theme's info colour) | This PC shares its agents. |
+| Green (the theme's success colour) | This PC is connected to another PC's agent, and that PC answers. |
 | Blinks between the two | Both at once. With reduced motion on, it shows half of each instead. |
-
-**Colours** (top of Shared Agent) picks your own colour for each state with a colour picker. The change applies at once everywhere the dot shows, is remembered, and **Use theme colours** puts the defaults back.
 
 **Moving the window.** Drag the AI CLI Providers header to move the window, and drag its bottom-right corner to resize it. Kai remembers where you left it. Double-click the header to put it back in the middle at its usual size. From the keyboard, focus the header and use Alt+arrow keys (Alt+Shift+arrow for bigger steps).
 
@@ -266,7 +264,7 @@ Chat with the Claude Code or OpenCode installed on another PC, or let your other
   - **Messages**: write to the person on that PC (see [Messages](#messages)).
   - **Usage**: its requests, tokens and cost, per agent.
 
-  The PC's **⋯** menu (top right) has **Disconnect**, which ends its access but keeps it in the list with its usage, and **Remove…** (click twice), which ends its access and forgets it and its history. It then needs a new link to come back. Up to 50 PCs can join.
+  The PC's **⋯** menu (top right) has **Rename…**, which gives the PC a name that is easy to remember (only you see it; its own name stays under the title, and an empty name puts it back), **Disconnect**, which ends its access but keeps it in the list with its usage, and **Remove…** (click twice), which ends its access and forgets it and its history. It then needs a new link to come back. Up to 50 PCs can join.
 - **Messages** (under **Manage <PC>**): write to the person on that PC, and read what they wrote to you. A red count on the PC's row shows new messages; selecting that PC opens them.
 - **Access requests**: a joined PC can ask you for more than it has. Your account pays for its runs, so only you decide. Each request is named plainly:
 
@@ -286,7 +284,7 @@ Chat with the Claude Code or OpenCode installed on another PC, or let your other
 - **Joined PCs**: the list on the left. Click a PC to select it. Below the list, under **Talk to <PC>**, pick **Chat** (its AI agent) or **Messages** (the person on it); switching PCs keeps that choice.
 - **Join a PC**: paste the invite link (once a PC is joined, **+ Join** above the list opens the box again) (`http://192.168.1.20:8765/join#…` on the same network, `https://<tunnel address>/join#…` over the internet). The PC is added to **Joined PCs**, with whether it is online, how fast it answers, which agents it shares and the tokens you have used through it. The chat appears once a PC is joined.
 - **Chat**: type and press Enter (Shift+Enter for a new line). The agent dropdown shows the model the other PC runs each agent with, for example **OpenCode (default)** or **Claude Code (opus)**. The answer appears as it is written. **New chat**, beside **Pop out** in the chat header, starts over. The chat clears when you close the window.
-- **Each PC's details**: the bar under the chat header shows its safety code; the **⋯** menu has its token use and **Leave**.
+- **Each PC's details**: the bar under the chat header shows its safety code; the **⋯** menu has **Rename…** (a name that is easy to remember, kept on this PC only; an empty name goes back to its computer name), its token use and **Leave**.
 - **Only the joined PC answers**: nothing runs on your own PC. If that PC is offline, busy, has removed you or fails, the chat says so; send the message again when it is back.
 - **Pop out**: opens Chat or Messages in its own window and carries the conversation over; the window has the same **Chat** / **Messages** switch. **Dock** (or closing that window) brings it back to the panel, on the view you were last on.
 

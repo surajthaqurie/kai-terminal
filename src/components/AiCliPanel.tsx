@@ -19,7 +19,7 @@ import { IntegrationsPanel } from "./IntegrationsPanel";
 import { Badge } from "./ui";
 import { SharedAgentPanel } from "./SharedAgentPanel";
 import { ActivityDot } from "./SharedAgentActivity";
-import { activityState } from "../services/sharedAgentColors";
+import { activityState } from "../services/sharedAgentActivity";
 import { useSharingStatus } from "../hooks/useSharingStatus";
 import { prefetchShareStatus } from "../services/sharedAgentService";
 import { totalUnread, useUnreadByDevice } from "../services/sharedAgentUnread";

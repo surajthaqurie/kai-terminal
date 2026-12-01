@@ -474,6 +474,22 @@ body.tab-dragging * {
   box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
+/* Custom: a rainbow until a custom colour is picked, then that colour. */
+.tab-color-custom {
+  background: conic-gradient(#f38ba8, #f9e2af, #a6e3a1, #94e2d5, #89b4fa, #cba6f7, #f38ba8);
+}
+
+/* The native picker behind "Custom"; opened from the menu, never shown itself. */
+.tab-color-input {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* Inline rename field inside a tab. */
 .tab-rename-input {
   height: 20px;

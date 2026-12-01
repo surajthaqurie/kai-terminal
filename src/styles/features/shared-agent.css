@@ -2161,8 +2161,7 @@
 
 /* ---------------------------------------------------------------------------
  * Activity dot: sharing (info colour), using another PC (success colour), both
- * (blinks between them). A person's own colours arrive as the runtime
- * variables --sa-share-color / --sa-use-color (services/sharedAgentColors.ts).
+ * (blinks between them).
  * ------------------------------------------------------------------------- */
 .sa-activity {
   display: inline-block;
@@ -2173,29 +2172,25 @@
 }
 
 .sa-activity-share {
-  background: var(--sa-share-color, var(--color-info));
+  background: var(--color-info);
 }
 
 .sa-activity-use {
-  background: var(--sa-use-color, var(--color-success));
+  background: var(--color-success);
 }
 
 /* Half and half when motion is reduced (the blink is turned off globally). */
 .sa-activity-both {
-  background: linear-gradient(
-    90deg,
-    var(--sa-share-color, var(--color-info)) 50%,
-    var(--sa-use-color, var(--color-success)) 50%
-  );
+  background: linear-gradient(90deg, var(--color-info) 50%, var(--color-success) 50%);
   animation: sa-activity-both 1.4s steps(1, end) infinite;
 }
 
 @keyframes sa-activity-both {
   0% {
-    background: var(--sa-share-color, var(--color-info));
+    background: var(--color-info);
   }
   50% {
-    background: var(--sa-use-color, var(--color-success));
+    background: var(--color-success);
   }
 }
 
@@ -2204,106 +2199,19 @@
   margin-left: 2px;
 }
 
-/* "Colours": pick the activity colours. */
-.sa-colors {
-  position: relative;
-  margin-left: auto;
-}
-
-.sa-top .sa-colors + .sa-trust {
-  margin-left: 0;
-}
-
-.sa-colors-pop {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: var(--z-menu);
-  display: flex;
-  flex-direction: column;
-  width: 300px;
-  padding: 6px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-}
-
-.sa-colors-head {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 6px 8px 8px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.sa-colors-head h5 {
-  margin: 0;
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-.sa-colors-head .sa-muted {
-  font-size: var(--text-xs);
-}
-
-.sa-colors-row {
-  display: flex;
+/* Rename a PC in place of its title. */
+.sa-rename {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px;
-  border-radius: var(--radius-sm);
+  gap: 4px;
+  min-width: 0;
 }
 
-.sa-colors-row label {
-  cursor: pointer;
-}
-
-.sa-colors-row .sa-activity {
-  width: 10px;
-  height: 10px;
-}
-
-.sa-colors-label {
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-
-.sa-colors-row .sa-muted {
-  font-size: var(--text-xs);
-}
-
-.sa-colors-value {
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.sa-colors-input {
-  flex: none;
-  width: 28px;
+.sa-rename-input {
+  width: 200px;
+  max-width: 100%;
   height: 24px;
-  padding: 0;
-  background: none;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-xs);
-  cursor: pointer;
-}
-
-.sa-colors-input:focus-visible {
-  outline: 2px solid var(--accent-ring);
-  outline-offset: 2px;
-}
-
-.sa-colors-both {
-  border-top: 1px solid var(--border-subtle);
-  border-radius: 0;
-}
-
-.sa-colors-foot {
-  display: flex;
-  justify-content: flex-end;
-  padding: 6px 2px 2px;
-  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
 }
 
 /* One PC at a time: the note under the join box. */

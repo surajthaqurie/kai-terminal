@@ -219,6 +219,12 @@ export class SharedAgentService {
         this.pushHosts(true);
         return { ok: true, hosts: this.hostsView() };
       }
+      case "host_rename": {
+        if (typeof req.name !== "string") throw new BadRequest("Missing name.");
+        this.client.rename(str(req.hostId, "hostId"), req.name);
+        this.pushHosts(true);
+        return { ok: true, hosts: this.hostsView() };
+      }
       case "host_terminal": {
         if (req.hostId === null) writeTerminalRoute(this.dir, null);
         else {
@@ -379,6 +385,12 @@ export class SharedAgentService {
         return { ok: true, share: this.shareStatus() };
       case "device_remove":
         this.host.removeDevice(str(req.deviceId, "PC"));
+        return { ok: true, share: this.shareStatus() };
+      case "device_rename":
+        if (typeof req.name !== "string") throw new BadRequest("Missing name.");
+        if (!this.host.renameDevice(str(req.deviceId, "PC"), req.name)) {
+          throw new BadRequest("That PC is not in the list any more.");
+        }
         return { ok: true, share: this.shareStatus() };
       case "device_grants": {
         let grants;

@@ -55,6 +55,8 @@ interface ChatProps {
   menuItems?: (close: () => void) => ReactNode;
   /** A line under the header (the encryption code…). */
   bar?: ReactNode;
+  /** Shown in place of the PC's name (the rename field). */
+  title?: ReactNode;
   /** The "⋯" menu closed (undoes a half-done confirm step among `menuItems`). */
   onMenuClose?: () => void;
   /**
@@ -77,6 +79,7 @@ export const SharedAgentChat: FC<ChatProps> = ({
   actions,
   menuItems,
   bar,
+  title,
   onMenuClose,
   onConnect,
   connecting = false,
@@ -313,7 +316,7 @@ export const SharedAgentChat: FC<ChatProps> = ({
       <header className="sa-chat-head">
         <div className="sa-chat-who">
           <div className="sa-chat-title">
-            <h4 id="sa-chat-title">{host ? host.name : "Chat"}</h4>
+            {title ?? <h4 id="sa-chat-title">{host ? host.name : "Chat"}</h4>}
             <span
               className={`sa-route sa-tone-${route.tone}`}
               aria-live="polite"
