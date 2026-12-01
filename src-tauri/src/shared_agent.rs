@@ -36,12 +36,32 @@ const STOP_GRACE: Duration = Duration::from_millis(1000);
 /// The engine's file name, next to the bundled CLI's `index.js`.
 const ENGINE_SCRIPT: &str = "shared-agent.js";
 const ENGINE_MISSING: &str =
-    "Shared Agent is not available in this installation (its engine file is missing). Reinstall Kai Terminal.";
+    "Shared Agent is not available in this installation (its engine or its Node.js runtime is missing). Reinstall Kai Terminal from the official installer, which includes both.";
+
+/// The variables that tell the engine "an AI agent is running this" (`AGENT_MARKERS` in
+/// `src/core/teams/guard.ts`). The engine is started by the desktop app, which is a person's,
+/// so markers the app itself inherited (it was launched from an agent's shell, or a variable
+/// is set system-wide) must not reach it: they made the engine refuse to start on those PCs.
+/// This mirrors the guard's process-tree walk, which also stops at the Kai app.
+const AGENT_MARKERS: &[&str] = &[
+    "KAI_AGENT_SESSION",
+    "CLAUDECODE",
+    "GEMINI_CLI",
+    "OPENCODE",
+    "CURSOR_AGENT",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+];
+/// Longest reason taken from the engine's stderr.
+const MAX_REASON_CHARS: usize = 300;
+/// How long a stopped service's reason may take to arrive after its stdout closed.
+const REASON_WAIT: Duration = Duration::from_millis(500);
 
 /// Receives one JSON line per pushed event.
 pub type EventSink = Arc<dyn Fn(String) + Send + Sync + 'static>;
 
 type Pending = Arc<Mutex<HashMap<u64, Sender<String>>>>;
+/// The engine's own last `[kai] ...` line on stderr: why it stopped.
+type Reason = Arc<Mutex<Option<String>>>;
 
 struct Running {
     child: Child,
@@ -50,6 +70,7 @@ struct Running {
     /// (REL-12). `stop()` kills the service, which makes a blocked write fail.
     stdin: Arc<Mutex<ChildStdin>>,
     pending: Pending,
+    reason: Reason,
 }
 
 #[derive(Default)]
@@ -132,11 +153,50 @@ fn read_lines<R: Read + Send + 'static>(
     })
 }
 
-fn drain<R: Read + Send + 'static>(mut stream: R) {
+/// The engine's own message in one stderr line, or None. Only lines the engine writes
+/// itself (`[kai] ...`) count: anything else could echo a request.
+fn engine_reason(line: &str) -> Option<String> {
+    let text = line.trim().strip_prefix("[kai] ")?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.chars().take(MAX_REASON_CHARS).collect())
+}
+
+/// Drains stderr so the service never blocks on a full pipe, keeping only the engine's
+/// last own message as the reason it stopped.
+fn drain<R: Read + Send + 'static>(stream: R, reason: Reason) {
     std::thread::spawn(move || {
-        let mut sink = [0u8; 4096];
-        while matches!(stream.read(&mut sink), Ok(n) if n > 0) {}
+        let mut reader = BufReader::new(stream);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match (&mut reader).take(64 * 1024).read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if let Some(text) = engine_reason(&String::from_utf8_lossy(&buf)) {
+                        if let Ok(mut r) = reason.lock() {
+                            *r = Some(text);
+                        }
+                    }
+                }
+            }
+        }
     });
+}
+
+/// The answer for a service that stopped before replying, with its reason when it gave one.
+fn stopped_message(reason: &Reason) -> String {
+    let deadline = Instant::now() + REASON_WAIT;
+    loop {
+        if let Some(text) = reason.lock().ok().and_then(|r| r.clone()) {
+            return format!("The Shared Agent service stopped: {text}");
+        }
+        if Instant::now() >= deadline {
+            return "The Shared Agent service stopped.".to_string();
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 fn spawn_service(program: &str, args: &[String], sink: EventSink) -> Result<Running, String> {
@@ -146,6 +206,9 @@ fn spawn_service(program: &str, args: &[String], sink: EventSink) -> Result<Runn
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for name in AGENT_MARKERS {
+        command.env_remove(name);
+    }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -159,18 +222,19 @@ fn spawn_service(program: &str, args: &[String], sink: EventSink) -> Result<Runn
         .take()
         .ok_or_else(|| "The Shared Agent service has no input.".to_string())?;
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+    let reason: Reason = Arc::new(Mutex::new(None));
     if let Some(out) = child.stdout.take() {
         read_lines(out, pending.clone(), sink);
     }
     if let Some(err) = child.stderr.take() {
-        // Drained so the service never blocks on a full pipe. Its text is not
-        // forwarded: it could echo a request.
-        drain(err);
+        // Only the engine's own `[kai] ...` lines are kept (see `engine_reason`).
+        drain(err, reason.clone());
     }
     Ok(Running {
         child,
         stdin: Arc::new(Mutex::new(stdin)),
         pending,
+        reason,
     })
 }
 
@@ -207,7 +271,7 @@ impl SharedAgentService {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         let line = with_request_id(raw, id)?;
         let (tx, rx) = mpsc::channel::<String>();
-        let (stdin, pending) = {
+        let (stdin, pending, reason) = {
             let mut guard = self
                 .running
                 .lock()
@@ -228,7 +292,11 @@ impl SharedAgentService {
                 .lock()
                 .map_err(|_| "The Shared Agent service is unavailable.".to_string())?
                 .insert(id, tx);
-            (running.stdin.clone(), running.pending.clone())
+            (
+                running.stdin.clone(),
+                running.pending.clone(),
+                running.reason.clone(),
+            )
         };
         // Written outside the `running` lock (see `Running::stdin`). Requests still reach the
         // service one whole line at a time: the stdin lock is held for the entire line.
@@ -251,9 +319,7 @@ impl SharedAgentService {
                 self.forget(id);
                 Err("The Shared Agent request timed out.".to_string())
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err("The Shared Agent service stopped.".to_string())
-            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(stopped_message(&reason)),
         }
     }
 
@@ -354,6 +420,102 @@ mod tests {
             vec![dir.join(ENGINE_SCRIPT).to_string_lossy().into_owned()]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_only_the_engines_own_message_as_the_reason() {
+        assert_eq!(
+            engine_reason("[kai] Shared Agent is not available inside an AI agent's session.\n")
+                .as_deref(),
+            Some("Shared Agent is not available inside an AI agent's session.")
+        );
+        // Anything else on stderr (a stack trace, an echoed request) is never shown.
+        assert_eq!(engine_reason("Error: boom {\"message\":\"secret\"}"), None);
+        assert_eq!(engine_reason("[kai] "), None);
+        let long = format!("[kai] {}", "x".repeat(MAX_REASON_CHARS * 2));
+        assert_eq!(
+            engine_reason(&long).unwrap().chars().count(),
+            MAX_REASON_CHARS
+        );
+    }
+
+    fn node_available() -> bool {
+        Command::new("node")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn agent_markers_the_app_inherited_do_not_reach_the_engine() {
+        let _guard = crate::test_support::lock_test_env();
+        if !node_available() {
+            eprintln!("node not available: skipping");
+            return;
+        }
+        let saved: Vec<_> = AGENT_MARKERS
+            .iter()
+            .map(|n| (*n, std::env::var_os(n)))
+            .collect();
+        for name in AGENT_MARKERS {
+            std::env::set_var(name, "1");
+        }
+        // Answers with the markers it can see, like the engine's guard would check.
+        let script = format!(
+            r#"
+            const names = {};
+            require('readline').createInterface({{ input: process.stdin }}).on('line', (l) => {{
+              const r = JSON.parse(l);
+              console.log(JSON.stringify({{ id: r.id, seen: names.filter((n) => process.env[n]) }}));
+            }});
+            "#,
+            serde_json::to_string(AGENT_MARKERS).unwrap()
+        );
+        let sink: EventSink = Arc::new(|_| {});
+        let running = spawn_service("node", &["-e".to_string(), script], sink.clone());
+        for (name, value) in saved {
+            match value {
+                Some(v) => std::env::set_var(name, v),
+                None => std::env::remove_var(name),
+            }
+        }
+        let service = SharedAgentService::default();
+        *service.running.lock().unwrap() = Some(running.unwrap());
+        let answer = service
+            .request_with(r#"{"op":"ping"}"#, |_| Err("must not restart".into()), sink)
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(v["seen"], serde_json::json!([]));
+        service.stop();
+    }
+
+    #[test]
+    fn a_service_that_refuses_to_start_says_why() {
+        let _guard = crate::test_support::lock_test_env();
+        if !node_available() {
+            eprintln!("node not available: skipping");
+            return;
+        }
+        let script = r#"
+            console.error("Error: some stack line");
+            console.error("[kai] Shared Agent is not available inside an AI agent's session.");
+            process.exit(1);
+        "#;
+        let sink: EventSink = Arc::new(|_| {});
+        let service = SharedAgentService::default();
+        let err = service
+            .request_with(
+                r#"{"op":"ping"}"#,
+                |sink| spawn_service("node", &["-e".to_string(), script.to_string()], sink),
+                sink,
+            )
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "The Shared Agent service stopped: Shared Agent is not available inside an AI agent's session."
+        );
+        service.stop();
     }
 
     #[test]
