@@ -173,11 +173,6 @@
   font-weight: 600;
 }
 
-.update-latest-available-val {
-  color: var(--color-warning);
-  font-weight: 600;
-}
-
 .update-uptodate-text {
   color: var(--text-secondary);
 }

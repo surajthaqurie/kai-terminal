@@ -249,14 +249,6 @@
   align-items: center;
 }
 
-.music-dim-badge {
-  font-size: var(--text-micro);
-  font-family: var(--font-mono);
-  font-weight: 600;
-  margin-left: 2px;
-  line-height: 1;
-}
-
 /* Portalled to <body> and placed under the trigger by MusicPanel (left/top),
    above the music modal layers (up to z-index 2101). */
 .music-dim-popover {
@@ -951,25 +943,7 @@
   font-size: var(--text-sm);
 }
 
-.music-list-header,
-.music-queue-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0 2px 4px;
-}
-
-.music-list-title,
-.music-queue-title {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-}
-
-.music-list-clear,
-.music-queue-clear {
+.music-list-clear {
   background: transparent;
   border: none;
   color: var(--text-tertiary);
@@ -982,14 +956,12 @@
     background-color 0.15s ease;
 }
 
-.music-list-clear:hover,
-.music-queue-clear:hover {
+.music-list-clear:hover {
   color: var(--text-primary);
   background-color: var(--state-hover);
 }
 
-.music-track-list,
-.music-queue-list {
+.music-track-list {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1194,14 +1166,6 @@
   flex-direction: column;
   gap: 3px;
   color: var(--color-warning);
-}
-.music-search-only {
-  flex-direction: column;
-  gap: 6px;
-  text-align: center;
-  padding: 10px;
-  height: auto;
-  min-height: 130px;
 }
 .music-offline small {
   color: var(--text-tertiary);

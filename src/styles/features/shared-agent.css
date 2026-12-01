@@ -29,10 +29,6 @@
   font-family: var(--font-mono);
 }
 
-.sa-nowrap {
-  white-space: nowrap;
-}
-
 /* Short codes in running text: ports, safety codes, commands. */
 .sa-code {
   font-family: var(--font-mono);
@@ -266,11 +262,6 @@
 .sa-badge-bad {
   background: var(--color-danger-bg);
   color: var(--color-danger);
-}
-
-.sa-badge-own {
-  background: var(--color-purple-bg);
-  color: var(--color-purple);
 }
 
 .sa-badge-accent {
@@ -904,14 +895,6 @@
   border-bottom: 1px solid var(--border-subtle);
   color: var(--text-tertiary);
   font-size: var(--text-xs);
-}
-
-.sa-chat-bar-term {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-  cursor: pointer;
 }
 
 .sa-safety {

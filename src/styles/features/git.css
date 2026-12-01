@@ -350,8 +350,7 @@
   color: var(--text-primary);
 }
 
-.file-row,
-.tree-file-item {
+.file-row {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -363,13 +362,11 @@
     border-color var(--transition-fast);
 }
 
-.file-row:hover,
-.tree-file-item:hover {
+.file-row:hover {
   background-color: var(--bg-surface);
 }
 
-.file-row.selected,
-.tree-file-item.selected {
+.file-row.selected {
   background-color: var(--bg-surface-elevated);
   border-left-color: var(--accent-primary);
 }
@@ -390,42 +387,6 @@
   color: var(--color-danger);
 }
 
-.file-item-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-.file-status-letter {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  width: 14px;
-  text-align: center;
-  flex: 0 0 auto;
-}
-
-.file-status-letter.modified {
-  color: var(--color-warning);
-}
-.file-status-letter.added {
-  color: var(--color-success);
-}
-.file-status-letter.deleted {
-  color: var(--color-danger);
-}
-.file-status-letter.untracked {
-  color: var(--color-success);
-}
-
-.file-names {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
 .file-name {
   font-size: var(--text-sm);
   color: var(--text-primary);
@@ -442,15 +403,6 @@
   color: var(--text-tertiary);
   font-family: var(--font-mono);
   font-weight: 400;
-}
-
-.file-dir-path {
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-family: var(--font-mono);
 }
 
 .file-badge {
@@ -495,8 +447,7 @@
   background-color: var(--color-purple-bg);
 }
 
-.file-row-actions,
-.file-actions {
+.file-row-actions {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -507,18 +458,14 @@
 
 .file-row:hover .file-row-actions,
 .file-row.selected .file-row-actions,
-.file-row:focus-within .file-row-actions,
-.tree-file-item:hover .file-actions,
-.tree-file-item.selected .file-actions,
-.tree-file-item:focus-within .file-actions {
+.file-row:focus-within .file-row-actions {
   opacity: 1;
 }
 
 /* Touch / pen devices have no hover: always show the per-file
    Stage / Discard actions so they stay reachable on every OS. */
 @media (hover: none) {
-  .file-row-actions,
-  .file-actions {
+  .file-row-actions {
     opacity: 1;
   }
 }

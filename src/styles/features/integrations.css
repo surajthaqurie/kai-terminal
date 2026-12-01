@@ -37,35 +37,6 @@
   font-size: var(--text-sm);
 }
 
-.integration-methods {
-  display: flex;
-  gap: 16px;
-  margin: 0;
-  padding: 0;
-  border: none;
-  font-size: var(--text-sm);
-}
-
-.integration-methods legend {
-  padding: 0;
-  margin-bottom: 4px;
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-}
-
-.integration-methods label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-}
-
-.integration-server summary {
-  cursor: pointer;
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-}
-
 .integration-detected {
   margin: 0;
   font-size: var(--text-sm);

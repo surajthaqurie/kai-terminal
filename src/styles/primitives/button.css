@@ -120,8 +120,3 @@
   font-size: var(--text-xs);
   height: var(--control-h-sm);
 }
-
-.btn-chevron {
-  margin-left: -2px;
-  opacity: 0.8;
-}
