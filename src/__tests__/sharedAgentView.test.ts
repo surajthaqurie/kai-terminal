@@ -20,6 +20,7 @@ const host = (over: Partial<JoinedHost> = {}): JoinedHost => ({
   internet: false,
   connectedAt: "2026-01-01T00:00:00Z",
   connected: true,
+  active: true,
   online: true,
   latencyMs: 38,
   checkedAt: null,

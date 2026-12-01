@@ -3,6 +3,8 @@ import { MessagesSquare, Share2, ShieldAlert } from "lucide-react";
 import { SharedAgentReceive } from "./SharedAgentReceive";
 import { SharedAgentShare } from "./SharedAgentShare";
 import { totalUnread, useUnreadByDevice } from "../services/sharedAgentUnread";
+import { useSharingStatus } from "../hooks/useSharingStatus";
+import { ActivityColorsButton, ActivityDot } from "./SharedAgentActivity";
 
 type Mode = "receive" | "share";
 
@@ -19,6 +21,7 @@ interface Props {
 export const SharedAgentPanel: FC<Props> = ({ active }) => {
   const [mode, setMode] = useState<Mode>("share");
   const unread = totalUnread(useUnreadByDevice());
+  const sharing = useSharingStatus();
   return (
     <div
       className="modal-body sa-panel"
@@ -38,6 +41,7 @@ export const SharedAgentPanel: FC<Props> = ({ active }) => {
           >
             <Share2 size={13} aria-hidden="true" />
             Share my agent
+            <ActivityDot state={sharing.on ? "share" : null} />
             {unread > 0 && (
               <span
                 className="sa-unread-dot"
@@ -55,8 +59,10 @@ export const SharedAgentPanel: FC<Props> = ({ active }) => {
           >
             <MessagesSquare size={13} aria-hidden="true" />
             Use a shared agent
+            <ActivityDot state={sharing.using ? "use" : null} />
           </button>
         </div>
+        <ActivityColorsButton />
         <p
           className="sa-trust"
           role="note"

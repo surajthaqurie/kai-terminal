@@ -238,7 +238,19 @@ kai teams                          # open the chat here (first time: kai integra
 
 ## Shared Agent
 
-Chat with the Claude Code or OpenCode installed on another PC, or let your other PCs use yours. It lives in the desktop app only: **AI Providers → Shared Agent**. While sharing is on, the AI Providers icon in the header shows a green dot. Besides the agent chat, the people on two connected PCs can write to each other (see [Messages](#messages)).
+Chat with the Claude Code or OpenCode installed on another PC, or let your other PCs use yours. It lives in the desktop app only: **AI Providers → Shared Agent**. Besides the agent chat, the people on two connected PCs can write to each other (see [Messages](#messages)).
+
+**Status dot.** A dot on the AI Providers icon in the header, on the **Shared Agent** tab and on the mode switch shows what this PC is doing:
+
+| Dot | Meaning |
+| --- | --- |
+| Sharing colour (theme default: blue) | This PC shares its agents. |
+| Using colour (theme default: green) | This PC is connected to another PC's agent, and that PC answers. |
+| Blinks between the two | Both at once. With reduced motion on, it shows half of each instead. |
+
+**Colours** (top of Shared Agent) picks your own colour for each state with a colour picker. The change applies at once everywhere the dot shows, is remembered, and **Use theme colours** puts the defaults back.
+
+**Moving the window.** Drag the AI CLI Providers header to move the window, and drag its bottom-right corner to resize it. Kai remembers where you left it. Double-click the header to put it back in the middle at its usual size. From the keyboard, focus the header and use Alt+arrow keys (Alt+Shift+arrow for bigger steps).
 
 > Traffic on your network is plain HTTP. Use Shared Agent only on a network you trust, and never port-forward its port.
 
@@ -249,17 +261,31 @@ Chat with the Claude Code or OpenCode installed on another PC, or let your other
 - **Agents you share** (the **Agents** tab): only the coding agents installed on this PC are listed. Claude Code and OpenCode each get their own switch. Any other coding CLI Kai finds (for example Codex CLI, Gemini CLI, Antigravity `agy` or Aider) is folded under **more found that can't be shared yet**, with why: sharing needs a mode Kai can hold to read-only. The list is checked again each time you open the panel.
 - **Invite a PC** (the **Invite** tab): choose how long the link lives (5, 15 or 60 minutes, or **Until I turn it off**) and click **Generate link**. The link is shown once, works once, and can be cancelled. A link with no time limit stays valid until it is used, you cancel it, or you stop sharing. Send it to the other PC yourself.
 - **Other PCs can't connect?** On Windows the **Network** tab checks whether Windows Firewall lets other PCs reach the port. If it may not, **Allow on my network** adds one inbound rule for that port, limited to your local network (Windows asks for permission first). To test from the other PC, open the **Same network** address in its browser: it should say "This PC is sharing an agent".
-- **Connected PCs**: each PC that joined, one row each. Click a row to open its details beside the list (**Agent settings**, **Messages** and **Usage**): its own **permissions** (which of your shared agents it may use, which model, how many minutes a run may take, 1 to 240, 10 by default, and whether it may **Use in terminal**, on by default), its token use and its recent tasks. **Disconnect** and **Remove** are in the row's **⋯** menu: **Disconnect** ends its access but keeps it in the list with its usage; **Remove** ends its access and forgets it and its history (it needs a new link to come back). **Clear disconnected** removes every disconnected PC at once. Up to 50 PCs can join.
-- **Messages** (in a PC's details): write to the person on that PC, and read what they wrote to you. A red count on the PC's row shows new messages, and clicking the row opens them.
-- **Requests for access**: a joined PC can ask you for more than it has: to **use your agents from its terminal**, an agent you share but not with it, or **a different model** with an agent (your account pays, so only you decide). Open requests show at the top of **Connected PCs**, with the PC's note if it wrote one, and the tab shows how many. **Allow** adds it to that PC's Agent settings from its next message; **Deny** says no. A PC can have at most 5 open requests.
+- **Connected PCs**: laid out like **Use a shared agent**. The PCs that joined are listed on the left, each with its status, address and tokens used. A blue dot shows a PC that is running a task, a yellow shield counts its open requests, and a red count shows new messages. **All / Active / Gone** filters the list, and **Clear** (click twice) forgets every disconnected PC. Under the list, **Manage <PC>** opens one of three views for the selected PC on the right:
+  - **Agent settings**: which of your shared agents it may use, the model for each, a daily token limit and a requests-per-hour limit, and whether it may **Use in terminal** (on by default). An agent's settings open and close in place. **Save** applies them from its next message; **Cancel** goes back to what was saved.
+  - **Messages**: write to the person on that PC (see [Messages](#messages)).
+  - **Usage**: its requests, tokens and cost, per agent.
+
+  The PC's **⋯** menu (top right) has **Disconnect**, which ends its access but keeps it in the list with its usage, and **Remove…** (click twice), which ends its access and forgets it and its history. It then needs a new link to come back. Up to 50 PCs can join.
+- **Messages** (under **Manage <PC>**): write to the person on that PC, and read what they wrote to you. A red count on the PC's row shows new messages; selecting that PC opens them.
+- **Access requests**: a joined PC can ask you for more than it has. Your account pays for its runs, so only you decide. Each request is named plainly:
+
+  | Request | What Allow does |
+  | --- | --- |
+  | **Use your agents from its terminal** | Turns **Use in terminal** on for that PC. |
+  | **Use OpenCode** (an agent you share, but not with it) | Allows that agent for that PC. |
+  | **Use Claude Code with the opus model** | Allows the agent with that model. Runs are billed to your account; a bigger model costs more. |
+
+  The **Connected PCs** tab shows how many requests are open ("2 requests"), and each PC's row shows its own count. Select the PC to see its **Access requests** card above its settings, with the note it wrote, if any. **Allow** applies from its next message; **Deny** says no, and the PC is told after its next message. Either way, a short line confirms what you decided. If the agent is not installed on this PC, or is switched off for every PC under **Agents**, **Allow** is greyed out and says why; **Deny** still works. A PC can have at most 5 open requests.
 - **Live runs**: what each PC is running right now.
 - **Internet access (optional)**, in the **Network** tab with the addresses, port, firewall check and safety code: shows **LAN only** until you set it up, meaning only PCs on your own network (same Wi-Fi or LAN) can join. To let a PC outside your network join, point any HTTPS tunnel or reverse proxy at the port Kai shows, and paste its public `https://` address (just the host name, nothing after it). Invite links then come in two forms, **Same network** and **Internet**. Kai never starts a tunnel for you; **Turn off** forgets the address.
 
 ### Use a shared agent
 
+- **One PC at a time**: this PC is connected to one joined PC at a time. Joining another PC disconnects the one that was connected; the join box says which, before you press **Join**. A disconnected PC stays in **Joined PCs** as **not connected**, still paired: select it and click **Connect** (in the chat header, or in the middle of the chat) to switch back. No new invite is needed. Chat, Messages and **Use in terminal** work only with the connected PC, and switching turns **Use in terminal** off. You can't switch while an answer is still arriving: wait for it, or stop it.
 - **Joined PCs**: the list on the left. Click a PC to select it. Below the list, under **Talk to <PC>**, pick **Chat** (its AI agent) or **Messages** (the person on it); switching PCs keeps that choice.
 - **Join a PC**: paste the invite link (once a PC is joined, **+ Join** above the list opens the box again) (`http://192.168.1.20:8765/join#…` on the same network, `https://<tunnel address>/join#…` over the internet). The PC is added to **Joined PCs**, with whether it is online, how fast it answers, which agents it shares and the tokens you have used through it. The chat appears once a PC is joined.
-- **Chat**: type and press Enter (Shift+Enter for a new line). The agent dropdown shows the model the other PC runs each agent with, for example **OpenCode (default)** or **Claude Code (opus)**. The answer appears as it is written. **New chat** (in the chat's **⋯** menu) starts over. The chat clears when you close the window.
+- **Chat**: type and press Enter (Shift+Enter for a new line). The agent dropdown shows the model the other PC runs each agent with, for example **OpenCode (default)** or **Claude Code (opus)**. The answer appears as it is written. **New chat**, beside **Pop out** in the chat header, starts over. The chat clears when you close the window.
 - **Each PC's details**: the bar under the chat header shows its safety code; the **⋯** menu has its token use and **Leave**.
 - **Only the joined PC answers**: nothing runs on your own PC. If that PC is offline, busy, has removed you or fails, the chat says so; send the message again when it is back.
 - **Pop out**: opens Chat or Messages in its own window and carries the conversation over; the window has the same **Chat** / **Messages** switch. **Dock** (or closing that window) brings it back to the panel, on the view you were last on.
@@ -270,7 +296,7 @@ Messages go between the people on two connected PCs, not to the AI agent: they r
 
 ### Use in terminal
 
-The **Use in terminal** switch is no longer in the panel. If you switched it on for a PC before, Joined PCs shows **Terminal uses <PC>** with a **Turn off** button until you switch it off; while it is on, `kai claude` and `kai opencode` in any Kai Terminal tab chat with that PC's agent:
+Select a joined PC and switch on **Use in terminal** below **Chat** and **Messages** (one PC at a time). It works only if that PC's owner allows it (on by default); otherwise the switch is greyed out and says so. It works only with the connected PC (see **One PC at a time**). Switch it off the same way. While it is on, `kai claude` and `kai opencode` in any Kai Terminal tab chat with that PC's agent:
 
 - Answers stream in as they are written, with headings, lists, `code` and code blocks styled, and a "Thinking…" spinner while the agent works. `/attach <file>` sends a text file with your next message (the agent runs on the other PC and cannot see your files), `/new` starts a new conversation, `/exit` or Ctrl+D leaves. Esc or Ctrl+C stops an answer; Ctrl+C clears what you typed, and pressing it twice on an empty prompt leaves. Up/Down recall earlier messages. `kai claude -p "…"` asks once and prints the answer.
 - Ask the other PC's owner for more from the chat: `/request model <name>` (another model with this agent) or `/request agent <claude|opencode>`, each with an optional note after it (`/request model opus for a big refactor`). The owner allows or denies it under **Connected PCs**; the chat tells you the answer after your next message, and `/requests` lists what you asked for and how it went. `/model` shows which model the other PC runs the agent with.

@@ -292,6 +292,54 @@ describe("sharing and joining", () => {
     expect(unknown).toMatchObject({ ok: false, error: { code: "bad_request" } });
   });
 
+  it("connects to one joined PC at a time, and switches back without a new invite", async () => {
+    const office = makeSide("Office-PC");
+    const studio = makeSide("Studio-PC");
+    const b = makeSide("Laptop");
+    for (const host of [office, studio])
+      await ok(host.svc.handle({ op: "share_set", enabled: true }));
+    const inv1 = await ok(office.svc.handle({ op: "invite_create", expiresMinutes: 15 }));
+    const first = (await ok(b.svc.handle({ op: "host_join", link: inv1.invite.link }))).host;
+    expect(first.active).toBe(true);
+    await ok(b.svc.handle({ op: "host_terminal", hostId: first.id }));
+
+    // Joining another PC disconnects the first (it stays paired) and turns its terminal use off.
+    const inv2 = await ok(studio.svc.handle({ op: "invite_create", expiresMinutes: 15 }));
+    const second = (await ok(b.svc.handle({ op: "host_join", link: inv2.invite.link }))).host;
+    const list = (await ok(b.svc.handle({ op: "hosts_list" }))).hosts;
+    expect(list.find((h) => h.id === first.id)).toMatchObject({
+      connected: true,
+      active: false,
+      terminal: false,
+      online: null,
+    });
+    expect(list.find((h) => h.id === second.id)?.active).toBe(true);
+
+    // Only the connected PC is used: chat, messages and terminal use wait for Connect.
+    for (const req of [
+      { op: "chat_send", chatId: "x1", hostId: first.id, agent: "claude", message: "hi" },
+      { op: "host_message", hostId: first.id, text: "hi" },
+      { op: "host_terminal", hostId: first.id },
+    ] as SharedAgentRequest[]) {
+      const refused = await b.svc.handle(req);
+      expect(refused).toMatchObject({ ok: false, error: { code: "bad_request" } });
+      if (!refused.ok) expect(refused.error.message).toContain("Connect to it first");
+    }
+
+    // Connect switches back with the pairing it already has: no new invite.
+    const back = await ok(b.svc.handle({ op: "host_connect", hostId: first.id }));
+    expect(back.hosts.find((h) => h.id === first.id)).toMatchObject({ active: true, online: true });
+    expect(back.hosts.find((h) => h.id === second.id)?.active).toBe(false);
+    const chat = await sendChat(b, first.id, "hello again");
+    expect(chat.events().find((e) => e.kind === "text")).toMatchObject({
+      text: expect.stringContaining("echo: hello again"),
+    });
+
+    // A PC that is not in the list can't be connected to.
+    const unknown = await b.svc.handle({ op: "host_connect", hostId: "nope" });
+    expect(unknown).toMatchObject({ ok: false, error: { code: "bad_request" } });
+  });
+
   it("turns agents off and sharing off", async () => {
     const { a } = await pair();
     const off = await ok(a.svc.handle({ op: "share_agent", agent: "claude", enabled: false }));

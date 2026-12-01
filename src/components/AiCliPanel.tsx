@@ -1,5 +1,6 @@
-import { FC, useCallback, useEffect, useState } from "react";
+import { FC, useCallback, useEffect, useRef, useState } from "react";
 import { useModalBehavior } from "../hooks/useModalBehavior";
+import { useDraggableDialog } from "../hooks/useDraggableDialog";
 import {
   X,
   Plus,
@@ -17,6 +18,9 @@ import {
 import { IntegrationsPanel } from "./IntegrationsPanel";
 import { Badge } from "./ui";
 import { SharedAgentPanel } from "./SharedAgentPanel";
+import { ActivityDot } from "./SharedAgentActivity";
+import { activityState } from "../services/sharedAgentColors";
+import { useSharingStatus } from "../hooks/useSharingStatus";
 import { prefetchShareStatus } from "../services/sharedAgentService";
 import { totalUnread, useUnreadByDevice } from "../services/sharedAgentUnread";
 import {
@@ -54,7 +58,13 @@ export const AiCliPanel: FC<AiCliPanelProps> = ({
   initialTab = "providers",
 }) => {
   const dialogRef = useModalBehavior(isOpen, onClose);
+  // Move it by its header, resize it from its corner; where it was left is remembered.
+  useDraggableDialog(dialogRef, "kai.aiCliPanel.placement", isOpen);
+  // Close on a click on the backdrop only when the press started there too, so
+  // ending a drag or a resize outside the window never closes it.
+  const pressedBackdrop = useRef(false);
   const sharedUnread = totalUnread(useUnreadByDevice());
+  const sharing = useSharingStatus();
   const [activeTab, setActiveTab] = useState<AiCliTab>(initialTab);
   // The Shared Agent tab is mounted on first visit and then kept (hidden), so a chat survives tab switches.
   const [sharedVisited, setSharedVisited] = useState(initialTab === "shared");
@@ -203,7 +213,13 @@ export const AiCliPanel: FC<AiCliPanelProps> = ({
   return (
     <div
       className="modal-backdrop"
-      onClick={onClose}
+      onPointerDown={(e) => {
+        pressedBackdrop.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (pressedBackdrop.current && e.target === e.currentTarget) onClose();
+        pressedBackdrop.current = false;
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="AI CLI providers"
@@ -263,6 +279,7 @@ export const AiCliPanel: FC<AiCliPanelProps> = ({
           >
             <Share2 size={16} />
             <span>Shared Agent</span>
+            <ActivityDot state={activityState(sharing.on, sharing.using)} />
             {sharedUnread > 0 && (
               <span
                 className="sa-unread-dot"

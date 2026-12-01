@@ -11,19 +11,15 @@ import {
   ShieldAlert,
   ShieldCheck,
   Square,
-  Trash2,
-  X,
 } from "lucide-react";
 import {
   INVITE_MINUTES,
   MAX_SHARE_PORT,
-  describeAsk,
   MIN_SHARE_PORT,
   parseSharePort,
   totalTokens,
   type FirewallStatus,
   type InviteMinutes,
-  type ShareDevice,
   type ShareAddress,
   type ShareStatus,
 } from "../core/sharedAgent/types";
@@ -32,44 +28,22 @@ import {
   cancelInvite,
   checkPort,
   createInvite,
-  decideRequest,
-  disconnectDevice,
   getFirewallStatus,
   getShareStatus,
   onSharedAgentEvent,
   peekShareStatus,
-  removeDevice,
-  sendDeviceMessage,
   setAgentModel,
   setAgentShared,
   setPublicUrl,
   setSharing,
-  stopHostRun,
   type SharedResult,
 } from "../services/sharedAgentService";
 import { parsePublicUrl } from "../core/sharedAgent/invite";
-import {
-  formatAgo,
-  formatCompact,
-  formatCost,
-  formatCountdown,
-  initials,
-  tokenBreakdown,
-  tokensUsed,
-} from "./sharedAgentViewModel";
-import { DevicePermissions, DeviceUsage } from "./SharedAgentDevice";
-import { SharedPeerMessages } from "./SharedPeerMessages";
-import {
-  markDeviceSeen,
-  observeShareDevices,
-  totalUnread,
-  useUnreadByDevice,
-} from "../services/sharedAgentUnread";
-import { MenuDivider, MenuItem, SharedAgentMenu } from "./SharedAgentMenu";
+import { formatCompact, formatCountdown, requestCount } from "./sharedAgentViewModel";
+import { SharedAgentDevices } from "./SharedAgentDevices";
+import { observeShareDevices, totalUnread, useUnreadByDevice } from "../services/sharedAgentUnread";
 import { SharedAgentProviders } from "./SharedAgentProviders";
 
-type DetailPanel = "usage" | "permissions" | "messages";
-type DeviceFilter = "all" | "active" | "disconnected";
 type ShareTab = "invite" | "agents" | "pcs" | "network";
 
 const MINUTE_LABELS: Record<InviteMinutes, string> = {
@@ -94,13 +68,6 @@ type PortNote = { tone: "ok" | "bad" | "muted"; text: string } | null;
 interface ShareProps {
   active: boolean;
 }
-
-const deviceTone = (d: ShareDevice) =>
-  d.state === "connected"
-    ? { label: "Connected", tone: "ok" }
-    : d.state === "offline"
-      ? { label: "Offline", tone: "warn" }
-      : { label: "Disconnected", tone: "bad" };
 
 /** One-click copy with a short "copied" tick. */
 const useCopy = () => {
@@ -130,9 +97,6 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
   const [tunnelInput, setTunnelInput] = useState("");
   const [tab, setTab] = useState<ShareTab>("invite");
   const [now, setNow] = useState(() => Date.now());
-  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
-  const [detail, setDetail] = useState<{ id: string; panel: DetailPanel } | null>(null);
-  const [filter, setFilter] = useState<DeviceFilter>("all");
   const [portText, setPortText] = useState("");
   const [portNote, setPortNote] = useState<PortNote>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -200,21 +164,12 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
   useEffect(() => {
     if (share) observeShareDevices(share.devices);
   }, [share]);
-  const openId = active && tab === "pcs" ? (detail?.id ?? null) : null;
-  useEffect(() => {
-    if (openId && unreadBy[openId]) markDeviceSeen(openId);
-  }, [openId, unreadBy]);
   // Opened while PCs have sent something new: go straight to them.
   const unreadRef = useRef(unreadTotal);
   unreadRef.current = unreadTotal;
   useEffect(() => {
     if (active && unreadRef.current > 0) setTab("pcs");
   }, [active]);
-
-  // A PC that was removed takes its open Usage / Agent settings panel with it.
-  useEffect(() => {
-    if (detail && share && !share.devices.some((d) => d.id === detail.id)) setDetail(null);
-  }, [share, detail]);
 
   // An invite that is gone from the host's list was used, cancelled or expired.
   useEffect(() => {
@@ -308,17 +263,6 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
   const run = async (fn: () => Promise<SharedResult<ShareStatus>>) => {
     apply(await fn());
   };
-
-  const removeAllDisconnected = async () => {
-    const gone = share?.devices.filter((d) => d.state === "disconnected") ?? [];
-    setBusy(true);
-    for (const d of gone) {
-      if (!apply(await removeDevice(d.id))) break;
-    }
-    setBusy(false);
-  };
-
-  const openDetail = (id: string, panel: DetailPanel) => setDetail({ id, panel });
 
   if (!share) {
     return (
@@ -426,21 +370,10 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
   const sharePort = share.listening?.port ?? share.port;
   const noAddress = share.listening !== null && share.listening.urls.length === 0;
   const connectedCount = share.devices.filter((d) => d.state === "connected").length;
-  const activeCount = share.devices.filter((d) => d.state !== "disconnected").length;
-  const disconnectedCount = share.devices.length - activeCount;
   const sharedAgents = share.agents.filter((a) => a.available && a.enabled).length;
   const allTokens = share.devices.reduce((n, d) => n + totalTokens(d.usage), 0);
-  const maxTokens = Math.max(1, ...share.devices.map((d) => totalTokens(d.usage)));
-  const shownDevices = share.devices.filter((d) =>
-    filter === "all"
-      ? true
-      : filter === "active"
-        ? d.state !== "disconnected"
-        : d.state === "disconnected"
-  );
   const inviteLeft = invite?.expiresAt != null ? (invite.expiresAt - now) / 1000 : 0;
   const netWarnings = (firewall.blocked ? 1 : 0) + (noAddress ? 1 : 0);
-  const detailDevice = detail ? share.devices.find((d) => d.id === detail.id) : undefined;
   // Open access requests, oldest first, from PCs that may still connect.
   const asks = share.devices
     .filter((d) => d.state !== "disconnected")
@@ -460,15 +393,12 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
         <>
           <span className="sa-count">{share.devices.length}</span>
           {askCount > 0 && (
-            <span
-              className="sa-count is-warn"
-              title={`${askCount} request${askCount === 1 ? "" : "s"} for access`}
-            >
-              {askCount} ask{askCount === 1 ? "" : "s"}
+            <span className="sa-count is-warn" title={`${requestCount(askCount)} for access`}>
+              {requestCount(askCount)}
             </span>
           )}
           {share.runs.length > 0 && (
-            <span className="sa-dot sa-dot-ok sa-dot-live" title="An agent is running" />
+            <span className="sa-activity sa-activity-share" title="An agent is running" />
           )}
           {unreadTotal > 0 && (
             <span
@@ -720,344 +650,20 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
       </div>
 
       <div
-        className="sa-pane"
+        className="sa-pane sa-pane-flush"
         role="tabpanel"
         id="sa-pane-pcs"
         aria-labelledby="sa-tab-pcs"
         hidden={tab !== "pcs"}
       >
-        <section className="sa-devices" aria-label="Connected PCs">
-          {share.devices.length > 0 && (
-            <div className="sa-toolbar">
-              <div className="sa-filter" role="group" aria-label="Show PCs">
-                {(
-                  [
-                    ["all", "All", share.devices.length],
-                    ["active", "Active", activeCount],
-                    ["disconnected", "Disconnected", disconnectedCount],
-                  ] as const
-                ).map(([f, label, n]) => (
-                  <button
-                    key={f}
-                    type="button"
-                    aria-pressed={filter === f}
-                    className={filter === f ? "active" : ""}
-                    onClick={() => setFilter(f)}
-                  >
-                    {label} <span className="sa-filter-n">{n}</span>
-                  </button>
-                ))}
-              </div>
-              <span className="sa-grow" />
-              {disconnectedCount > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-small sa-ghost sa-danger"
-                  onClick={() => {
-                    if (confirmRemove !== "__all__") setConfirmRemove("__all__");
-                    else {
-                      setConfirmRemove(null);
-                      void removeAllDisconnected();
-                    }
-                  }}
-                  onBlur={() => setConfirmRemove((c) => (c === "__all__" ? null : c))}
-                  disabled={busy}
-                  title="Forget every disconnected PC and its history"
-                >
-                  <Trash2 size={12} aria-hidden="true" />
-                  {confirmRemove === "__all__"
-                    ? `Confirm: remove ${disconnectedCount}`
-                    : `Clear disconnected (${disconnectedCount})`}
-                </button>
-              )}
-            </div>
-          )}
-
-          {asks.length > 0 && (
-            <div className="sa-card sa-asks" aria-label="Requests for access">
-              {asks.map(({ device: d, req }) => (
-                <div key={req.id} className="sa-ask">
-                  <ShieldAlert size={14} aria-hidden="true" className="sa-ask-icon" />
-                  <span className="sa-grow">
-                    <strong>{d.name}</strong> asks to {describeAsk(req)}
-                    <span className="sa-muted"> · {formatAgo(req.createdAt, now)}</span>
-                    {req.note && <span className="sa-ask-note">“{req.note}”</span>}
-                    {req.kind === "model" && (
-                      <span className="sa-muted sa-block">
-                        Runs are billed to your account; a bigger model costs more.
-                      </span>
-                    )}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-small"
-                    disabled={busy}
-                    title="Adds it to this PC's Agent settings, from its next message"
-                    onClick={() => void run(() => decideRequest(d.id, req.id, true))}
-                  >
-                    <Check size={12} aria-hidden="true" />
-                    <span>Allow</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-small"
-                    disabled={busy}
-                    onClick={() => void run(() => decideRequest(d.id, req.id, false))}
-                  >
-                    <X size={12} aria-hidden="true" />
-                    <span>Deny</span>
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {share.runs.map((r) => (
-            <div key={r.id} className="sa-run" aria-label="Live run">
-              <span className="sa-dot sa-dot-ok sa-dot-live" aria-hidden="true" />
-              <span className="sa-grow">
-                <strong>{r.deviceName}</strong> is running{" "}
-                <code className="sa-code">{r.agent}</code> ·{" "}
-                <span className="sa-mono">{formatAgo(r.startedAt, now)}</span>
-              </span>
-              <button
-                type="button"
-                className="btn btn-secondary btn-small sa-danger"
-                onClick={() => void run(() => stopHostRun(r.id))}
-              >
-                <Square size={11} />
-                <span>Stop</span>
-              </button>
-            </div>
-          ))}
-
-          {shownDevices.length ? (
-            <div className={`sa-pcs${detailDevice ? " has-drawer" : ""}`}>
-              <div className="sa-card sa-list sa-device-list">
-                {shownDevices.map((d) => {
-                  const pill = deviceTone(d);
-                  const tokens = totalTokens(d.usage);
-                  const gone = d.state === "disconnected";
-                  const selected = detail?.id === d.id;
-                  const unread = unreadBy[d.id] ?? 0;
-                  return (
-                    <article
-                      key={d.id}
-                      className={`sa-device${selected ? " is-selected" : ""}${gone ? " is-gone" : ""}${unread ? " has-unread" : ""}`}
-                      aria-label={d.name}
-                    >
-                      <button
-                        type="button"
-                        className="sa-device-open"
-                        aria-expanded={selected}
-                        title={`Agent settings and usage for ${d.name}`}
-                        onClick={() =>
-                          selected
-                            ? setDetail(null)
-                            : openDetail(
-                                d.id,
-                                // New and the latest thing is its owner writing: open the messages.
-                                unread && d.messages?.[d.messages.length - 1]?.from === "pc"
-                                  ? "messages"
-                                  : gone || unread
-                                    ? "usage"
-                                    : "permissions"
-                              )
-                        }
-                      >
-                        <span className="sa-avatar" aria-hidden="true">
-                          {initials(d.name)}
-                          <span className={`sa-dot sa-dot-${pill.tone}`} />
-                          {unread > 0 && (
-                            <span
-                              className="sa-unread-count"
-                              role="status"
-                              aria-label={`${unread} new message${unread === 1 ? "" : "s"}`}
-                              title={`${unread} new message${unread === 1 ? "" : "s"}`}
-                            >
-                              {unread > 99 ? "99+" : unread}
-                            </span>
-                          )}
-                        </span>
-                        <span className="sa-device-who">
-                          <span className="sa-device-name">
-                            <strong>{d.name}</strong>
-                            <span className={`sa-badge sa-badge-${pill.tone}`}>{pill.label}</span>
-                            {d.activeRunId && (
-                              <span className="sa-badge sa-badge-own">running</span>
-                            )}
-                            {!gone && d.requests?.some((r) => r.status === "pending") && (
-                              <span className="sa-badge sa-badge-warn">asks for access</span>
-                            )}
-                          </span>
-                          <span className="sa-device-meta">
-                            <span className="sa-mono">{d.address}</span>
-                            <span>seen {formatAgo(d.lastSeen, now)}</span>
-                            <span>
-                              {d.usage.runs} request{d.usage.runs === 1 ? "" : "s"}
-                            </span>
-                          </span>
-                        </span>
-                        <span className="sa-device-tokens" title={tokenBreakdown(d.usage)}>
-                          <span>
-                            <b>{tokensUsed(d.usage)}</b>
-                            <span className="sa-muted"> · {formatCost(d.usage.costUsd)}</span>
-                          </span>
-                          <span className="sa-meter" aria-hidden="true">
-                            <i style={{ width: `${(tokens / maxTokens) * 100}%` }} />
-                          </span>
-                        </span>
-                      </button>
-                      <SharedAgentMenu
-                        label={`More for ${d.name}`}
-                        onClose={() => setConfirmRemove((c) => (c === d.id ? null : c))}
-                      >
-                        {(close) => (
-                          <>
-                            {!gone && (
-                              <MenuItem
-                                onClick={() => {
-                                  openDetail(d.id, "permissions");
-                                  close();
-                                }}
-                              >
-                                Agent settings
-                              </MenuItem>
-                            )}
-                            <MenuItem
-                              onClick={() => {
-                                openDetail(d.id, "messages");
-                                close();
-                              }}
-                            >
-                              Messages
-                            </MenuItem>
-                            <MenuItem
-                              onClick={() => {
-                                openDetail(d.id, "usage");
-                                close();
-                              }}
-                            >
-                              Usage
-                            </MenuItem>
-                            <MenuDivider />
-                            {!gone && (
-                              <MenuItem
-                                title="Ends its access now. It stays in the list so you can see its usage."
-                                onClick={() => {
-                                  close();
-                                  void run(() => disconnectDevice(d.id));
-                                }}
-                              >
-                                Disconnect
-                              </MenuItem>
-                            )}
-                            <MenuItem
-                              danger
-                              title="Ends its access and forgets this PC and its history. It needs a new invite to come back."
-                              onClick={() => {
-                                if (confirmRemove !== d.id) setConfirmRemove(d.id);
-                                else {
-                                  setConfirmRemove(null);
-                                  close();
-                                  void run(() => removeDevice(d.id));
-                                }
-                              }}
-                            >
-                              {confirmRemove === d.id ? "Confirm remove" : "Remove…"}
-                            </MenuItem>
-                          </>
-                        )}
-                      </SharedAgentMenu>
-                    </article>
-                  );
-                })}
-              </div>
-
-              {detailDevice && detail && (
-                <aside className="sa-card sa-drawer" aria-label={`${detailDevice.name} details`}>
-                  <div className="sa-drawer-head">
-                    <span className="sa-avatar" aria-hidden="true">
-                      {initials(detailDevice.name)}
-                      <span className={`sa-dot sa-dot-${deviceTone(detailDevice).tone}`} />
-                    </span>
-                    <span className="sa-grow">
-                      <strong>{detailDevice.name}</strong>
-                      <span className="sa-muted sa-block">
-                        {detailDevice.address} · seen {formatAgo(detailDevice.lastSeen, now)}
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-small sa-icon-btn sa-ghost"
-                      aria-label="Close details"
-                      title="Close"
-                      onClick={() => setDetail(null)}
-                    >
-                      <X size={14} aria-hidden="true" />
-                    </button>
-                  </div>
-                  <div className="sa-dtabs" role="tablist" aria-label="Details">
-                    {(
-                      [
-                        ["permissions", "Agent settings"],
-                        ["messages", "Messages"],
-                        ["usage", "Usage"],
-                      ] as const
-                    ).map(([panel, label]) => (
-                      <button
-                        key={panel}
-                        type="button"
-                        role="tab"
-                        aria-selected={detail.panel === panel}
-                        className={detail.panel === panel ? "active" : ""}
-                        onClick={() => openDetail(detailDevice.id, panel)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  {detail.panel === "usage" ? (
-                    <DeviceUsage device={detailDevice} now={now} />
-                  ) : detail.panel === "messages" ? (
-                    <SharedPeerMessages
-                      messages={detailDevice.messages ?? []}
-                      me="host"
-                      otherName={detailDevice.name}
-                      blocked={
-                        detailDevice.state === "disconnected"
-                          ? `${detailDevice.name} is disconnected. It needs a new invite before you can write to it.`
-                          : null
-                      }
-                      sub="Messages with the person on this PC, not your AI agent. They see them in Shared Agent → Joined PCs."
-                      onSend={async (text) => {
-                        const res = await sendDeviceMessage(detailDevice.id, text);
-                        if (!res.ok) return res.error.message;
-                        apply(res);
-                        return null;
-                      }}
-                    />
-                  ) : (
-                    <DevicePermissions
-                      // An approved request changes the grants: start the draft from them again.
-                      key={`${detailDevice.id}:${JSON.stringify(detailDevice.grants)}`}
-                      device={detailDevice}
-                      agents={share.agents}
-                      apply={apply}
-                      onClose={() => setDetail(null)}
-                    />
-                  )}
-                </aside>
-              )}
-            </div>
-          ) : (
-            <p className="sa-empty">
-              {share.devices.length
-                ? "No PCs match this filter."
-                : "No PCs have joined yet. Generate an invite link and send it to the other PC."}
-            </p>
-          )}
-        </section>
+        <SharedAgentDevices
+          share={share}
+          visible={active && tab === "pcs"}
+          now={now}
+          busy={busy}
+          setBusy={setBusy}
+          apply={apply}
+        />
       </div>
 
       <div

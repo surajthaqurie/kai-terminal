@@ -3,8 +3,11 @@
  * to say so. No React, no IPC, so the wording and the rules are unit tested.
  */
 import {
+  SHARED_AGENT_NAMES,
   totalTokens,
+  type AccessAsk,
   type AgentView,
+  type ShareAgentRow,
   type JoinedHost,
   type TaskStatus,
   type TokenTotals,
@@ -66,6 +69,14 @@ export function describeRoute(host: JoinedHost | null): RouteView {
       detail: "Join again with a new invite link.",
     };
   }
+  if (!host.active) {
+    return {
+      tone: "idle",
+      badge: "NOT CONNECTED",
+      title: `${host.name} is not connected`,
+      detail: "Connect to switch to this PC. One PC is connected at a time.",
+    };
+  }
   if (host.online === null) {
     return { tone: "idle", badge: "CHECKING", title: `Checking ${host.name}…`, detail: "" };
   }
@@ -90,7 +101,7 @@ const ASSUMED_AGENT: AgentView = { id: "claude", name: "Claude Code", available:
 
 /** The agents the person can pick for the next message: only the joined PC's. */
 export function agentChoices(host: JoinedHost | null): AgentView[] {
-  if (!host?.connected) return [];
+  if (!host?.connected || !host.active) return [];
   const shared = host.agents.filter((a) => a.available);
   if (shared.length) return shared;
   // Not checked yet: let the person type and send; the PC says if it can't answer.
@@ -99,6 +110,7 @@ export function agentChoices(host: JoinedHost | null): AgentView[] {
 
 export const hostStatusPill = (h: JoinedHost): { label: string; tone: RouteTone } => {
   if (!h.connected) return { label: "Removed", tone: "bad" };
+  if (!h.active) return { label: "Not connected", tone: "idle" };
   if (h.online === null) return { label: "Checking", tone: "idle" };
   return h.online ? { label: "Connected", tone: "ok" } : { label: "Offline", tone: "bad" };
 };
@@ -134,3 +146,40 @@ export function initials(name: string): string {
   const out = parts.length > 1 ? `${parts[0][0]}${parts[1][0]}` : (parts[0] ?? name).slice(0, 2);
   return out.toUpperCase() || "?";
 }
+
+/** An access request in words: a title ("Use OpenCode with the opus model") and what it means. */
+export function describeRequest(req: AccessAsk): { title: string; detail: string } {
+  const name = req.agent ? SHARED_AGENT_NAMES[req.agent] : "your agents";
+  switch (req.kind) {
+    case "terminal":
+      return {
+        title: "Use your agents from its terminal",
+        detail: "kai claude and kai opencode on that PC would chat with your agents.",
+      };
+    case "agent":
+      return {
+        title: `Use ${name}`,
+        detail: `You share ${name}, but not with this PC yet.`,
+      };
+    case "model":
+      return {
+        title: `Use ${name} with the ${req.model ?? "requested"} model`,
+        detail: "Runs are billed to your account; a bigger model costs more.",
+      };
+  }
+}
+
+/**
+ * Why Allow can't take effect now (the agent is not installed, or is off for
+ * every PC), or null. Deny always works.
+ */
+export function requestBlocker(req: AccessAsk, agents: readonly ShareAgentRow[]): string | null {
+  if (req.kind === "terminal" || !req.agent) return null;
+  const name = SHARED_AGENT_NAMES[req.agent];
+  const row = agents.find((a) => a.id === req.agent);
+  if (!row?.available) return `${name} isn't installed on this PC.`;
+  if (!row.enabled) return `${name} is off for every PC. Turn it on under Agents first.`;
+  return null;
+}
+
+export const requestCount = (n: number): string => `${n} request${n === 1 ? "" : "s"}`;

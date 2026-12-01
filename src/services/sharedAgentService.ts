@@ -107,6 +107,20 @@ export async function leaveHost(hostId: string): Promise<SharedResult<true>> {
 }
 
 /**
+ * Connects to a joined PC. Only one is connected at a time: the one that was
+ * connected is disconnected (it stays paired). Answers with the new list.
+ */
+export async function connectHost(hostId: string): Promise<SharedResult<JoinedHost[]>> {
+  const res = await sharedAgentRpc({ op: "host_connect", hostId });
+  if (!res.ok) return res;
+  const b = res as { hosts?: JoinedHost[] };
+  if (!Array.isArray(b.hosts)) {
+    return unavailable("The Shared Agent service returned an unexpected response.");
+  }
+  return { ok: true, value: b.hosts };
+}
+
+/**
  * "Use in terminal": `kai claude` / `kai opencode` in Kai Terminal use this
  * joined PC's agents until it is switched off (null). Answers with the new list.
  */

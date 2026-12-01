@@ -16,6 +16,8 @@ import type { CommandAction } from "./CommandPalette";
 import { PopupMenu, type MenuEntry } from "./PopupMenu";
 import { useShortcutTitle } from "../hooks/useShortcutHints";
 import { useSharingStatus } from "../hooks/useSharingStatus";
+import { ActivityDot } from "./SharedAgentActivity";
+import { activityState } from "../services/sharedAgentColors";
 
 interface HeaderActionsProps {
   /** The palette's action list: the "more" menu reuses its handlers and shortcuts. */
@@ -56,11 +58,17 @@ export const HeaderActions: FC<HeaderActionsProps> = ({
 }) => {
   const shortcutTitle = useShortcutTitle();
   const sharing = useSharingStatus();
-  const aiCliTitle = sharing.on
-    ? `AI CLI providers · Sharing your agents · ${sharing.connected} PC${
-        sharing.connected === 1 ? "" : "s"
-      } connected${sharing.internet ? " · internet on" : ""}`
-    : "AI CLI providers";
+  const aiCliTitle = [
+    "AI CLI providers",
+    sharing.on &&
+      `Sharing your agents · ${sharing.connected} PC${sharing.connected === 1 ? "" : "s"} connected${
+        sharing.internet ? " · internet on" : ""
+      }`,
+    sharing.using && "Connected to another PC's agent",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const activity = activityState(sharing.on, sharing.using);
   const unreadText =
     sharing.unread > 0
       ? `${sharing.unread} new message${sharing.unread === 1 ? "" : "s"} from connected PCs`
@@ -123,9 +131,7 @@ export const HeaderActions: FC<HeaderActionsProps> = ({
             {sharing.unread > 99 ? "99+" : sharing.unread}
           </span>
         ) : (
-          sharing.on && (
-            <span className="header-status-dot" role="status" aria-label="Sharing your agents" />
-          )
+          <ActivityDot state={activity} className="header-status-dot" />
         )}
       </button>
       <button

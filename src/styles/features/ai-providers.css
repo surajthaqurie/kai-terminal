@@ -194,3 +194,32 @@
   padding-top: var(--space-3);
   margin-top: var(--space-2);
 }
+
+/* Movable: drag the header, resize from the corner (hooks/useDraggableDialog.ts). */
+.settings-modal.settings-tabs-modal.ai-cli-modal.is-movable {
+  min-width: min(640px, 96vw);
+  min-height: min(480px, 92vh);
+  max-width: 98vw;
+  max-height: 96vh;
+  resize: both;
+}
+
+.ai-cli-modal .modal-header.is-drag-handle {
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.ai-cli-modal .modal-header.is-drag-handle:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.ai-cli-modal.is-dragging,
+.ai-cli-modal.is-dragging * {
+  user-select: none;
+}
+
+.ai-cli-modal.is-dragging .modal-header.is-drag-handle {
+  cursor: grabbing;
+}

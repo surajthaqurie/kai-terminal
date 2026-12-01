@@ -712,54 +712,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Which PC the terminal uses, at the foot of the list. */
-.sa-term-hint {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin: 8px;
-  padding: 8px 10px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: var(--text-xs);
-  line-height: 1.45;
-}
-
-.sa-term-hint svg {
-  flex: none;
-  margin-top: 2px;
-}
-
-.sa-term-status {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 8px;
-  padding: 9px 10px;
-  background: var(--color-success-bg);
-  border: 1px solid color-mix(in srgb, var(--color-success) 30%, transparent);
-  border-radius: var(--radius-md);
-  font-size: var(--text-xs);
-}
-
-.sa-term-status-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sa-term-status-head strong {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  font-size: var(--text-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sa-term-status .sa-muted {
-  font-size: var(--text-xs);
-}
-
 /* Nothing joined yet: just the way to join */
 .sa-join-only {
   display: flex;
@@ -1715,18 +1667,6 @@
 }
 
 /* Connected PCs */
-.sa-devices {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.sa-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
 
 .sa-filter {
   display: inline-flex;
@@ -1806,115 +1746,6 @@
   overflow-wrap: anywhere;
 }
 
-/* The list, and the details drawer beside it. */
-.sa-pcs {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 12px;
-}
-
-.sa-pcs.has-drawer {
-  grid-template-columns: minmax(0, 1fr) 380px;
-}
-
-.sa-device {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding-right: 10px;
-}
-
-.sa-device:hover {
-  background: var(--state-hover);
-}
-
-.sa-device.is-selected {
-  background: var(--accent-subtle);
-}
-
-.sa-device.is-gone .sa-device-open {
-  opacity: 0.55;
-}
-
-.sa-device-open {
-  display: grid;
-  flex: 1;
-  grid-template-columns: 34px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  padding: 10px 4px 10px 14px;
-  background: none;
-  border: 0;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.sa-avatar {
-  position: relative;
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  background: var(--bg-surface-sunken);
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  font-weight: 700;
-}
-
-.sa-avatar .sa-dot {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 9px;
-  height: 9px;
-  border: 2px solid var(--bg-surface-elevated);
-  box-sizing: content-box;
-}
-
-.sa-device-who {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.sa-device-name {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.sa-device-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 10px;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.sa-device-tokens {
-  display: flex;
-  flex-direction: column;
-  width: 140px;
-  font-size: var(--text-xs);
-}
-
-.sa-device-tokens b {
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.sa-device-tokens .sa-muted {
-  font-size: var(--text-xs);
-}
-
 .sa-meter {
   display: block;
   width: 100%;
@@ -1935,51 +1766,7 @@
   background: var(--color-warning);
 }
 
-.sa-drawer {
-  position: sticky;
-  top: 0;
-  gap: 12px;
-  padding: 14px;
-}
-
-.sa-drawer-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.sa-drawer-head .sa-muted {
-  font-size: var(--text-xs);
-}
-
-.sa-dtabs {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  background: var(--bg-surface-sunken);
-  border-radius: var(--radius-sm);
-}
-
-.sa-dtabs button {
-  flex: 1;
-  padding: 4px;
-  background: none;
-  border: 0;
-  border-radius: var(--radius-xs);
-  color: var(--text-tertiary);
-  font: inherit;
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-
-.sa-dtabs button.active {
-  background: var(--bg-surface-elevated);
-  color: var(--text-primary);
-  box-shadow: 0 0 0 1px var(--border-subtle);
-}
-
-/* A PC's usage or agent settings, inside the drawer. */
+/* A PC's usage or agent settings (Connected PCs → Manage). */
 .sa-detail {
   display: flex;
   flex-direction: column;
@@ -2114,15 +1901,6 @@
 
 .sa-table tr:last-child td {
   border-bottom: 0;
-}
-
-.sa-task-list {
-  max-height: 300px;
-  overflow: auto;
-}
-
-.sa-task-title {
-  overflow-wrap: anywhere;
 }
 
 /* Network */
@@ -2303,22 +2081,6 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .sa-pcs.has-drawer {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .sa-drawer {
-    position: static;
-  }
-
-  .sa-device-open {
-    grid-template-columns: 34px minmax(0, 1fr);
-  }
-
-  .sa-device-tokens {
-    display: none;
-  }
-
   .sa-agent {
     flex-wrap: wrap;
   }
@@ -2344,28 +2106,6 @@
   height: 7px;
   border-radius: 50%;
   background: var(--color-danger);
-}
-
-.sa-avatar .sa-unread-count {
-  position: absolute;
-  top: -4px;
-  right: -6px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: var(--color-danger);
-  color: #fff;
-  font-size: var(--text-micro);
-  font-weight: 700;
-  line-height: 16px;
-  text-align: center;
-  box-shadow: 0 0 0 2px var(--bg-surface-elevated);
-  box-sizing: border-box;
-}
-
-.sa-device.has-unread .sa-device-name strong {
-  font-weight: 800;
 }
 
 /* ---------------------------------------------------------------------------
@@ -2431,10 +2171,383 @@
   font-size: var(--text-xs);
 }
 
-/* Inside the host's PC drawer: a fixed-height thread that scrolls. */
-.sa-drawer .sa-peer {
-  height: min(460px, 60vh);
-  border: 1px solid var(--border-subtle);
+/* "Use in terminal" under Chat / Messages: a row with a switch, not a tab. */
+.sa-rail-term {
+  cursor: default;
+}
+
+/* ---------------------------------------------------------------------------
+ * Activity dot: sharing (info colour), using another PC (success colour), both
+ * (blinks between them). A person's own colours arrive as the runtime
+ * variables --sa-share-color / --sa-use-color (services/sharedAgentColors.ts).
+ * ------------------------------------------------------------------------- */
+.sa-activity {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.sa-activity-share {
+  background: var(--sa-share-color, var(--color-info));
+}
+
+.sa-activity-use {
+  background: var(--sa-use-color, var(--color-success));
+}
+
+/* Half and half when motion is reduced (the blink is turned off globally). */
+.sa-activity-both {
+  background: linear-gradient(
+    90deg,
+    var(--sa-share-color, var(--color-info)) 50%,
+    var(--sa-use-color, var(--color-success)) 50%
+  );
+  animation: sa-activity-both 1.4s steps(1, end) infinite;
+}
+
+@keyframes sa-activity-both {
+  0% {
+    background: var(--sa-share-color, var(--color-info));
+  }
+  50% {
+    background: var(--sa-use-color, var(--color-success));
+  }
+}
+
+.sa-seg button .sa-activity,
+.modal-tab-btn .sa-activity {
+  margin-left: 2px;
+}
+
+/* "Colours": pick the activity colours. */
+.sa-colors {
+  position: relative;
+  margin-left: auto;
+}
+
+.sa-top .sa-colors + .sa-trust {
+  margin-left: 0;
+}
+
+.sa-colors-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: var(--z-menu);
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  padding: 6px;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.sa-colors-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 8px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.sa-colors-head h5 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.sa-colors-head .sa-muted {
+  font-size: var(--text-xs);
+}
+
+.sa-colors-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+}
+
+.sa-colors-row label {
+  cursor: pointer;
+}
+
+.sa-colors-row .sa-activity {
+  width: 10px;
+  height: 10px;
+}
+
+.sa-colors-label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.sa-colors-row .sa-muted {
+  font-size: var(--text-xs);
+}
+
+.sa-colors-value {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.sa-colors-input {
+  flex: none;
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  background: none;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.sa-colors-input:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
+}
+
+.sa-colors-both {
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+}
+
+.sa-colors-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 2px 2px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* One PC at a time: the note under the join box. */
+.sa-join-swap {
+  padding: 6px 8px;
+  background: var(--bg-surface-sunken);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.sa-join-swap b {
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------------------
+ * Connected PCs, laid out like "Use a shared agent": the PCs on the left
+ * (with "Manage <PC>" under them), the selected PC on the right.
+ * ------------------------------------------------------------------------- */
+.sa-pane.sa-pane-flush {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
   overflow: hidden;
+}
+
+.sa-pane.sa-pane-flush[hidden] {
+  display: none;
+}
+
+.sa-pcs-split {
+  border-top: 0;
+}
+
+.sa-pcs-empty {
+  padding: 16px;
+}
+
+.sa-rail-filter {
+  padding: 0 12px 8px;
+}
+
+.sa-rail-filter .sa-filter {
+  display: flex;
+}
+
+.sa-rail-filter .sa-filter button {
+  flex: 1;
+  padding: 2px 4px;
+}
+
+.sa-rail-none {
+  padding: 8px 14px;
+  font-size: var(--text-xs);
+}
+
+.sa-host-main .sa-meter {
+  margin-top: 3px;
+}
+
+.sa-host-name .sa-activity {
+  width: 6px;
+  height: 6px;
+}
+
+.sa-badge-icon {
+  gap: 3px;
+  height: 16px;
+  padding: 0 5px;
+}
+
+.sa-rail-item:disabled {
+  opacity: var(--state-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.sa-rail-item:disabled:hover {
+  background: none;
+}
+
+.sa-pc-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.sa-pc-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+.sa-run .sa-activity {
+  width: 8px;
+  height: 8px;
+}
+
+/* Access requests: one card per PC, a row per request. */
+.sa-asks {
+  background:
+    linear-gradient(180deg, var(--color-warning-bg), transparent 56px), var(--bg-surface-elevated);
+}
+
+.sa-req-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.sa-req-head h5 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.sa-req-head .sa-muted {
+  font-size: var(--text-xs);
+}
+
+.sa-asks .sa-ask {
+  align-items: flex-start;
+  padding: 10px 12px;
+}
+
+.sa-req-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-sunken);
+  color: var(--text-secondary);
+}
+
+.sa-req-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.sa-req-title b {
+  font-weight: 600;
+}
+
+.sa-req-title .sa-muted,
+.sa-req-detail {
+  font-size: var(--text-xs);
+}
+
+.sa-req-block {
+  display: block;
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-size: var(--text-xs);
+}
+
+.sa-req-acts {
+  display: flex;
+  flex: none;
+  align-self: center;
+  gap: 6px;
+}
+
+.sa-asks .sa-ask.sa-req-done {
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.sa-req-done .sa-muted {
+  font-size: var(--text-xs);
+}
+
+/* ---------------------------------------------------------------------------
+ * Stable layout: scrollbars never push content sideways, an agent's settings
+ * open and close in place, and a button keeps its width when its text changes.
+ * ------------------------------------------------------------------------- */
+.sa-pane,
+.sa-pc-body,
+.sa-hosts,
+.sa-log {
+  scrollbar-gutter: stable;
+}
+
+.sa-acfg-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 160ms var(--ease-standard);
+}
+
+.sa-acfg-collapse.is-open {
+  grid-template-rows: 1fr;
+}
+
+.sa-acfg-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sa-acfg-collapse:not(.is-open) .sa-acfg-body {
+  border-top-color: transparent;
+}
+
+.sa-fixed-sm {
+  min-width: 72px;
+}
+
+.btn.is-confirm {
+  background: var(--color-danger);
+  border-color: transparent;
+  color: var(--text-inverse);
+}
+
+.sa-composer .btn,
+.sa-join .btn[type="submit"] {
+  min-width: 64px;
+}
+
+.sa-status > .btn.sa-danger {
+  min-width: 118px;
 }

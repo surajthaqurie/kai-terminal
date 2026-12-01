@@ -41,6 +41,9 @@ const svc = vi.hoisted(() => ({
   })),
   allowFirewall: vi.fn(),
   setTerminalHost: vi.fn(),
+  connectHost: vi.fn(),
+  decideRequest: vi.fn(),
+  sendDeviceMessage: vi.fn(),
   sendHostMessage: vi.fn(),
   refreshHostMessages: vi.fn(),
 }));
@@ -90,6 +93,7 @@ const office = (over: Partial<JoinedHost> = {}): JoinedHost => ({
   internet: false,
   connectedAt: "2026-01-01T00:00:00Z",
   connected: true,
+  active: true,
   online: true,
   latencyMs: 38,
   checkedAt: null,
@@ -104,7 +108,8 @@ const laptop = office({
   id: "h2",
   name: "Amit-Laptop",
   address: "192.168.1.34",
-  online: false,
+  active: false,
+  online: null,
   latencyMs: null,
   usage: emptyUsage(),
 });
@@ -199,6 +204,10 @@ beforeEach(() => {
   svc.sendChat.mockResolvedValue({ ok: true, value: "chat-1" });
   svc.stopChat.mockResolvedValue({ ok: true, value: true });
   svc.leaveHost.mockResolvedValue({ ok: true, value: true });
+  svc.getDeviceHistory.mockResolvedValue({
+    ok: false,
+    error: { code: "unavailable", message: "No history in this test." },
+  });
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -245,9 +254,21 @@ describe("Use a shared agent", () => {
     await click(
       container.querySelector<HTMLButtonElement>('button[aria-label="Chat with Amit-Laptop"]')!
     );
-    expect(container.querySelector(".sa-route")!.textContent).toContain("OFFLINE");
+    // Paired, but only one PC is connected at a time.
+    expect(container.querySelector(".sa-route")!.textContent).toContain("NOT CONNECTED");
     expect(container.querySelector("#sa-chat-title")!.textContent).toBe("Amit-Laptop");
     expect(text()).not.toMatch(/own Claude/i);
+  });
+
+  it("says when the connected PC is offline", async () => {
+    svc.listHosts.mockResolvedValue({
+      ok: true,
+      value: [office({ online: false, latencyMs: null }), laptop],
+    });
+    await openReceive();
+    const route = container.querySelector(".sa-route")!;
+    expect(route.textContent).toContain("OFFLINE");
+    expect(route.className).toContain("sa-tone-bad");
   });
 
   it("offers only a way to join until a PC is joined: no chat before that", async () => {
@@ -379,7 +400,7 @@ describe("Use a shared agent", () => {
     expect(container.querySelector("[role=alert]")!.textContent).toContain("already used");
   });
 
-  it("has no Use in terminal switch, and shows the agent with its model in the picker", async () => {
+  it("shows the agent with its model in the picker", async () => {
     svc.listHosts.mockResolvedValue({
       ok: true,
       value: [
@@ -393,22 +414,104 @@ describe("Use a shared agent", () => {
       ],
     });
     await openReceive();
-    expect(text()).not.toContain("Use in terminal");
-    expect(container.querySelector('input[aria-label="Use Office-PC in the terminal"]')).toBeNull();
     const options = [...container.querySelectorAll('select[aria-label="Agent"] option')].map(
       (o) => o.textContent
     );
     expect(options).toEqual(["Claude Code (opus)", "OpenCode (default)"]);
   });
 
-  it("still lets a PC left on Use in terminal from before be turned off", async () => {
+  it("switches Use in terminal on for the selected PC", async () => {
+    svc.listHosts.mockResolvedValue({ ok: true, value: [office(), laptop] });
+    svc.setTerminalHost.mockResolvedValueOnce({
+      ok: true,
+      value: [office({ terminal: true }), laptop],
+    });
+    await openReceive();
+    const sw = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Use Office-PC in the terminal"]'
+    )!;
+    expect(sw.checked).toBe(false);
+    expect(sw.disabled).toBe(false);
+    await click(sw);
+    expect(svc.setTerminalHost).toHaveBeenLastCalledWith("h1");
+    expect(
+      container.querySelector<HTMLInputElement>(
+        'input[aria-label="Use Office-PC in the terminal"]'
+      )!.checked
+    ).toBe(true);
+    // No separate "Terminal uses …" box: the switch is the one place it shows.
+    expect(text()).not.toContain("Terminal uses");
+  });
+
+  it("can't switch Use in terminal on when the owner doesn't allow it", async () => {
+    svc.listHosts.mockResolvedValue({
+      ok: true,
+      value: [office({ terminalAllowed: false }), laptop],
+    });
+    await openReceive();
+    const sw = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Use Office-PC in the terminal"]'
+    )!;
+    expect(sw.disabled).toBe(true);
+    expect(text()).toContain("not allowed by its owner");
+  });
+
+  it("lets Use in terminal be turned off", async () => {
     svc.listHosts.mockResolvedValue({ ok: true, value: [office({ terminal: true }), laptop] });
     svc.setTerminalHost.mockResolvedValueOnce({ ok: true, value: [office(), laptop] });
     await openReceive();
-    expect(text()).toContain("Terminal uses Office-PC");
-    await click(buttonByText("Turn off"));
+    const sw = () =>
+      container.querySelector<HTMLInputElement>(
+        'input[aria-label="Use Office-PC in the terminal"]'
+      )!;
+    expect(sw().checked).toBe(true);
+    await click(sw());
     expect(svc.setTerminalHost).toHaveBeenLastCalledWith(null);
-    expect(text()).not.toContain("Terminal uses Office-PC");
+    expect(sw().checked).toBe(false);
+  });
+
+  it("connects one PC at a time: a paired PC shows Connect, and connecting switches", async () => {
+    svc.connectHost.mockResolvedValue({
+      ok: true,
+      value: [office({ active: false, online: null }), { ...laptop, active: true, online: true }],
+    });
+    await openReceive();
+    const rail = container.querySelector('[aria-labelledby="sa-join-title"]')!;
+    expect(rail.textContent).toContain("not connected");
+    await click(
+      rail.querySelector<HTMLButtonElement>('button[aria-label^="Chat with Amit-Laptop"]')!
+    );
+    expect(container.querySelector(".sa-route")!.textContent).toContain("NOT CONNECTED");
+    expect(
+      container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!.disabled
+    ).toBe(true);
+    // "Use in terminal" waits for Connect too.
+    expect(
+      container.querySelector<HTMLInputElement>(
+        'input[aria-label="Use Amit-Laptop in the terminal"]'
+      )!.disabled
+    ).toBe(true);
+    await click(buttonByText("Connect"));
+    expect(svc.connectHost).toHaveBeenCalledWith("h2");
+    expect(container.querySelector(".sa-route")!.textContent).toContain("LIVE");
+    expect(rail.textContent).toContain("Office-PCnot connected");
+  });
+
+  it("says before joining that the connected PC will be disconnected", async () => {
+    await openReceive();
+    await openJoinBox();
+    expect(text()).toContain("One PC is connected at a time: joining disconnects Office-PC.");
+  });
+
+  it("keeps New chat as a button beside Pop out, not in a menu", async () => {
+    desktop.tauri = true;
+    await openReceive();
+    const head = container.querySelector(".sa-chat-head")!;
+    const labels = [...head.querySelectorAll("button")].map((b) => b.textContent?.trim());
+    expect(labels).toContain("New chat");
+    expect(labels).toContain("Pop out");
+    // Empty conversation: nothing to start over yet.
+    expect(buttonByText("New chat")!.disabled).toBe(true);
   });
 
   it("writes to the person on a joined PC, and shows their new messages", async () => {
@@ -671,6 +774,22 @@ describe("Use a shared agent", () => {
     expect(container.querySelector('[aria-labelledby="sa-join-title"]')!.textContent).toContain(
       "99,999"
     );
+  });
+});
+
+describe("Status colours", () => {
+  it("picks a colour for sharing and for using another PC, and resets to the theme", async () => {
+    await mount();
+    await click(buttonByText("Colours"));
+    const pop = container.querySelector('[role="dialog"]')!;
+    expect(pop.textContent).toContain("Status colours");
+    expect(pop.textContent).toContain("Both");
+    const share = pop.querySelector<HTMLInputElement>('input[aria-label="Sharing colour"]')!;
+    await type(share, "#ff8800");
+    expect(document.documentElement.style.getPropertyValue("--sa-share-color")).toBe("#ff8800");
+    expect(pop.textContent).toContain("#ff8800");
+    await click(buttonByText("Use theme colours"));
+    expect(document.documentElement.style.getPropertyValue("--sa-share-color")).toBe("");
   });
 });
 
@@ -967,73 +1086,137 @@ describe("Share my agent", () => {
   });
 
   it("lists joined PCs with their usage, and disconnects or removes them", async () => {
-    const devices = [
+    const devices: ShareDevice[] = [
       {
         id: "d1",
         name: "Amit-Laptop",
         address: "192.168.1.34",
-        state: "connected" as const,
+        state: "connected",
         lastSeen: new Date().toISOString(),
         activeRunId: null,
         usage: { input: 900, output: 100, cacheRead: 0, cacheWrite: 0, runs: 2, costUsd: 0 },
+        grants: defaultGrants(),
       },
       {
         id: "d2",
         name: "Sita-Desktop",
         address: "192.168.1.41",
-        state: "disconnected" as const,
+        state: "disconnected",
         lastSeen: new Date().toISOString(),
         activeRunId: null,
         usage: emptyUsage(),
+        grants: defaultGrants(),
       },
     ];
     svc.getShareStatus.mockResolvedValue({ ok: true, value: { ...on, devices } });
     svc.disconnectDevice.mockResolvedValue({ ok: true, value: { ...on, devices } });
     svc.removeDevice.mockResolvedValue({ ok: true, value: on });
     await openShare();
-    const table = container.querySelector(".sa-devices")!;
-    expect(table.textContent).toContain("Amit-Laptop");
-    expect(table.textContent).toContain("1,000");
-    expect(table.textContent).toContain("2 requests");
-    // Disconnect and Remove live in each PC's "⋯" menu.
+    const rail = container.querySelector('[aria-labelledby="sa-pcs-title"]')!;
+    expect(rail.textContent).toContain("Amit-Laptop");
+    expect(rail.querySelector<HTMLElement>(".sa-tokens")!.textContent).toBe("1k tokens");
+    expect(rail.textContent).toContain("Manage Amit-Laptop");
+    // The selected PC's header says how many requests it made.
+    expect(container.querySelector(".sa-chat-sub")!.textContent).toContain("2 requests");
+    // Disconnect and Remove live in the selected PC's "⋯" menu.
     expect(buttonByText("Disconnect")).toBeUndefined();
     await openMenu("More for Amit-Laptop");
     await click(buttonByText("Disconnect"));
     expect(svc.disconnectDevice).toHaveBeenCalledWith("d1");
-    // Every PC can be removed (a connected one too); each asks twice.
+    // A disconnected PC can only be removed, and Remove asks twice.
+    await openDevice("Sita-Desktop");
     await openMenu("More for Sita-Desktop");
-    const sita = container.querySelector('article[aria-label="Sita-Desktop"]')!;
-    const removeSita = () =>
-      [...sita.querySelectorAll("button")].find((b) => /remove/i.test(b.textContent ?? ""))!;
-    expect([...sita.querySelectorAll("button")].map((b) => b.textContent)).not.toContain(
-      "Disconnect"
-    );
-    await click(removeSita());
-    expect(svc.removeDevice).not.toHaveBeenCalled(); // needs a second click
-    expect(removeSita().textContent).toBe("Confirm remove");
-    await click(removeSita());
+    expect(buttonByText("Disconnect")).toBeUndefined();
+    await click(buttonByText("Remove…"));
+    expect(svc.removeDevice).not.toHaveBeenCalled();
+    await click(buttonByText("Confirm remove"));
     expect(svc.removeDevice).toHaveBeenCalledWith("d2");
   });
 
   it("offers to clear every disconnected PC at once", async () => {
-    const gone = (id: string, name: string) => ({
+    const gone = (id: string, name: string): ShareDevice => ({
       id,
       name,
       address: "192.168.1.50",
-      state: "disconnected" as const,
+      state: "disconnected",
       lastSeen: new Date().toISOString(),
       activeRunId: null,
       usage: emptyUsage(),
+      grants: defaultGrants(),
     });
     const devices = [gone("d1", "Old-1"), gone("d2", "Old-2")];
     svc.getShareStatus.mockResolvedValue({ ok: true, value: { ...on, devices } });
     svc.removeDevice.mockResolvedValue({ ok: true, value: on });
     await openShare();
-    await click(buttonByText("Clear disconnected (2)"));
+    await click(buttonByText("Clear"));
     expect(svc.removeDevice).not.toHaveBeenCalled();
-    await click(buttonByText("Confirm: remove 2"));
+    await click(buttonByText("Confirm"));
     expect(svc.removeDevice).toHaveBeenCalledWith("d1");
     expect(svc.removeDevice).toHaveBeenCalledWith("d2");
+  });
+
+  it("names each access request plainly, and blocks Allow when it can't work", async () => {
+    const asking = (): ShareDevice => ({
+      id: "d1",
+      name: "Amit-Laptop",
+      address: "192.168.1.34",
+      state: "connected",
+      lastSeen: new Date().toISOString(),
+      activeRunId: null,
+      usage: emptyUsage(),
+      grants: defaultGrants(),
+      requests: [
+        {
+          id: "q1",
+          kind: "terminal",
+          status: "pending",
+          createdAt: new Date().toISOString(),
+        },
+        {
+          id: "q2",
+          kind: "model",
+          agent: "claude",
+          model: "opus",
+          note: "for a big refactor",
+          status: "pending",
+          createdAt: new Date().toISOString(),
+        },
+        {
+          id: "q3",
+          kind: "agent",
+          agent: "opencode",
+          status: "pending",
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    svc.getShareStatus.mockResolvedValue({ ok: true, value: { ...on, devices: [asking()] } });
+    svc.decideRequest.mockResolvedValue({
+      ok: true,
+      value: { ...on, devices: [{ ...asking(), requests: asking().requests!.slice(1) }] },
+    });
+    await openShare();
+    // The tab and the PC's row count requests, in words.
+    expect(container.querySelector("#sa-tab-pcs")!.textContent).toContain("3 requests");
+    expect(text()).not.toMatch(/\basks?\b(?! for more)/);
+    const card = () => container.querySelector('[aria-labelledby="sa-req-title"]')!;
+    const titles = [...card().querySelectorAll(".sa-req-title b")].map((b) => b.textContent);
+    expect(titles).toEqual([
+      "Use your agents from its terminal",
+      "Use Claude Code with the opus model",
+      "Use OpenCode",
+    ]);
+    expect(card().textContent).toContain("“for a big refactor”");
+    expect(card().textContent).toContain("Runs are billed to your account");
+    // OpenCode is not installed here: Allow can't work, and says why. Deny still can.
+    const rows = [...card().querySelectorAll(".sa-ask")];
+    const allowOf = (row: Element) =>
+      [...row.querySelectorAll("button")].find((b) => b.textContent === "Allow")!;
+    expect(allowOf(rows[2]).disabled).toBe(true);
+    expect(rows[2].textContent).toContain("OpenCode isn't installed on this PC.");
+    await click(allowOf(rows[0]));
+    expect(svc.decideRequest).toHaveBeenCalledWith("d1", "q1", true);
+    expect(card().textContent).toContain("Allowed: Use your agents from its terminal");
   });
 
   it("warns when Windows Firewall may block other PCs, and adds the rule on request", async () => {
@@ -1065,9 +1248,13 @@ describe("Share my agent", () => {
     ...over,
   });
 
-  /** A PC's row opens its details drawer, on Agent settings. */
+  /** Selects a PC in the Connected PCs list (its Agent settings show beside it). */
   const openDevice = (name: string) =>
-    click(container.querySelector(`article[aria-label="${name}"] .sa-device-open`) ?? undefined);
+    click(
+      container.querySelector(
+        `[aria-labelledby="sa-pcs-title"] .sa-host-select[aria-label^="${name}"]`
+      ) ?? undefined
+    );
 
   it("edits each agent's own settings for one PC", async () => {
     svc.getShareStatus.mockResolvedValue({
@@ -1088,19 +1275,20 @@ describe("Share my agent", () => {
     expect(panel.querySelector('input[aria-label="Allow OpenCode"]')).toBeNull();
 
     await click(buttonByText(/^Claude Code/));
-    const minutes = panel.querySelector<HTMLInputElement>(
-      'input[aria-label="Claude Code time limit in minutes"]'
-    )!;
-    expect(minutes.value).toBe("10");
+    // There is no per-task time limit to set: the saved one is kept as it is.
+    expect(panel.querySelector('input[aria-label="Claude Code time limit in minutes"]')).toBeNull();
+    expect(panel.textContent).not.toContain("min per task");
     expect(panel.textContent).toContain("Today: 12k tokens · 3 requests in the last hour");
 
     // A bad value is caught before anything is sent, inside that agent's card.
-    await type(minutes, "0");
+    const perHour = panel.querySelector<HTMLInputElement>(
+      'input[aria-label="Claude Code requests per hour"]'
+    )!;
+    await type(perHour, "0");
     await click(buttonByText("Save"));
     expect(svc.setDeviceGrants).not.toHaveBeenCalled();
-    expect(panel.textContent).toContain("minutes from 1 to 240");
+    expect(panel.textContent).toContain("Use 1 to");
 
-    await type(minutes, "5");
     await type(
       panel.querySelector<HTMLInputElement>('input[aria-label="Claude Code model"]')!,
       "haiku"
@@ -1128,12 +1316,12 @@ describe("Share my agent", () => {
       maxMinutes: 10,
       terminal: false,
       limits: {
-        claude: { maxMinutes: 5, dailyTokens: 50_000, perHour: 20 },
+        claude: { maxMinutes: 10, dailyTokens: 50_000, perHour: 20 },
         opencode: { maxMinutes: 10, dailyTokens: null, perHour: null },
       },
     });
-    // Saved: the panel closes.
-    expect(container.querySelector('[aria-label="Agent settings for Amit-Laptop"]')).toBeNull();
+    // Saved: the settings start again from what was saved.
+    expect(text()).not.toContain("Unsaved changes");
   });
 
   it("treats an agent switched off on this PC as off for every PC", async () => {
@@ -1163,9 +1351,9 @@ describe("Share my agent", () => {
     svc.setDeviceGrants.mockResolvedValue({ ok: true, value: { ...on, devices: [amit()] } });
     await openShare();
     await openDevice("Amit-Laptop");
-    expect(text()).toContain("opus · 30 min per task · 5k tokens/day · 2 requests/hour");
+    expect(text()).toContain("opus · 5k tokens/day · 2 requests/hour");
     await click(buttonByText("Reset to defaults"));
-    expect(text()).toContain("default model · 10 min per task · no daily limit");
+    expect(text()).toContain("default model · no daily limit");
     await click(buttonByText("Save"));
     expect(svc.setDeviceGrants.mock.calls[0][1].limits.claude).toEqual({
       maxMinutes: 10,
@@ -1215,22 +1403,16 @@ describe("Share my agent", () => {
     svc.getDeviceHistory.mockResolvedValue({ ok: true, value: history });
     await openShare();
     await openDevice("Amit-Laptop");
-    await click(buttonByText("Usage"));
+    await click(buttonByText(/^Usage/));
     await flush();
     expect(svc.getDeviceHistory).toHaveBeenCalledWith("d1");
     const panel = container.querySelector('[aria-label="Usage of Amit-Laptop"]')!;
     expect(panel.textContent).toContain("2 requests · 1,000 tokens · $0.05");
-    const rows = [...panel.querySelectorAll('[aria-label="Recent tasks"] tbody tr')].map(
-      (r) => r.textContent
-    );
-    expect(rows[0]).toContain("why does this deadlock?");
-    expect(rows[0]).toContain("Claude Code · haiku");
-    expect(rows[0]).toContain("Failed");
-    expect(rows[0]).toContain("2m 05s");
-    expect(rows[1]).toContain("what is a mutex?");
-    expect(rows[1]).toContain("Done");
-    // The drawer closes with its close button.
-    await click(container.querySelector('button[aria-label="Close details"]') ?? undefined);
+    // Only the totals: no per-task history (titles, status, per-task tokens).
+    expect(panel.querySelector('[aria-label="Recent tasks"]')).toBeNull();
+    expect(panel.textContent).not.toContain("why does this deadlock?");
+    // Back to Agent settings from "Manage Amit-Laptop".
+    await click(buttonByText(/^Agent settings/));
     expect(container.querySelector('[aria-label="Usage of Amit-Laptop"]')).toBeNull();
   });
 
@@ -1239,6 +1421,7 @@ describe("Share my agent", () => {
       ok: true,
       value: {
         ...on,
+        devices: [amit({ activeRunId: "r1" })],
         runs: [
           {
             id: "r1",
@@ -1251,7 +1434,9 @@ describe("Share my agent", () => {
     });
     svc.stopHostRun.mockResolvedValue({ ok: true, value: on });
     await openShare();
-    expect(text()).toContain("Amit-Laptop is running");
+    expect(container.querySelector('[aria-label="Live run"]')!.textContent).toContain(
+      "Running claude"
+    );
     await click(buttonByText("Stop"));
     expect(svc.stopHostRun).toHaveBeenCalledWith("r1");
   });

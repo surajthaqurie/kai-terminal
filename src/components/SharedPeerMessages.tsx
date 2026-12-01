@@ -179,7 +179,8 @@ export const JoinedPeerMessages: FC<JoinedPeerMessagesProps> = ({
   visible = true,
   actions,
 }) => {
-  const pollId = visible && host.connected ? host.id : null;
+  // Only the connected PC is asked for new messages (one PC is connected at a time).
+  const pollId = visible && host.connected && host.active ? host.id : null;
   useEffect(() => {
     if (!pollId) return;
     let stop = false;
@@ -207,9 +208,11 @@ export const JoinedPeerMessages: FC<JoinedPeerMessagesProps> = ({
       blocked={
         !host.connected
           ? `${host.name} removed this PC. Join it again to write to its owner.`
-          : host.online === false
-            ? `${host.name} is offline. You can write again once it's back.`
-            : null
+          : !host.active
+            ? `${host.name} is not connected. Connect to it to write to its owner.`
+            : host.online === false
+              ? `${host.name} is offline. You can write again once it's back.`
+              : null
       }
       actions={actions}
       onSend={async (text) => {

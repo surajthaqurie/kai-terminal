@@ -193,7 +193,9 @@ export class SharedAgentService {
         // The same reading as the panel: a link inside a message, or broken over lines, still joins.
         const reading = readInviteLink(str(req.link, "link", 2000));
         if (!reading.ok) throw new BadRequest(reading.reason);
+        const previous = this.client.activeId();
         const record = await this.client.join(reading.target, req.name);
+        if (previous && previous !== record.id) this.disconnectLocally(previous);
         await this.checkOne(record.id);
         this.pushHosts();
         return { ok: true, host: this.viewOf(this.client.get(record.id) ?? record) };
@@ -205,6 +207,18 @@ export class SharedAgentService {
         this.pushHosts();
         return { ok: true };
       }
+      case "host_connect": {
+        const id = str(req.hostId, "hostId");
+        if ([...this.chats.values()].some((c) => c.hostId !== id)) {
+          throw new BadRequest("Wait for the answer to finish, or stop it, then switch PCs.");
+        }
+        const previous = this.client.activeId();
+        this.client.setActive(id);
+        if (previous && previous !== id) this.disconnectLocally(previous);
+        await this.checkOne(id);
+        this.pushHosts(true);
+        return { ok: true, hosts: this.hostsView() };
+      }
       case "host_terminal": {
         if (req.hostId === null) writeTerminalRoute(this.dir, null);
         else {
@@ -215,6 +229,7 @@ export class SharedAgentService {
               `${host.name} removed this PC. Join it again with a new invite link.`
             );
           }
+          this.requireActive(host);
           if (this.status.get(host.id)?.terminalAllowed === false) {
             throw new BadRequest(
               `${host.name} doesn't let this PC use its agents from the terminal. You can still chat with them here.`
@@ -233,6 +248,7 @@ export class SharedAgentService {
             `${host.name} removed this PC. Join it again with a new invite link.`
           );
         }
+        this.requireActive(host);
         let ask;
         try {
           ask = parseAccessAsk(req);
@@ -253,6 +269,7 @@ export class SharedAgentService {
             `${host.name} removed this PC. Join it again with a new invite link.`
           );
         }
+        this.requireActive(host);
         let text: string;
         try {
           text = parsePeerText(req.text);
@@ -266,6 +283,7 @@ export class SharedAgentService {
         return { ok: true, hosts: this.hostsView() };
       }
       case "host_messages": {
+        // Only the connected PC is asked; the others are not contacted at all.
         await this.checkOne(str(req.hostId, "hostId"));
         this.pushHosts();
         return { ok: true, hosts: this.hostsView() };
@@ -434,8 +452,32 @@ export class SharedAgentService {
 
   // ---------------------------------------------------------------- joined PCs
 
-  private viewOf(h: HostRecord, terminalId = readTerminalRoute(this.dir)): JoinedHost {
+  /** Refuses anything but the connected PC: only one joined PC is connected at a time. */
+  private requireActive(host: HostRecord): void {
+    if (this.client.activeId() !== host.id) {
+      throw new BadRequest(
+        `${host.name} is not connected. Connect to it first: one PC is connected at a time.`
+      );
+    }
+  }
+
+  /**
+   * The PC that was connected, after joining or connecting to another: its chats
+   * stop, "Use in terminal" goes off and it is no longer checked. It stays paired.
+   */
+  private disconnectLocally(id: string): void {
+    for (const chat of this.chats.values()) if (chat.hostId === id) this.abortChat(chat);
+    this.status.delete(id);
+    if (readTerminalRoute(this.dir) === id) writeTerminalRoute(this.dir, null);
+  }
+
+  private viewOf(
+    h: HostRecord,
+    terminalId = readTerminalRoute(this.dir),
+    activeId = this.client.activeId()
+  ): JoinedHost {
     const s = this.status.get(h.id);
+    const active = h.connected && activeId === h.id;
     return {
       id: h.id,
       name: h.name,
@@ -444,12 +486,13 @@ export class SharedAgentService {
       internet: allowedOrigin(h.origin)?.tunnel === true,
       connectedAt: h.connectedAt,
       connected: h.connected,
+      active,
       safetyCode: this.client.safetyCodeOf(h.id),
-      terminal: h.connected && terminalId === h.id,
+      terminal: active && terminalId === h.id,
       terminalAllowed: s?.terminalAllowed ?? true,
       ...(s?.requests ? { requests: s.requests } : {}),
       ...(s?.messages?.length ? { messages: s.messages } : {}),
-      online: h.connected ? (s?.online ?? null) : null,
+      online: active ? (s?.online ?? null) : null,
       latencyMs: s?.latencyMs ?? null,
       checkedAt: s?.checkedAt ?? null,
       agents: s?.agents ?? [],
@@ -460,7 +503,8 @@ export class SharedAgentService {
 
   private hostsView(): JoinedHost[] {
     const terminalId = readTerminalRoute(this.dir);
-    return this.client.list().map((h) => this.viewOf(h, terminalId));
+    const activeId = this.client.activeId();
+    return this.client.list().map((h) => this.viewOf(h, terminalId, activeId));
   }
 
   private pushHosts(force = false): void {
@@ -475,7 +519,7 @@ export class SharedAgentService {
   /** `refetchMessages`: fetch the messages even if the newest id looks unchanged. */
   private async checkOne(id: string, refetchMessages = false): Promise<void> {
     const host = this.client.get(id);
-    if (!host || !host.connected) return;
+    if (!host || !host.connected || this.client.activeId() !== id) return;
     const checkedAt = new Date().toISOString();
     try {
       const me = await this.client.me(id);
@@ -539,10 +583,9 @@ export class SharedAgentService {
   /** Checks every joined PC. Overlapping calls share one check. */
   private checkHosts(): Promise<void> {
     if (this.checking) return this.checking;
-    const ids = this.client
-      .list()
-      .filter((h) => h.connected)
-      .map((h) => h.id);
+    // Only the connected PC: the others are paired but not contacted.
+    const active = this.client.activeId();
+    const ids = active ? [active] : [];
     const run = async () => {
       if (ids.length) await Promise.all(ids.map((id) => this.checkOne(id)));
       this.pushHosts();
@@ -574,9 +617,11 @@ export class SharedAgentService {
     if (this.chats.has(chatId))
       return fail("busy", "That chat is already answering. Stop it first.");
     const hostId = req.hostId === null ? null : str(req.hostId, "hostId");
-    if (!hostId || !this.client.get(hostId)?.connected) {
+    const chatHost = hostId ? this.client.get(hostId) : undefined;
+    if (!chatHost?.connected) {
       throw new BadRequest("Join a PC first: paste its invite link, then chat with its agent.");
     }
+    this.requireActive(chatHost);
     const chat: ChatState = { id: chatId, aborter: new AbortController(), stopped: false, hostId };
     this.chats.set(chatId, chat);
     void this.runChat(chat, req)

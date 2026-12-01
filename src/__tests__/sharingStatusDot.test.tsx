@@ -2,11 +2,17 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SharedAgentEvent, ShareStatus } from "../core/sharedAgent/types";
+import {
+  emptyUsage,
+  type JoinedHost,
+  type SharedAgentEvent,
+  type ShareStatus,
+} from "../core/sharedAgent/types";
 
 const svc = vi.hoisted(() => ({
   getShareStatus: vi.fn(),
   onSharedAgentEvent: vi.fn(),
+  peekShareStatus: () => null,
 }));
 vi.mock("../services/sharedAgentService", () => svc);
 
@@ -74,7 +80,7 @@ describe("sharing status on the AI CLI providers icon", () => {
     expect(svc.getShareStatus).not.toHaveBeenCalled();
   });
 
-  it("shows a green dot while sharing is on, and drops it when sharing stops", async () => {
+  it("shows the sharing dot while sharing is on, and drops it when sharing stops", async () => {
     svc.getShareStatus.mockResolvedValue({
       ok: true,
       value: status({
@@ -101,7 +107,7 @@ describe("sharing status on the AI CLI providers icon", () => {
       }),
     });
     await act(async () => push({ event: "share" }));
-    expect(dot()).not.toBeNull();
+    expect(dot()?.className).toContain("sa-activity-share");
     expect(aiCli().title).toContain("Sharing your agents · 1 PC connected · internet on");
     // A status, not a toggle: the button itself is not pressed or highlighted.
     expect(aiCli().getAttribute("aria-pressed")).toBeNull();
@@ -117,6 +123,40 @@ describe("sharing status on the AI CLI providers icon", () => {
     svc.getShareStatus.mockResolvedValue({ ok: true, value: status({ enabled: true }) });
     await act(async () => push({ event: "share" }));
     expect(dot()).not.toBeNull();
+    await act(async () => push({ event: "service_exit" }));
+    expect(dot()).toBeNull();
+  });
+
+  it("shows the using colour while connected to another PC, and blinks when also sharing", async () => {
+    const office: JoinedHost = {
+      id: "h1",
+      name: "Office-PC",
+      hostName: "Office-PC",
+      address: "192.168.1.20:8765",
+      internet: false,
+      connectedAt: "",
+      connected: true,
+      active: true,
+      online: true,
+      latencyMs: 12,
+      checkedAt: null,
+      agents: [],
+      usage: emptyUsage(),
+      safetyCode: "",
+      terminal: false,
+      terminalAllowed: true,
+    };
+    await act(async () => push({ event: "hosts", hosts: [office] }));
+    expect(dot()?.className).toContain("sa-activity-use");
+    expect(aiCli().title).toContain("Connected to another PC's agent");
+
+    svc.getShareStatus.mockResolvedValue({ ok: true, value: status({ enabled: true }) });
+    await act(async () => push({ event: "share" }));
+    expect(dot()?.className).toContain("sa-activity-both");
+
+    // Paired but not the connected PC (one at a time): not "using".
+    await act(async () => push({ event: "hosts", hosts: [{ ...office, active: false }] }));
+    expect(dot()?.className).toContain("sa-activity-share");
     await act(async () => push({ event: "service_exit" }));
     expect(dot()).toBeNull();
   });

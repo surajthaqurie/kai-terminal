@@ -8,8 +8,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { MessagesSquare, Plus, Send, Square } from "lucide-react";
-import { MenuItem, SharedAgentMenu } from "./SharedAgentMenu";
+import { Link2, MessagesSquare, Plus, Send, Square } from "lucide-react";
+import { SharedAgentMenu } from "./SharedAgentMenu";
 import { useAutoGrow } from "../hooks/useAutoGrow";
 import type {
   AgentView,
@@ -57,6 +57,13 @@ interface ChatProps {
   bar?: ReactNode;
   /** The "⋯" menu closed (undoes a half-done confirm step among `menuItems`). */
   onMenuClose?: () => void;
+  /**
+   * Connects to the selected PC when it is not the connected one (one PC at a
+   * time). Shown in the header and in the empty conversation.
+   */
+  onConnect?: (id: string) => void;
+  /** True while a Connect is in progress. */
+  connecting?: boolean;
 }
 
 /** Chat with a joined PC's agent. Shared by the panel and the popped-out window. */
@@ -71,6 +78,8 @@ export const SharedAgentChat: FC<ChatProps> = ({
   menuItems,
   bar,
   onMenuClose,
+  onConnect,
+  connecting = false,
 }) => {
   const [messages, setMessages] = useState<ChatMsg[]>(initial?.messages ?? []);
   const [agent, setAgent] = useState<SharedAgentId>(initial?.agent ?? "claude");
@@ -98,6 +107,11 @@ export const SharedAgentChat: FC<ChatProps> = ({
   const route = useMemo(() => describeRoute(host), [host]);
   const choices = useMemo(() => agentChoices(host), [host]);
   const canSend = Boolean(host?.connected) && choices.length > 0;
+  /** A joined PC that is paired but not the connected one: offer Connect (one at a time). */
+  const connectTarget = host?.connected && !host.active && onConnect ? host : null;
+  const doConnect = () => {
+    if (connectTarget) onConnect?.(connectTarget.id);
+  };
 
   const snapshot = useMemo<ChatSnapshot>(
     () => ({ hostId, agent, messages, sessions: { ...sessions.current } }),
@@ -352,25 +366,34 @@ export const SharedAgentChat: FC<ChatProps> = ({
           ) : (
             choices[0] && <span className="sa-badge sa-chat-agent">{agentLabel(choices[0])}</span>
           )}
+          {connectTarget && (
+            <button
+              type="button"
+              className="btn btn-primary btn-small"
+              onClick={doConnect}
+              disabled={connecting}
+              title={`Connect to ${connectTarget.name}. The PC that is connected now is disconnected.`}
+            >
+              <Link2 size={13} aria-hidden="true" />
+              <span>{connecting ? "Connecting…" : "Connect"}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-secondary btn-small"
+            onClick={newChat}
+            disabled={busy || messages.length === 0}
+            title="Start a new conversation"
+          >
+            <Plus size={13} aria-hidden="true" />
+            <span>New chat</span>
+          </button>
           {actions?.({ busy, snapshot })}
-          <SharedAgentMenu label="More chat actions" onClose={onMenuClose}>
-            {(close) => (
-              <>
-                <MenuItem
-                  onClick={() => {
-                    newChat();
-                    close();
-                  }}
-                  disabled={busy || messages.length === 0}
-                  title="Start a new conversation"
-                >
-                  <Plus size={13} aria-hidden="true" />
-                  New chat
-                </MenuItem>
-                {menuItems?.(close)}
-              </>
-            )}
-          </SharedAgentMenu>
+          {menuItems && (
+            <SharedAgentMenu label="More chat actions" onClose={onMenuClose}>
+              {(close) => menuItems(close)}
+            </SharedAgentMenu>
+          )}
         </div>
       </header>
       {bar}
@@ -382,10 +405,23 @@ export const SharedAgentChat: FC<ChatProps> = ({
             <p>
               {canSend
                 ? "Ask anything. The agent can't see your files, and the chat clears when you close this window."
-                : host?.connected
-                  ? `${host.name} has no agent to answer right now.`
-                  : "Join a PC to chat with its agent."}
+                : connectTarget
+                  ? `${connectTarget.name} is not connected. One PC is connected at a time: connecting to it disconnects the other.`
+                  : host?.connected
+                    ? `${host.name} has no agent to answer right now.`
+                    : "Join a PC to chat with its agent."}
             </p>
+            {connectTarget && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={doConnect}
+                disabled={connecting}
+              >
+                <Link2 size={13} aria-hidden="true" />
+                {connecting ? "Connecting…" : `Connect to ${connectTarget.name}`}
+              </button>
+            )}
             {canSend && (
               <div className="sa-suggest">
                 {SUGGESTIONS.map((s) => (
@@ -439,7 +475,13 @@ export const SharedAgentChat: FC<ChatProps> = ({
           value={input}
           maxLength={20000}
           disabled={!canSend}
-          placeholder={canSend && host ? `Message ${host.name}'s agent…` : "Join a PC to chat"}
+          placeholder={
+            canSend && host
+              ? `Message ${host.name}'s agent…`
+              : connectTarget
+                ? `Connect to ${connectTarget.name} to chat`
+                : "Join a PC to chat"
+          }
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKey}
         />

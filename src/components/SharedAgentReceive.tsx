@@ -8,10 +8,11 @@ import {
   MessageCircle,
   PictureInPicture2,
   Plus,
+  SquareTerminal,
 } from "lucide-react";
 import { readInviteLink } from "../core/sharedAgent/invite";
 import { readClipboardText } from "../services/clipboardService";
-import { joinHost, leaveHost, setTerminalHost } from "../services/sharedAgentService";
+import { connectHost, joinHost, leaveHost, setTerminalHost } from "../services/sharedAgentService";
 import { usePeerUnread } from "../services/sharedPeerSeen";
 import {
   closeChatWindow,
@@ -28,7 +29,6 @@ import { SharedAgentChat } from "./SharedAgentChat";
 import { JoinedPeerMessages } from "./SharedPeerMessages";
 import { MenuDivider, MenuItem } from "./SharedAgentMenu";
 import { formatCost, hostStatusPill, tokenBreakdown, tokensUsed } from "./sharedAgentViewModel";
-import type { JoinedHost } from "../core/sharedAgent/types";
 
 const IDLE_HINT =
   "Links work once and expire. The secret stays in the #fragment and is never logged.";
@@ -77,10 +77,12 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
   const [view, setView] = useState<"agent" | "messages">("agent");
   const peerUnread = usePeerUnread();
 
-  // Pick a PC to talk to once there is one, and drop one that was left.
+  // Pick a PC to talk to once there is one (the connected one first), and drop one that was left.
   useEffect(() => {
     if (activeId && hosts.some((h) => h.id === activeId)) return;
-    setActiveId(hosts.find((h) => h.connected)?.id ?? hosts[0]?.id ?? null);
+    setActiveId(
+      hosts.find((h) => h.active)?.id ?? hosts.find((h) => h.connected)?.id ?? hosts[0]?.id ?? null
+    );
   }, [hosts, activeId]);
 
   useEffect(
@@ -112,9 +114,20 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
     }
     setLink("");
     setChecked(false);
-    setNotice(`Joined ${res.value.name}.`);
-    setHosts((hs) => [...hs.filter((h) => h.id !== res.value.id), res.value]);
-    if (!busy) setActiveId(res.value.id);
+    const previous = hosts.find((h) => h.active && h.id !== res.value.id);
+    setNotice(
+      previous
+        ? `Joined ${res.value.name}. ${previous.name} was disconnected: one PC is connected at a time.`
+        : `Joined ${res.value.name}.`
+    );
+    // The PC that was connected is not any more (the service's next list says the same).
+    setHosts((hs) => [
+      ...hs
+        .filter((h) => h.id !== res.value.id)
+        .map((h) => (h.active ? { ...h, active: false, terminal: false, online: null } : h)),
+      res.value,
+    ]);
+    setActiveId(res.value.id);
   };
 
   /** Keeps just the link from pasted text, so a whole message can be pasted. */
@@ -146,8 +159,24 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
     }
   };
 
+  const [connecting, setConnecting] = useState(false);
+  /** Connects to a joined PC; the one that was connected is disconnected (it stays paired). */
+  const connectTo = async (id: string) => {
+    if (connecting) return;
+    setConnecting(true);
+    const res = await connectHost(id);
+    setConnecting(false);
+    if (!res.ok) {
+      setRailError(res.error.message);
+      return;
+    }
+    setRailError(null);
+    setHosts(res.value);
+    setActiveId(id);
+  };
+
   const [termBusy, setTermBusy] = useState(false);
-  /** Turns off "Use in terminal" left on from before (it can no longer be switched on here). */
+  /** "Use in terminal" on for this PC (null: off). Only one PC at a time. */
   const setTerminal = async (id: string | null) => {
     setTermBusy(true);
     const res = await setTerminalHost(id);
@@ -276,6 +305,14 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
     ) : (
       <p className="sa-muted sa-join-msg">{IDLE_HINT}</p>
     );
+  // Joining another PC disconnects the connected one: say so before Join is pressed.
+  const connectedNow = hosts.find((h) => h.active);
+  const swapNote =
+    connectedNow && connectedNow.id !== sameHost?.id ? (
+      <p className="sa-join-msg sa-join-swap" role="note">
+        One PC is connected at a time: joining disconnects <b>{connectedNow.name}</b>.
+      </p>
+    ) : null;
 
   if (loaded && loadError && !hosts.length) {
     return (
@@ -344,6 +381,7 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
           <div className="sa-join-pop" id="sa-join-pop">
             {joinForm}
             {joinMessage}
+            {swapNote}
           </div>
         )}
         {railError && (
@@ -383,7 +421,9 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
                     <span className="sa-muted">
                       {!h.connected
                         ? "removed you"
-                        : `${h.internet ? "internet" : h.address}${pill.tone === "ok" ? "" : ` · ${pill.label.toLowerCase()}`} · `}
+                        : !h.active
+                          ? "not connected · "
+                          : `${h.internet ? "internet" : h.address}${pill.tone === "ok" ? "" : ` · ${pill.label.toLowerCase()}`} · `}
                       {h.connected && (
                         <span className="sa-tokens" title={tokenBreakdown(h.usage)}>
                           <b>{tokensUsed(h.usage)}</b> tokens
@@ -396,7 +436,6 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
             );
           })}
         </ul>
-        <TerminalStatus hosts={hosts} onOff={() => void setTerminal(null)} busy={termBusy} />
         {/* What to show for the selected PC: its AI agent, or the person on it. */}
         {host && (
           <div className="sa-rail-foot" role="tablist" aria-label={`Talk to ${host.name}`}>
@@ -434,6 +473,44 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
                 </span>
               )}
             </button>
+            <label
+              className={`sa-rail-item sa-rail-term${host.terminal ? " is-active" : ""}`}
+              title={
+                !host.connected
+                  ? "This PC removed you. Join it again to use it in the terminal."
+                  : !host.active
+                    ? `Connect to ${host.name} first. One PC is connected at a time.`
+                    : !host.terminalAllowed
+                      ? `${host.name} doesn't let this PC use its agents from the terminal.`
+                      : "While on, kai claude and kai opencode in any Kai Terminal tab use this PC's agents. Stays on until you switch it off."
+              }
+            >
+              <SquareTerminal size={15} aria-hidden="true" />
+              <span className="sa-rail-item-main">
+                <span>Use in terminal</span>
+                <span className="sa-muted">
+                  {!host.active
+                    ? "connect to it first"
+                    : host.terminalAllowed
+                      ? "kai claude / kai opencode"
+                      : "not allowed by its owner"}
+                </span>
+              </span>
+              <span className="sa-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label={`Use ${host.name} in the terminal`}
+                  checked={host.terminal}
+                  disabled={
+                    termBusy ||
+                    (!host.terminal && (!host.active || !host.connected || !host.terminalAllowed))
+                  }
+                  onChange={(e) => void setTerminal(e.target.checked ? host.id : null)}
+                />
+                <span aria-hidden="true" />
+              </span>
+            </label>
           </div>
         )}
       </aside>
@@ -466,6 +543,8 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
                 chatSnap.current = s;
               }}
               onMenuClose={() => setLeaving(null)}
+              onConnect={(id) => void connectTo(id)}
+              connecting={connecting}
               bar={
                 host?.safetyCode ? (
                   <div className="sa-chat-bar">
@@ -510,51 +589,26 @@ export const SharedAgentReceive: FC<ReceiveProps> = ({ active }) => {
             host={host}
             setHosts={setHosts}
             visible={active}
-            actions={popOutButton("messages", busy)}
+            actions={
+              <>
+                {host.connected && !host.active && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-small"
+                    onClick={() => void connectTo(host.id)}
+                    disabled={connecting}
+                    title={`Connect to ${host.name}. The PC that is connected now is disconnected.`}
+                  >
+                    <Link2 size={13} aria-hidden="true" />
+                    <span>{connecting ? "Connecting…" : "Connect"}</span>
+                  </button>
+                )}
+                {popOutButton("messages", busy)}
+              </>
+            }
           />
         )}
       </div>
-    </div>
-  );
-};
-
-/**
- * Only when "Use in terminal" was left on from before: which PC the terminal
- * uses, and a way to switch it off. It can't be switched on here any more.
- */
-const TerminalStatus: FC<{ hosts: JoinedHost[]; onOff: () => void; busy: boolean }> = ({
-  hosts,
-  onOff,
-  busy,
-}) => {
-  const host = hosts.find((h) => h.terminal);
-  if (!host) return null;
-  const agents = host.agents.filter((a) => a.available);
-  return (
-    <div className="sa-term-status" role="status" aria-label="Terminal uses a shared PC">
-      <span className="sa-term-status-head">
-        <span className="sa-dot sa-dot-ok sa-dot-live" aria-hidden="true" />
-        <strong>Terminal uses {host.name}</strong>
-        <button
-          type="button"
-          className="btn btn-secondary btn-small sa-ghost"
-          onClick={onOff}
-          disabled={busy}
-        >
-          Turn off
-        </button>
-      </span>
-      <span className="sa-muted">
-        {(agents.length ? agents.map((a) => `kai ${a.id}`) : ["kai claude", "kai opencode"]).map(
-          (cmd, i) => (
-            <span key={cmd}>
-              {i > 0 ? " · " : ""}
-              <code className="sa-code">{cmd}</code>
-            </span>
-          )
-        )}{" "}
-        in any tab · <code className="sa-code">/attach</code> sends a file
-      </span>
     </div>
   );
 };

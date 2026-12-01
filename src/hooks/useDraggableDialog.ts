@@ -1,0 +1,183 @@
+import { RefObject, useEffect } from "react";
+
+interface Placement {
+  x: number;
+  y: number;
+  width?: string;
+  height?: string;
+}
+
+const NARROW = "(max-width: 600px)";
+/** How much of the dialog must stay on screen while it is dragged. */
+const KEEP_VISIBLE_PX = 96;
+const HEADER_PX = 48;
+
+function readPlacement(key: string): Placement | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) ?? "null") as Partial<Placement> | null;
+    if (!raw || !Number.isFinite(raw.x) || !Number.isFinite(raw.y)) return null;
+    return {
+      x: raw.x as number,
+      y: raw.y as number,
+      width: typeof raw.width === "string" ? raw.width : undefined,
+      height: typeof raw.height === "string" ? raw.height : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePlacement(key: string, p: Placement): void {
+  try {
+    if (!p.x && !p.y && !p.width && !p.height) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(p));
+  } catch {
+    // Not remembered (storage off): it still moves for this session.
+  }
+}
+
+/**
+ * Lets a dialog be moved by its header and resized from its corner, and
+ * remembers where it was left.
+ *
+ * - Drag the header (not its buttons) to move it; it always keeps part of
+ *   itself and its header on screen.
+ * - Resize from the bottom-right corner (CSS `resize`, see `.is-movable`).
+ * - Double-click the header to put it back in the middle at its usual size.
+ * - Keyboard: focus the header, then Alt+arrows (Alt+Shift for bigger steps).
+ *
+ * The offset uses the CSS `translate` property, so an opening `transform`
+ * animation still plays. Nothing moves on narrow (phone-width) windows.
+ */
+export function useDraggableDialog(
+  dialogRef: RefObject<HTMLElement | null>,
+  storageKey: string,
+  /** False while the dialog is not rendered (closed). */
+  enabled = true
+): void {
+  useEffect(() => {
+    if (!enabled) return;
+    const dialog = dialogRef.current;
+    const handle = dialog?.querySelector<HTMLElement>(".modal-header");
+    if (!dialog || !handle) return;
+    const narrow = window.matchMedia?.(NARROW);
+    if (narrow?.matches) return;
+
+    const saved = readPlacement(storageKey);
+    let x = saved?.x ?? 0;
+    let y = saved?.y ?? 0;
+    if (saved?.width) dialog.style.width = saved.width;
+    if (saved?.height) dialog.style.height = saved.height;
+
+    dialog.classList.add("is-movable");
+    handle.classList.add("is-drag-handle");
+    handle.tabIndex = 0;
+    handle.title = "Drag to move · double-click to reset";
+    handle.setAttribute(
+      "aria-description",
+      "Alt and the arrow keys move this window. Double-click to put it back."
+    );
+
+    const place = () => {
+      dialog.style.translate = x || y ? `${x}px ${y}px` : "";
+    };
+    /** Keeps the header and some of the dialog inside the window. */
+    const clamp = () => {
+      const r = dialog.getBoundingClientRect();
+      const left = r.left - x;
+      const top = r.top - y;
+      x = Math.min(
+        Math.max(x, KEEP_VISIBLE_PX - r.width - left),
+        innerWidth - KEEP_VISIBLE_PX - left
+      );
+      y = Math.min(Math.max(y, -top), innerHeight - HEADER_PX - top);
+    };
+    const save = () =>
+      savePlacement(storageKey, {
+        x,
+        y,
+        width: dialog.style.width || undefined,
+        height: dialog.style.height || undefined,
+      });
+    clamp();
+    place();
+
+    let start: { px: number; py: number; x: number; y: number; id: number } | null = null;
+    const onDown = (e: PointerEvent) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest("button, a, input, select")) return;
+      start = { px: e.clientX, py: e.clientY, x, y, id: e.pointerId };
+      handle.setPointerCapture(e.pointerId);
+      dialog.classList.add("is-dragging");
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!start || e.pointerId !== start.id) return;
+      x = start.x + e.clientX - start.px;
+      y = start.y + e.clientY - start.py;
+      clamp();
+      place();
+    };
+    const onUp = (e: PointerEvent) => {
+      if (!start || e.pointerId !== start.id) return;
+      start = null;
+      dialog.classList.remove("is-dragging");
+      save();
+    };
+    const onDouble = (e: MouseEvent) => {
+      if ((e.target as HTMLElement).closest("button, a, input, select")) return;
+      x = 0;
+      y = 0;
+      dialog.style.width = "";
+      dialog.style.height = "";
+      place();
+      save();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.target !== handle) return;
+      const step = e.shiftKey ? 64 : 16;
+      const move: Record<string, [number, number]> = {
+        ArrowLeft: [-step, 0],
+        ArrowRight: [step, 0],
+        ArrowUp: [0, -step],
+        ArrowDown: [0, step],
+      };
+      const d = move[e.key];
+      if (!d) return;
+      e.preventDefault();
+      x += d[0];
+      y += d[1];
+      clamp();
+      place();
+      save();
+    };
+    // A resize from the corner is remembered when it ends.
+    const resized =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            if (dialog.style.width || dialog.style.height) save();
+          });
+    const onWindowResize = () => {
+      clamp();
+      place();
+    };
+
+    handle.addEventListener("pointerdown", onDown);
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+    handle.addEventListener("dblclick", onDouble);
+    handle.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onWindowResize);
+    resized?.observe(dialog);
+    return () => {
+      handle.removeEventListener("pointerdown", onDown);
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      handle.removeEventListener("dblclick", onDouble);
+      handle.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onWindowResize);
+      resized?.disconnect();
+    };
+  }, [dialogRef, storageKey, enabled]);
+}

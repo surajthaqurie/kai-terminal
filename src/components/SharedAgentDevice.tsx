@@ -4,7 +4,6 @@ import {
   MAX_DAILY_TOKENS,
   MAX_REQUESTS_PER_HOUR,
   MAX_RUN_MINUTES_LIMIT,
-  MAX_TASKS_PER_DEVICE,
   MIN_DAILY_TOKENS,
   MODEL_RE,
   MODEL_SUGGESTIONS,
@@ -27,11 +26,9 @@ import {
   type SharedResult,
 } from "../services/sharedAgentService";
 import {
-  TASK_STATUS_LABELS,
   formatAgo,
   formatCompact,
   formatCost,
-  formatDuration,
   tokenBreakdown,
   tokensUsed,
 } from "./sharedAgentViewModel";
@@ -104,7 +101,6 @@ function draftSummary(d: AgentDraft, hostModel = ""): string {
   const perHour = optionalNumber(d.perHour);
   return [
     d.model.trim() || hostModel || "default model",
-    `${d.minutes || "?"} min per task`,
     daily ? `${formatCompact(daily)} tokens/day` : "no daily limit",
     perHour ? `${perHour} requests/hour` : null,
   ]
@@ -285,119 +281,105 @@ export const DevicePermissions: FC<PermissionsProps> = ({ device, agents, apply,
                   <span aria-hidden="true" />
                 </label>
               </div>
-              {expanded && (
-                <div className="sa-acfg-body" id={`${fid}-body`}>
-                  <div className="sa-acfg-grid">
-                    <label className="sa-fld" htmlFor={`${fid}-model`}>
-                      <span className="sa-field-label">Model</span>
-                      <input
-                        id={`${fid}-model`}
-                        className="text-input sa-mono"
-                        aria-label={`${a.name} model`}
-                        list={MODEL_SUGGESTIONS[a.id] ? `${fid}-models` : undefined}
-                        placeholder={
-                          a.model ? `Same as all PCs: ${a.model}` : "Agent's default model"
-                        }
-                        maxLength={100}
-                        spellCheck={false}
-                        disabled={!on}
-                        value={d.model}
-                        onChange={(e) => edit(a.id, { model: e.target.value })}
-                      />
-                      {MODEL_SUGGESTIONS[a.id] && (
-                        <datalist id={`${fid}-models`}>
-                          {MODEL_SUGGESTIONS[a.id]!.map((m) => (
-                            <option key={m} value={m} />
-                          ))}
-                        </datalist>
-                      )}
-                    </label>
-                    <label className="sa-fld" htmlFor={`${fid}-minutes`}>
-                      <span className="sa-field-label">Stop a task after</span>
-                      <span className="sa-row">
+              {/* Always rendered: it opens and closes in place, so nothing below jumps. */}
+              <div className={`sa-acfg-collapse${expanded ? " is-open" : ""}`} inert={!expanded}>
+                <div className="sa-acfg-clip">
+                  <div className="sa-acfg-body" id={`${fid}-body`}>
+                    <div className="sa-acfg-grid">
+                      <label className="sa-fld" htmlFor={`${fid}-model`}>
+                        <span className="sa-field-label">Model</span>
                         <input
-                          id={`${fid}-minutes`}
-                          className="text-input sa-num"
-                          type="number"
-                          aria-label={`${a.name} time limit in minutes`}
-                          min={1}
-                          max={MAX_RUN_MINUTES_LIMIT}
-                          step={1}
+                          id={`${fid}-model`}
+                          className="text-input sa-mono"
+                          aria-label={`${a.name} model`}
+                          list={MODEL_SUGGESTIONS[a.id] ? `${fid}-models` : undefined}
+                          placeholder={
+                            a.model ? `Same as all PCs: ${a.model}` : "Agent's default model"
+                          }
+                          maxLength={100}
+                          spellCheck={false}
                           disabled={!on}
-                          value={d.minutes}
-                          onChange={(e) => edit(a.id, { minutes: e.target.value })}
+                          value={d.model}
+                          onChange={(e) => edit(a.id, { model: e.target.value })}
                         />
-                        <span className="sa-muted">minutes</span>
-                      </span>
-                    </label>
-                    <label className="sa-fld" htmlFor={`${fid}-daily`}>
-                      <span className="sa-field-label">Daily token limit</span>
-                      <span className="sa-row">
-                        <input
-                          id={`${fid}-daily`}
-                          className="text-input sa-num sa-num-wide"
-                          type="number"
-                          aria-label={`${a.name} daily token limit`}
-                          min={MIN_DAILY_TOKENS}
-                          max={MAX_DAILY_TOKENS}
-                          step={1000}
-                          placeholder="No limit"
-                          disabled={!on}
-                          value={d.dailyTokens}
-                          onChange={(e) => edit(a.id, { dailyTokens: e.target.value })}
-                        />
-                        <span className="sa-muted">tokens</span>
-                      </span>
-                    </label>
-                    <label className="sa-fld" htmlFor={`${fid}-hour`}>
-                      <span className="sa-field-label">Requests per hour</span>
-                      <span className="sa-row">
-                        <input
-                          id={`${fid}-hour`}
-                          className="text-input sa-num"
-                          type="number"
-                          aria-label={`${a.name} requests per hour`}
-                          min={1}
-                          max={MAX_REQUESTS_PER_HOUR}
-                          step={1}
-                          placeholder="No limit"
-                          disabled={!on}
-                          value={d.perHour}
-                          onChange={(e) => edit(a.id, { perHour: e.target.value })}
-                        />
-                        <span className="sa-muted">max</span>
-                      </span>
-                    </label>
-                  </div>
-                  {use && (
-                    <div className="sa-acfg-use">
-                      <span className="sa-muted">
-                        Today: <b>{formatCompact(use.tokens)}</b>
-                        {daily ? ` of ${formatCompact(daily)}` : ""} tokens · {use.lastHour} request
-                        {use.lastHour === 1 ? "" : "s"} in the last hour
-                        {perHour ? ` of ${perHour}` : ""}
-                      </span>
-                      {daily ? (
-                        <span className="sa-meter" aria-hidden="true">
-                          <i className={pct >= 90 ? "is-hot" : ""} style={{ width: `${pct}%` }} />
+                        {MODEL_SUGGESTIONS[a.id] && (
+                          <datalist id={`${fid}-models`}>
+                            {MODEL_SUGGESTIONS[a.id]!.map((m) => (
+                              <option key={m} value={m} />
+                            ))}
+                          </datalist>
+                        )}
+                      </label>
+                      <label className="sa-fld" htmlFor={`${fid}-daily`}>
+                        <span className="sa-field-label">Daily token limit</span>
+                        <span className="sa-row">
+                          <input
+                            id={`${fid}-daily`}
+                            className="text-input sa-num sa-num-wide"
+                            type="number"
+                            aria-label={`${a.name} daily token limit`}
+                            min={MIN_DAILY_TOKENS}
+                            max={MAX_DAILY_TOKENS}
+                            step={1000}
+                            placeholder="No limit"
+                            disabled={!on}
+                            value={d.dailyTokens}
+                            onChange={(e) => edit(a.id, { dailyTokens: e.target.value })}
+                          />
+                          <span className="sa-muted">tokens</span>
                         </span>
-                      ) : null}
+                      </label>
+                      <label className="sa-fld" htmlFor={`${fid}-hour`}>
+                        <span className="sa-field-label">Requests per hour</span>
+                        <span className="sa-row">
+                          <input
+                            id={`${fid}-hour`}
+                            className="text-input sa-num"
+                            type="number"
+                            aria-label={`${a.name} requests per hour`}
+                            min={1}
+                            max={MAX_REQUESTS_PER_HOUR}
+                            step={1}
+                            placeholder="No limit"
+                            disabled={!on}
+                            value={d.perHour}
+                            onChange={(e) => edit(a.id, { perHour: e.target.value })}
+                          />
+                          <span className="sa-muted">max</span>
+                        </span>
+                      </label>
                     </div>
-                  )}
-                  {parentOff && (
-                    <p className="sa-muted sa-line">
-                      {a.available
-                        ? `${a.name} is switched off in Agent CLIs on this PC, so no PC can use it. This PC's settings are kept for when you switch it back on.`
-                        : `${a.name} is not installed on this PC. Install it, then reopen this tab.`}
-                    </p>
-                  )}
-                  {problems[a.id] && (
-                    <p className="error-text sa-line" role="alert">
-                      {problems[a.id]}
-                    </p>
-                  )}
+                    {use && (
+                      <div className="sa-acfg-use">
+                        <span className="sa-muted">
+                          Today: <b>{formatCompact(use.tokens)}</b>
+                          {daily ? ` of ${formatCompact(daily)}` : ""} tokens · {use.lastHour}{" "}
+                          request
+                          {use.lastHour === 1 ? "" : "s"} in the last hour
+                          {perHour ? ` of ${perHour}` : ""}
+                        </span>
+                        {daily ? (
+                          <span className="sa-meter" aria-hidden="true">
+                            <i className={pct >= 90 ? "is-hot" : ""} style={{ width: `${pct}%` }} />
+                          </span>
+                        ) : null}
+                      </div>
+                    )}
+                    {parentOff && (
+                      <p className="sa-muted sa-line">
+                        {a.available
+                          ? `${a.name} is switched off in Agent CLIs on this PC, so no PC can use it. This PC's settings are kept for when you switch it back on.`
+                          : `${a.name} is not installed on this PC. Install it, then reopen this tab.`}
+                      </p>
+                    )}
+                    {problems[a.id] && (
+                      <p className="error-text sa-line" role="alert">
+                        {problems[a.id]}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              )}
+              </div>
             </div>
           );
         })}
@@ -435,7 +417,7 @@ interface UsageProps {
   now: number;
 }
 
-/** One PC's usage per agent and its recent tasks. Refetches when it finishes another task. */
+/** One PC's usage totals, per agent. Refetches when it finishes another task. */
 export const DeviceUsage: FC<UsageProps> = ({ device, now }) => {
   const [history, setHistory] = useState<DeviceHistory | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -502,54 +484,6 @@ export const DeviceUsage: FC<UsageProps> = ({ device, now }) => {
             ))}
           </tbody>
         </table>
-      )}
-      {history && history.tasks.length > 0 && (
-        <>
-          <div className="sa-task-list" aria-label="Recent tasks">
-            <table className="sa-table sa-table-compact">
-              <thead>
-                <tr>
-                  <th>When</th>
-                  <th>Task</th>
-                  <th>Status</th>
-                  <th>Tokens</th>
-                  <th>Cost</th>
-                </tr>
-              </thead>
-              <tbody>
-                {history.tasks.map((t) => {
-                  const s = TASK_STATUS_LABELS[t.status] ?? { label: t.status, cls: "" };
-                  return (
-                    <tr key={t.id}>
-                      <td className="sa-nowrap" title={new Date(t.startedAt).toLocaleString()}>
-                        {formatAgo(t.startedAt, now)}
-                      </td>
-                      <td className="sa-task-title" title={t.title}>
-                        <span className="sa-muted">
-                          {SHARED_AGENT_NAMES[t.agent]}
-                          {t.model ? ` · ${t.model}` : ""}
-                        </span>
-                        <br />
-                        {t.title}
-                      </td>
-                      <td title={t.error || undefined}>
-                        <span className={`sa-badge ${s.cls}`}>{s.label}</span>
-                        <br />
-                        <span className="sa-muted">{formatDuration(t.durationS)}</span>
-                      </td>
-                      <td title={tokenBreakdown(t.tokens)}>{tokensUsed(t.tokens)}</td>
-                      <td>{formatCost(t.costUsd)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <span className="sa-muted">
-            The last {MAX_TASKS_PER_DEVICE} tasks are kept (only their first words); the totals keep
-            counting. Removing the PC deletes its history.
-          </span>
-        </>
       )}
     </div>
   );

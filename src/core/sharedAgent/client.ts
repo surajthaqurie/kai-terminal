@@ -97,6 +97,11 @@ export interface HostRecord {
 interface HostsFile {
   version: 1;
   hosts: HostRecord[];
+  /**
+   * The joined PC this PC is connected to (one at a time). Missing in files from
+   * before this rule: the most recently joined PC that still accepts this one.
+   */
+  active?: string | null;
 }
 
 export interface WireEvent {
@@ -154,6 +159,15 @@ function platformLabel(): string {
 interface StoredDeviceKey {
   v: 2;
   privateKey: string;
+}
+
+/** The most recently joined PC that still accepts this one: the connected one in older files. */
+function newestConnected(hosts: HostRecord[]): string | null {
+  let best: HostRecord | null = null;
+  for (const h of hosts) {
+    if (h.connected && (!best || h.connectedAt > best.connectedAt)) best = h;
+  }
+  return best?.id ?? null;
 }
 
 function parseStoredKey(raw: string | null): StoredDeviceKey | null {
@@ -223,7 +237,7 @@ export class HostsClient {
     try {
       const parsed = JSON.parse(fs.readFileSync(this.file, "utf8")) as Partial<HostsFile>;
       if (parsed?.version === 1 && Array.isArray(parsed.hosts)) {
-        return {
+        const file: HostsFile = {
           version: 1,
           hosts: parsed.hosts.flatMap((h) => {
             if (!h || typeof h.id !== "string") return [];
@@ -252,6 +266,11 @@ export class HostsClient {
             ];
           }),
         };
+        file.active =
+          typeof parsed.active === "string" || parsed.active === null
+            ? parsed.active
+            : newestConnected(file.hosts);
+        return file;
       }
     } catch {
       // Missing or unreadable: no joined PCs yet.
@@ -272,6 +291,38 @@ export class HostsClient {
   get(id: string): HostRecord | undefined {
     this.sync();
     return this.data.hosts.find((h) => h.id === id);
+  }
+
+  /**
+   * The joined PC this PC is connected to, or null. Only one at a time; a PC
+   * that removed this one is never the connected one.
+   */
+  activeId(): string | null {
+    this.sync();
+    const id = this.data.active ?? null;
+    return id && this.data.hosts.some((h) => h.id === id && h.connected) ? id : null;
+  }
+
+  /**
+   * Connects to one joined PC (null: none). The one that was connected is only
+   * disconnected here: it stays paired, so connecting to it again needs no invite.
+   */
+  setActive(id: string | null): void {
+    this.sync();
+    if (id !== null) {
+      const host = this.data.hosts.find((h) => h.id === id);
+      if (!host) throw new ClientError("bad_request", "That PC is not in your list.");
+      if (!host.connected) {
+        throw new ClientError(
+          "removed",
+          `${host.name} removed this PC. Join it again with a new invite link.`
+        );
+      }
+    }
+    const previous = this.data.active ?? null;
+    if (previous && previous !== id) this.sessions.delete(previous);
+    this.data.active = id;
+    this.save();
   }
 
   /** The safety code of a joined host's pinned key ("" for rows that must join again). */
@@ -593,6 +644,9 @@ export class HostsClient {
     record.deviceId = deviceId;
     record.connected = true;
     record.connectedAt = new Date().toISOString();
+    // The PC just joined is the connected one; the one before is disconnected (one at a time).
+    if (this.data.active && this.data.active !== id) this.sessions.delete(this.data.active);
+    this.data.active = id;
     this.save();
     return { ...record, usage: { ...record.usage } };
   }
@@ -610,6 +664,7 @@ export class HostsClient {
     await this.opts.secrets.delete(hostSecretKey(id)).catch(() => {});
     this.sync();
     this.data.hosts = this.data.hosts.filter((h) => h.id !== id);
+    if (this.data.active === id) this.data.active = null;
     this.save();
   }
 

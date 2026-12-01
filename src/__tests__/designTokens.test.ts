@@ -20,6 +20,8 @@ const RUNTIME_VARIABLES = new Set([
   "--music-custom-opacity", // music player dimmer
   "--music-dim-arrow", // music dim popover arrow position
   "--music-pip-opacity", // music picture-in-picture window
+  "--sa-share-color", // Shared Agent: the person's own "sharing" colour
+  "--sa-use-color", // Shared Agent: the person's own "using another PC" colour
 ]);
 
 const declared = new Set([...css.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]));

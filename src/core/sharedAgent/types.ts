@@ -124,6 +124,12 @@ export interface JoinedHost {
   connectedAt: string;
   /** False after the host removed this PC: a new invite link is needed. */
   connected: boolean;
+  /**
+   * True for the one joined PC this PC is connected to. Only one is connected at
+   * a time: joining or connecting to another disconnects this one locally (it
+   * stays paired, so Connect brings it back without a new invite).
+   */
+  active: boolean;
   /** null until the first check has finished. */
   online: boolean | null;
   latencyMs: number | null;
@@ -663,6 +669,8 @@ export type SharedAgentRequest =
   | { op: "hosts_list"; refresh?: boolean }
   | { op: "host_join"; link: string; name?: string }
   | { op: "host_leave"; hostId: string }
+  /** Connects to this joined PC and disconnects the one that was connected (one at a time). */
+  | { op: "host_connect"; hostId: string }
   /** "Use in terminal": this joined PC (only one at a time), or off with null. */
   | { op: "host_terminal"; hostId: string | null }
   | {

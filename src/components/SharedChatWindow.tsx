@@ -12,6 +12,7 @@ import { usePeerUnread } from "../services/sharedPeerSeen";
 import { SettingsService } from "../services/settingsService";
 import { applyThemeToDocument } from "../theme/applyTheme";
 import { SharedAgentChat } from "./SharedAgentChat";
+import { connectHost } from "../services/sharedAgentService";
 import { JoinedPeerMessages } from "./SharedPeerMessages";
 
 type View = NonNullable<ChatSnapshot["view"]>;
@@ -35,6 +36,14 @@ export const SharedChatWindow: FC = () => {
   const [initial] = useState(loadChatHandoff);
   useEffect(applySavedTheme, []);
   const { hosts, setHosts, loaded, error } = useJoinedHosts(true);
+  // One PC is connected at a time: picking a paired one offers Connect.
+  const [connecting, setConnecting] = useState(false);
+  const onConnect = async (id: string) => {
+    setConnecting(true);
+    const res = await connectHost(id);
+    setConnecting(false);
+    if (res.ok) setHosts(res.value);
+  };
   const [hostId, setHostId] = useState<string | null>(initial?.hostId ?? null);
   const [view, setView] = useState<View>(initial?.view ?? "agent");
   const [busy, setBusy] = useState(false);
@@ -123,6 +132,8 @@ export const SharedChatWindow: FC = () => {
               onSnapshot={onSnapshot}
               onBusyChange={setBusy}
               actions={() => dock}
+              onConnect={(id) => void onConnect(id)}
+              connecting={connecting}
             />
           </div>
           {view === "messages" && host && (
