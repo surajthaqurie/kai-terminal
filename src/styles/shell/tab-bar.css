@@ -372,7 +372,7 @@ body.tab-dragging * {
 .tab-context-menu {
   position: fixed;
   z-index: var(--z-menu);
-  width: 220px;
+  width: 252px;
   background-color: var(--bg-surface-elevated);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
@@ -383,6 +383,20 @@ body.tab-dragging * {
   flex-direction: column;
   gap: 2px;
   animation: fadeInDown var(--transition-fast);
+}
+
+/* Opened from a tab: a small pointer at the top edge shows which tab it belongs to. */
+.tab-context-menu[data-anchored]::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: var(--menu-arrow-x, 16px);
+  width: 10px;
+  height: 10px;
+  transform: rotate(45deg);
+  background: var(--bg-surface-elevated);
+  border-left: 1px solid var(--border-default);
+  border-top: 1px solid var(--border-default);
 }
 
 @keyframes fadeInDown {
@@ -474,22 +488,115 @@ body.tab-dragging * {
   box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
-/* Custom: a rainbow until a custom colour is picked, then that colour. */
-.tab-color-custom {
-  background: conic-gradient(#f38ba8, #f9e2af, #a6e3a1, #94e2d5, #89b4fa, #cba6f7, #f38ba8);
+.tab-menu-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
-/* The native picker behind "Custom"; opened from the menu, never shown itself.
-   TabBar moves it under the Custom swatch before opening so the picker dialog
-   anchors there instead of the top-left corner. */
-.tab-color-input {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
+.tab-color-current {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+/* Custom: its own row with a dotted border, so it never looks like one of the presets. */
+.tab-color-custom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1.5px dotted var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: default;
+}
+
+.tab-color-custom:hover,
+.tab-color-custom.expanded,
+.tab-color-custom.selected {
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+}
+
+/* The tab's current colour (or the one being tried); an empty circle when it has none. */
+.tab-color-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+}
+
+/* Kai's own picker, inside the menu (the system dialog opened in the window corner). */
+.tab-color-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tab-color-sv,
+.tab-color-hue {
+  position: relative;
+  border-radius: var(--radius-sm);
+  touch-action: none;
+}
+
+.tab-color-sv {
+  height: 120px;
+  cursor: crosshair;
+  background:
+    linear-gradient(to top, #000, transparent),
+    linear-gradient(to right, #fff, hsl(var(--picker-hue, 210) 100% 50%));
+}
+
+.tab-color-hue {
+  height: 10px;
+  background: linear-gradient(to right, red, #ff0, lime, cyan, blue, #f0f, red);
+}
+
+.tab-color-knob {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+  transform: translate(-50%, -50%);
   pointer-events: none;
+}
+
+.tab-color-hue .tab-color-knob {
+  top: 50%;
+}
+
+.tab-color-recent,
+.tab-color-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab-color-hex {
+  font-family: var(--font-mono);
+}
+
+.tab-color-hex.invalid {
+  border-color: var(--color-danger);
+}
+
+.tab-color-recent {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.tab-color-actions {
+  justify-content: flex-end;
 }
 
 /* Inline rename field inside a tab. */

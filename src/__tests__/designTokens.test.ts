@@ -16,6 +16,8 @@ const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
 /** Set at runtime by components (`style.setProperty` / inline style), never in CSS. */
 const RUNTIME_VARIABLES = new Set([
   "--tab-color", // TabBar: the tab's chosen colour
+  "--menu-arrow-x", // TabBar: where the tab menu's pointer sits
+  "--picker-hue", // TabColorPicker: hue behind the saturation square
   "--win-alpha", // index.html boot script + windowOpacity.ts
   "--music-custom-opacity", // music player dimmer
   "--music-dim-arrow", // music dim popover arrow position

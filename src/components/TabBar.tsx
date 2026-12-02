@@ -4,6 +4,7 @@ import { X, Plus, ChevronDown, LoaderCircle, CircleAlert, CircleSlash } from "lu
 import { TAB_COLORS, tabColorName, tabColorValue } from "../theme/registry";
 import { PopupMenu, type MenuEntry } from "./PopupMenu";
 import { KaiMark } from "./KaiMark";
+import { TabColorPicker, rememberTabColor } from "./TabColorPicker";
 import { WindowControls } from "./WindowControls";
 import { isTauriAvailable } from "../services/ptyService";
 import { terminalWindowName } from "../services/terminalWindows";
@@ -99,7 +100,12 @@ interface MenuState {
   tabId: string;
   x: number;
   y: number;
+  /** Where the menu's pointer sits, from its left edge, so it points at the tab. */
+  arrowX?: number;
 }
+
+/** Width of the tab menu (keep in step with `.tab-context-menu` in tab-bar.css). */
+const MENU_WIDTH = 252;
 
 /** Touch/pen fallback: press-and-hold this long picks the tab up. */
 const LONG_PRESS_MS = 500;
@@ -165,9 +171,14 @@ export const TabBar: FC<TabBarProps> = ({
   const onDetachTabRef = useRef(onDetachTab);
   onDetachTabRef.current = onDetachTab;
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const colorInputRef = useRef<HTMLInputElement | null>(null);
-  /** The tab the custom colour picker is choosing for. */
-  const pickColorFor = useRef<string | null>(null);
+  /** The custom colour picker is open inside the menu. */
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerOpenRef = useRef(false);
+  pickerOpenRef.current = pickerOpen;
+  /** The colour being tried in the picker, shown on its tab until Apply or Cancel. */
+  const [previewColor, setPreviewColor] = useState<string | null>(null);
+  /** A picker drag is in progress: releasing outside the menu must not close it. */
+  const pickerDragging = useRef(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pendingRef = useRef<{
     id: string;
@@ -418,13 +429,22 @@ export const TabBar: FC<TabBarProps> = ({
 
   useEffect(() => {
     if (!menu) return;
-    const close = () => setMenu(null);
+    const close = () => {
+      if (!pickerDragging.current) setMenu(null);
+    };
     // Capture phase: the terminal stops Escape bubbling, so a bubble listener
     // never saw it while the terminal had focus.
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       e.preventDefault();
       e.stopPropagation();
+      // Escape in the picker only closes the picker (and drops the colour being tried).
+      if (pickerOpenRef.current) {
+        setPickerOpen(false);
+        setPreviewColor(null);
+        menuRef.current?.querySelector<HTMLElement>(".tab-color-custom")?.focus();
+        return;
+      }
       // Keyboard users opened this from the tab: put them back on it.
       const owner = Array.from(
         containerRef.current?.querySelectorAll<HTMLElement>("[data-tab-id]") ?? []
@@ -442,6 +462,12 @@ export const TabBar: FC<TabBarProps> = ({
     };
   }, [menu]);
 
+  // A new menu (or none) starts with the picker closed and nothing being tried.
+  useEffect(() => {
+    setPickerOpen(false);
+    setPreviewColor(null);
+  }, [menu?.tabId]);
+
   // The menu takes focus when it opens, so the arrow keys work for anyone who opened it from the
   // keyboard (the context-menu key, Shift+F10) and not only for a mouse (FUNC-13).
   useEffect(() => {
@@ -452,6 +478,8 @@ export const TabBar: FC<TabBarProps> = ({
   const onMenuKeyDown = (e: React.KeyboardEvent) => {
     const root = menuRef.current;
     if (!root) return;
+    // The picker's square, hue bar and hex field use the arrow keys themselves.
+    if ((e.target as HTMLElement).closest(".tab-color-picker")) return;
     const items = Array.from(root.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
     if (items.length === 0) return;
     const at = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -527,9 +555,17 @@ export const TabBar: FC<TabBarProps> = ({
     e.preventDefault();
     e.stopPropagation();
     cancelDrag();
-    const menuWidth = 210;
-    const x = Math.min(e.clientX, window.innerWidth - menuWidth - 8);
-    setMenu({ tabId: tab.id, x: Math.max(8, x), y: e.clientY });
+    // Open under the tab itself (the pointer can be anywhere on it), kept inside the window.
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const fromTab = rect.width > 0 || rect.height > 0;
+    const left = fromTab ? rect.left : e.clientX;
+    const x = Math.max(8, Math.min(left, window.innerWidth - MENU_WIDTH - 8));
+    if (!fromTab) {
+      setMenu({ tabId: tab.id, x, y: e.clientY });
+      return;
+    }
+    const arrowX = Math.max(12, Math.min(left + 16 - x, MENU_WIDTH - 22));
+    setMenu({ tabId: tab.id, x, y: rect.bottom + 6, arrowX });
   };
 
   const beginPotentialDrag = (e: React.PointerEvent, tab: TerminalTab) => {
@@ -590,6 +626,13 @@ export const TabBar: FC<TabBarProps> = ({
   const menuTab = menu ? tabs.find((t) => t.id === menu.tabId) : undefined;
   /** A colour picked with the picker rather than one of the presets. */
   const customColor = !!menuTab?.color && !TAB_COLOR_PRESETS.includes(menuTab.color.toLowerCase());
+  /** The colour on the Custom button: the one being tried, else the tab's current colour. */
+  const dotColor =
+    pickerOpen && previewColor
+      ? previewColor
+      : menuTab?.color
+        ? tabColorValue(menuTab.color)
+        : undefined;
   const menuIndex = menuTab ? tabs.findIndex((t) => t.id === menuTab.id) : -1;
 
   return (
@@ -602,6 +645,8 @@ export const TabBar: FC<TabBarProps> = ({
       >
         {tabs.map((tab, index) => {
           const isActive = tab.id === activeTabId;
+          const shownColor =
+            pickerOpen && previewColor && menu?.tabId === tab.id ? previewColor : tab.color;
           const isEditing = editingTabId === tab.id;
           const isDragging = dragId === tab.id;
           const unread = unreadByTab?.[tab.id] ?? 0;
@@ -619,13 +664,13 @@ export const TabBar: FC<TabBarProps> = ({
                 aria-label={`${tab.title}, ${tab.status === "connecting" && !isActive ? "not started" : tab.status}${unreadText ? `, ${unreadText}` : ""}`}
                 tabIndex={isActive ? 0 : -1}
                 className={`tab-item ${isActive ? "active" : ""} status-${tab.status}${
-                  tab.color ? " has-color" : ""
+                  shownColor ? " has-color" : ""
                 }${unread > 0 ? " has-unread" : ""}${isDragging ? " dragging" : ""}${
                   isDragging && detachArmed ? " detach-armed" : ""
                 }`}
                 style={
-                  tab.color
-                    ? ({ "--tab-color": tabColorValue(tab.color) } as CSSProperties)
+                  shownColor
+                    ? ({ "--tab-color": tabColorValue(shownColor) } as CSSProperties)
                     : undefined
                 }
                 onPointerDown={(e) => beginPotentialDrag(e, tab)}
@@ -759,19 +804,6 @@ export const TabBar: FC<TabBarProps> = ({
       {children}
       <WindowControls onClose={onCloseWindow} />
 
-      {/* The custom tab colour picker. Outside the menu: the menu closes while the picker is open. */}
-      <input
-        ref={colorInputRef}
-        type="color"
-        className="tab-color-input"
-        tabIndex={-1}
-        aria-hidden="true"
-        onChange={(e) => {
-          const id = pickColorFor.current;
-          if (id) onSetTabColor?.(id, e.target.value.toLowerCase());
-        }}
-      />
-
       {menu && menuTab && (
         <div
           ref={menuRef}
@@ -779,7 +811,14 @@ export const TabBar: FC<TabBarProps> = ({
           role="menu"
           aria-label={`Actions for ${menuTab.title}`}
           tabIndex={-1}
-          style={{ left: menu.x, top: menu.y }}
+          style={
+            {
+              left: menu.x,
+              top: menu.y,
+              "--menu-arrow-x": menu.arrowX != null ? `${menu.arrowX}px` : undefined,
+            } as CSSProperties
+          }
+          data-anchored={menu.arrowX != null ? "" : undefined}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={onMenuKeyDown}
         >
@@ -796,7 +835,25 @@ export const TabBar: FC<TabBarProps> = ({
             Rename session
           </button>
           <div className="tab-menu-row" aria-label="Tab color">
-            <span className="tab-menu-label">Color</span>
+            <div className="tab-menu-row-head">
+              <span className="tab-menu-label">Color</span>
+              <span className="tab-color-current">
+                {pickerOpen ? (
+                  "Choosing…"
+                ) : menuTab.color ? (
+                  <>
+                    <i
+                      className="tab-color-dot"
+                      style={{ backgroundColor: tabColorValue(menuTab.color) }}
+                    />
+                    {tabColorName(menuTab.color)}
+                    {customColor && ` ${menuTab.color}`}
+                  </>
+                ) : (
+                  "Default"
+                )}
+              </span>
+            </div>
             <div className="tab-color-swatches">
               <button
                 type="button"
@@ -824,29 +881,44 @@ export const TabBar: FC<TabBarProps> = ({
                   }}
                 />
               ))}
-              <button
-                type="button"
-                className={`tab-color-swatch tab-color-custom${customColor ? " selected" : ""}`}
-                style={customColor ? { background: menuTab.color } : undefined}
-                title={customColor ? `Custom (${menuTab.color})` : "Custom color…"}
-                aria-label="Custom tab color…"
-                aria-pressed={customColor}
-                onClick={(e) => {
-                  pickColorFor.current = menuTab.id;
-                  const input = colorInputRef.current;
-                  if (input) {
-                    // The native picker opens anchored to the input, so park it under this
-                    // swatch; otherwise the dialog appears in the window's top-left corner.
-                    const r = e.currentTarget.getBoundingClientRect();
-                    input.style.left = `${Math.round(r.left)}px`;
-                    input.style.top = `${Math.round(r.bottom)}px`;
-                    input.value = customColor && menuTab.color ? menuTab.color : "#89b4fa";
-                    input.click();
-                  }
+            </div>
+            <button
+              type="button"
+              className={`tab-color-custom${customColor ? " selected" : ""}${
+                pickerOpen ? " expanded" : ""
+              }`}
+              title={customColor ? `Custom (${menuTab.color})` : "Pick a custom color"}
+              aria-label="Custom tab color"
+              aria-pressed={customColor}
+              aria-expanded={pickerOpen}
+              onClick={() => {
+                setPreviewColor(null);
+                setPickerOpen((open) => !open);
+              }}
+            >
+              <span
+                className="tab-color-dot"
+                aria-hidden="true"
+                style={dotColor ? { backgroundColor: dotColor } : undefined}
+              />
+              Custom
+            </button>
+            {pickerOpen && (
+              <TabColorPicker
+                initial={customColor && menuTab.color ? menuTab.color : "#89b4fa"}
+                draggingRef={pickerDragging}
+                onPreview={setPreviewColor}
+                onCancel={() => {
+                  setPickerOpen(false);
+                  setPreviewColor(null);
+                }}
+                onApply={(hex) => {
+                  rememberTabColor(hex);
+                  onSetTabColor?.(menuTab.id, hex);
                   setMenu(null);
                 }}
               />
-            </div>
+            )}
           </div>
           <button
             type="button"
