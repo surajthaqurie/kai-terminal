@@ -27,7 +27,7 @@ if (!bundledCliPath) {
   console.error("[kai] Searched:");
   for (const c of candidates) console.error("  - " + c);
   console.error("");
-  console.error("[kai] Fix (all OS, requires Node.js 20+):");
+  console.error("[kai] Fix (all OS, building needs Node.js 24.15+):");
   console.error("  1. cd to the kai-terminal repo");
   console.error("  2. npm install && npm run build:cli");
   console.error("  3. npm run setup:cli   (puts `kai` on your PATH)");

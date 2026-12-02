@@ -31,7 +31,7 @@ function installTabs(short: string): InstallTab[] {
     {
       id: 'source',
       label: 'From source',
-      note: 'For developers: same code the installers ship. Needs Node 20+ and Rust 1.75+.',
+      note: 'For developers: same code the installers ship. Needs Node 24.15+ and Rust 1.75+.',
       code: `# 1 · download the code\ngit clone https://github.com/surajthaqurie/kai-terminal.git\ncd kai-terminal\n\n# 2 · install and run the app\nnpm install\nnpm run tauri dev`,
     },
   ];

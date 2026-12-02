@@ -114,7 +114,7 @@ Manifests for non-Debian formats are located in the `packaging/` folder. Snap an
    kai --version
    ```
    Installers ship their own Node.js for the launcher, so nothing else needs
-   installing. (A build from source needs Node.js 20+ on PATH; if `kai --version`
+   installing. (A build from source needs Node.js 24.15+ on PATH; if `kai --version`
    reports Node is missing, install Node LTS from https://nodejs.org.)
 5. Windows 11 includes the required WebView2 runtime by default. On Windows 10, if prompted, install Microsoft WebView2 Runtime.
 

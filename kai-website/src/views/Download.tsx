@@ -28,7 +28,7 @@ export function DownloadPage({ rel }: { rel: SerializableRelease }) {
                 <li><span>macOS</span><span className="t-kbd-group"><span className="t-kbd">macOS 12+ · M1 to M4</span></span></li>
                 <li><span>Linux</span><span className="t-kbd-group"><span className="t-kbd">Ubuntu, Debian, Fedora</span><span className="t-kbd">Easy .deb or portable App</span></span></li>
                 <li><span>Windows</span><span className="t-kbd-group"><span className="t-kbd">Windows 10 / 11 · 64-bit</span></span></li>
-                <li><span>From source</span><span className="t-kbd-group"><span className="t-kbd">Node 20+</span><span className="t-kbd">Rust 1.75+</span></span></li>
+                <li><span>From source</span><span className="t-kbd-group"><span className="t-kbd">Node 24.15+</span><span className="t-kbd">Rust 1.75+</span></span></li>
               </ul>
               <p className="t-micro">Verify the checksum on the GitHub release page before running, especially on shared machines.</p>
             </div>

@@ -32,8 +32,11 @@ sudo apt-get update && sudo apt-get install -y \
 
 ## 2. Toolchain Versions
 
-- **Node.js**: v20 LTS or higher (the CLI declares `engines.node >=20`; CI and the bundled runtime use Node 24)
-- **npm**: v10 or higher
+- **Node.js**: v24.15 or higher to work in the repo (install, test, build). `package.json`
+  `devEngines` enforces it and `.nvmrc` pins the line: the test toolchain (jsdom, undici)
+  needs Node 22.22+ / 24.15+, and CI and the bundled runtime use Node 24. The installed
+  `kai` CLI itself still runs on Node 20+ (`engines.node >=20`, bundle target `node20`).
+- **npm**: v11 or higher (ships with Node 24; needed for `devEngines`)
 - **Rust**: 1.75.0 or higher
 - **Tauri CLI**: v2.x (`@tauri-apps/cli`)
 
