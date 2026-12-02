@@ -51,7 +51,7 @@ function fakeLayout() {
       x: left,
       y: top,
       toJSON() {},
-    } as DOMRect;
+    };
   };
   proto.setPointerCapture = () => {};
 }
