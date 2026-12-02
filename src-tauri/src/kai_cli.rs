@@ -779,6 +779,14 @@ fn write_file(path: &Path, content: &str) -> bool {
     std::fs::write(path, content).is_ok()
 }
 
+/// `KAI_NO_PERSIST_PATH` (non-empty): leave the persistent PATH alone and only update this
+/// process. Set by test harnesses that run the app with a throwaway HOME / USERPROFILE: on
+/// Windows the user PATH is in the registry, shared with the real account, so each run would
+/// otherwise leave its deleted temp `.kai\bin` folder on the developer's PATH for good.
+fn persistent_path_disabled() -> bool {
+    std::env::var_os("KAI_NO_PERSIST_PATH").is_some_and(|v| !v.is_empty())
+}
+
 /// Install the launcher shims for a bundled CLI file. Returns the primary
 /// shim path on success.
 pub fn install_shims(cli_js: &Path) -> Option<PathBuf> {
@@ -856,7 +864,7 @@ pub fn ensure_kai_cli(resource_dir: Option<PathBuf>) -> KaiCliStatus {
             // Persistent PATH (registry / rc files) + this process.
             #[cfg(target_os = "windows")]
             {
-                let changed = ensure_persisted_user_path(&bin_s);
+                let changed = !persistent_path_disabled() && ensure_persisted_user_path(&bin_s);
                 prepend_current_process_path(&bin_dir);
                 if changed {
                     broadcast_env_change();
@@ -867,7 +875,7 @@ pub fn ensure_kai_cli(resource_dir: Option<PathBuf>) -> KaiCliStatus {
             }
             #[cfg(not(target_os = "windows"))]
             {
-                let restart = ensure_rc_path(&bin_dir);
+                let restart = !persistent_path_disabled() && ensure_rc_path(&bin_dir);
                 prepend_current_process_path(&bin_dir);
                 if restart {
                     message.push_str(

@@ -10,6 +10,7 @@
  *   is refused unless it carries the e2e identifier, so the real app can never be launched.
  * - HOME / USERPROFILE point at a fresh temporary folder for the driver and everything it starts,
  *   and KAI_HOME at its `.kai`, so `~/.kai` (credentials, projects, metrics) is a throwaway copy.
+ *   KAI_NO_PERSIST_PATH keeps the app from adding that copy's `.kai\bin` to the user PATH.
  *
  * Environment:
  *   KAI_E2E_APP     the app binary (default: src-tauri/target/e2e/debug/kai[.exe])
@@ -40,7 +41,15 @@ let home: string | undefined;
 
 /** Environment for the driver and every app launch: the throwaway home (see the header). */
 function testEnv(dir: string): NodeJS.ProcessEnv {
-  return { ...process.env, HOME: dir, USERPROFILE: dir, KAI_HOME: join(dir, ".kai") };
+  // KAI_NO_PERSIST_PATH: the user PATH (Windows registry) is shared with the real account, so
+  // the app must not add the throwaway `.kai\bin` to it.
+  return {
+    ...process.env,
+    HOME: dir,
+    USERPROFILE: dir,
+    KAI_HOME: join(dir, ".kai"),
+    KAI_NO_PERSIST_PATH: "1",
+  };
 }
 
 export function appPath(): string {
