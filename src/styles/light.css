@@ -1,0 +1,81 @@
+/* =========================================================================
+   Light-theme layer (Kai Light).
+
+   The component styles are dark-first: depth comes from black shadows and
+   from "sunken" boxes darker than their surroundings. On a light theme that
+   reads as grey mud and dirty halos. This layer, imported last, re-tunes the
+   few tokens and surfaces where light needs a different model:
+
+   - window chrome (tab strip, status bar) is light grey; the terminal and
+     the selected tab are white, so the active tab joins the terminal;
+   - shadows are soft and tinted with the text colour, not 50–75% black;
+   - the modal backdrop is a light scrim with a gentle blur, not a white wash;
+   - inputs and cards are white with a border (grey fields look disabled).
+   ========================================================================= */
+
+[data-theme="kai-light"] {
+  --bg-tab-bar: var(--bg-header);
+  --bg-statusbar: var(--bg-header);
+  --bg-tab-inactive: transparent;
+  --bg-tab-hover: color-mix(in srgb, var(--text-primary) 6%, var(--bg-header));
+
+  --state-hover: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  --state-active: color-mix(in srgb, var(--text-primary) 10%, transparent);
+
+  --shadow-md: 0 1px 3px rgba(31, 35, 40, 0.06), 0 4px 12px rgba(31, 35, 40, 0.1);
+  --shadow-lg: 0 2px 6px rgba(31, 35, 40, 0.06), 0 10px 28px rgba(31, 35, 40, 0.14);
+  --shadow-modal:
+    0 4px 12px rgba(31, 35, 40, 0.08), 0 24px 56px -12px rgba(31, 35, 40, 0.28),
+    0 0 0 1px var(--border-default);
+}
+
+/* ——— Window chrome: grey strip and footer, hairlines against the terminal ——— */
+[data-theme="kai-light"] .tab-bar {
+  box-shadow: inset 0 -1px 0 var(--border-default);
+}
+
+[data-theme="kai-light"] .status-bar {
+  box-shadow: inset 0 1px 0 var(--border-default);
+}
+
+/* The selected tab is cut from the terminal: white, outlined, and it covers
+   the strip's bottom hairline so the two read as one sheet. */
+[data-theme="kai-light"] .tab-item.active {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow:
+    inset 1px 0 0 var(--border-default),
+    inset -1px 0 0 var(--border-default),
+    inset 0 1px 0 var(--border-default);
+}
+
+/* ——— Modal backdrop: a soft dim, not frosted white ——— */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  [data-theme="kai-light"] .modal-backdrop {
+    background-color: var(--bg-overlay);
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+  }
+}
+
+/* ——— Dialog headers sit on the same white as their body ——— */
+[data-theme="kai-light"] .modal-header {
+  background-color: var(--bg-surface);
+}
+
+/* ——— Form fields: white with a border; a grey fill reads as disabled ——— */
+[data-theme="kai-light"] :is(.text-input, .select-input, select) {
+  background-color: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+/* ——— Switch: grey track and white thumb when off (a dark knob looks heavy) ——— */
+[data-theme="kai-light"] .switch:not([aria-checked="true"]) {
+  background-color: var(--border-strong);
+  border-color: var(--border-strong);
+}
+
+[data-theme="kai-light"] .switch-thumb {
+  background-color: var(--bg-surface);
+  box-shadow: 0 1px 2px rgba(31, 35, 40, 0.25);
+}

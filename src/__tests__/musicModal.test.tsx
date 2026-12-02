@@ -543,18 +543,21 @@ describe("MusicPanel modal implementation", () => {
       );
     });
 
-    // Find the music player label
-    const labels = Array.from(container.querySelectorAll(".checkbox-label"));
-    const musicLabel = labels.find((l) => l.textContent?.includes("YouTube music player"));
-    expect(musicLabel).toBeDefined();
+    // A switch in Appearance, with no shortcut hint in its row.
+    const toggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="YouTube music player"]'
+    );
+    expect(toggle).not.toBeNull();
+    expect(toggle!.getAttribute("aria-checked")).toBe(
+      String(Boolean(DEFAULT_SETTINGS.showMusicPlayer))
+    );
+    const row = toggle!.closest(".set-row")!;
+    expect(row.querySelector(".set-row-title")?.textContent).toBe("YouTube music player");
+    expect(row.textContent).not.toMatch(/Ctrl|Shift|\+M/);
 
     // Verify "Show music player" text is removed
     const allText = container.textContent || "";
     expect(allText).not.toContain("Show music player");
-
-    // Verify no separate muted paragraph underneath
-    const parentField = musicLabel?.closest(".setting-field");
-    expect(parentField?.querySelector("p")).toBeNull();
   });
 
   it("includes CSS for inactive dimming, invisible resize handles, and glassy right-side slider", async () => {

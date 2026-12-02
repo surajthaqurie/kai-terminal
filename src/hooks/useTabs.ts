@@ -90,7 +90,14 @@ export function useTabs({ effectiveShellPath, setLastError, initialSeed }: TabsO
   const activePane = activeTab?.panes.find((p) => p.id === activePaneId);
 
   const newTab = useCallback(
-    (opts?: { cwd?: string; shellPath?: string }) => {
+    (opts?: {
+      cwd?: string;
+      shellPath?: string;
+      /** Typed into the new shell once it is ready (see `TerminalPane.initialCommand`). */
+      command?: string;
+      /** Tab title instead of "Terminal N". */
+      title?: string;
+    }) => {
       // A brand-new tab starts at the default (home) location, like the
       // first tab at app launch: no cwd is passed and the backend resolves
       // it to HOME/USERPROFILE at spawn. Only explicit callers (open-with
@@ -103,7 +110,17 @@ export function useTabs({ effectiveShellPath, setLastError, initialSeed }: TabsO
       const usedTitles = new Set(tabsRef.current.map((t) => t.title));
       let n = tabsRef.current.length + 1;
       while (usedTitles.has(`Terminal ${n}`)) n += 1;
-      const tab = createDefaultTab(`Terminal ${n}`, opts?.shellPath ?? effectiveShellPath, dir);
+      const created = createDefaultTab(
+        opts?.title || `Terminal ${n}`,
+        opts?.shellPath ?? effectiveShellPath,
+        dir
+      );
+      const tab = opts?.command
+        ? {
+            ...created,
+            panes: created.panes.map((p) => ({ ...p, initialCommand: opts.command })),
+          }
+        : created;
       setTabs((prev) => [...prev, tab]);
       setActiveTabId(tab.id);
     },

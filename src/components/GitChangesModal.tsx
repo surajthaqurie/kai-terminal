@@ -1,22 +1,29 @@
-import { FC, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
-  X,
-  GitBranch,
-  GitCompare,
-  Plus,
-  Minus,
-  RotateCcw,
-  RefreshCw,
-  Columns,
-  AlignLeft,
-  CheckCircle2,
+  FC,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import {
   AlertCircle,
+  AlignLeft,
+  Check,
+  Columns,
+  ExternalLink,
   FileCode,
-  FilePlus,
-  FileX,
+  Minus,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
   Trash2,
-  Maximize2,
-  Minimize2,
+  X,
 } from "lucide-react";
 import {
   GitFileChange,
@@ -28,11 +35,14 @@ import {
   discardGitFile,
   runGitAction,
 } from "../services/projectService";
+import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
+import { useDraggableDialog } from "../hooks/useDraggableDialog";
 import { useModalBehavior } from "../hooks/useModalBehavior";
 
 interface GitChangesModalProps {
   dir: string;
   onClose: () => void;
+  /** Opens a file in the user's editor (binary / empty diffs offer it). */
   onOpenEditor?: (dir: string, fileRelPath?: string) => void;
 }
 
@@ -199,73 +209,81 @@ export function buildSplitRows(hunk: DiffHunk): SplitDiffRow[] {
   return rows;
 }
 
-function splitPath(fullPath: string): { fileName: string; dirPath: string } {
+type FileGroup = "staged" | "working" | "untracked";
+
+/** Identity of a row: the same path can be listed as staged and as changed. */
+const fileKey = (f: GitFileChange) => `${f.staged ? "s" : "w"}:${f.path}`;
+
+/** `src/components/App.tsx` → name `App.tsx`, folder `src/components`. */
+export function splitPath(fullPath: string): { fileName: string; dirPath: string } {
   const parts = fullPath.split(/[/\\]/);
   const fileName = parts.pop() || fullPath;
-  const dirPath = parts.join("/");
-  return { fileName, dirPath };
+  return { fileName, dirPath: parts.join("/") };
 }
 
-function getStatusBadge(status: string, staged: boolean) {
-  const s = status.toUpperCase();
-  if (s === "M") {
-    return {
-      label: "M",
-      title: staged ? "Staged Modified" : "Modified",
-      className: "badge-modified",
-    };
-  }
-  if (s === "A") {
-    return { label: "A", title: "Added", className: "badge-added" };
-  }
-  if (s === "D") {
-    return { label: "D", title: "Deleted", className: "badge-deleted" };
-  }
-  if (s === "R") {
-    return { label: "R", title: "Renamed", className: "badge-renamed" };
-  }
-  return { label: "U", title: "Untracked", className: "badge-untracked" };
+const STATUS_WORDS: Record<string, string> = {
+  M: "Modified",
+  A: "Added",
+  D: "Deleted",
+  R: "Renamed",
+  C: "Copied",
+  U: "Untracked",
+};
+
+/** One-letter status shown on a row and in the diff toolbar (untracked files show U). */
+function statusOf(f: GitFileChange): { letter: string; word: string } {
+  const letter = f.status === "?" ? "U" : f.status.toUpperCase().slice(0, 1) || "M";
+  return { letter, word: STATUS_WORDS[letter] ?? "Changed" };
 }
 
-function getFileIcon(status: string) {
-  const s = status.toUpperCase();
-  if (s === "D") return <FileX size={14} className="file-status-icon deleted" />;
-  if (s === "A" || s === "U" || s === "?")
-    return <FilePlus size={14} className="file-status-icon added" />;
-  return <FileCode size={14} className="file-status-icon modified" />;
+/** Sum of the known line counts (`null` when no file has counts, e.g. an older backend). */
+export function totalLineCounts(
+  files: readonly GitFileChange[]
+): { additions: number; deletions: number } | null {
+  let known = false;
+  let additions = 0;
+  let deletions = 0;
+  for (const f of files) {
+    if (typeof f.additions === "number") {
+      known = true;
+      additions += f.additions;
+    }
+    if (typeof f.deletions === "number") {
+      known = true;
+      deletions += f.deletions;
+    }
+  }
+  return known ? { additions, deletions } : null;
 }
 
-export const GitChangesModal: FC<GitChangesModalProps> = ({ dir, onClose }) => {
+/** Git reports a binary file's diff as one "Binary files … differ" line and no hunks. */
+const isBinaryDiff = (raw: string) => /^Binary files .* differ$/m.test(raw);
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Narrowest and widest file list (the divider drags between them). */
+const SIDEBAR_MIN = 220;
+const SIDEBAR_MAX = 560;
+
+export const GitChangesModal: FC<GitChangesModalProps> = ({ dir, onClose, onOpenEditor }) => {
   const [summary, setSummary] = useState<GitChangesSummary | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<GitFileChange | null>(null);
-  const [rawDiff, setRawDiff] = useState<string>("");
+  const [rawDiff, setRawDiff] = useState("");
+  const [diffError, setDiffError] = useState<string | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [viewMode, setViewMode] = useState<"unified" | "split">("unified");
   const [filterText, setFilterText] = useState("");
   const [confirmDiscardFile, setConfirmDiscardFile] = useState<GitFileChange | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  /** An action (stage, discard…) is running: the action buttons wait for it. */
+  const [working, setWorking] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(320);
-  // Windowed by default, resizable from any edge/corner like a normal
-  // terminal window (custom pointer-drag handles — NOT the native
-  // `resize: both` corner, whose browser-written inline size used to stick
-  // around and override `.git-fullscreen`, breaking fullscreen after a
-  // manual resize). Fullscreen is opt-in per session. Applies on every OS —
-  // pure CSS + state, no native APIs.
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  // Custom window size from edge/corner drags. Deliberately NOT applied
-  // while fullscreen so entering fullscreen always fills the viewport and
-  // exiting restores the exact pre-fullscreen size.
-  const [modalSize, setModalSize] = useState<{ width: number; height: number } | null>(null);
-  const sidebarDragRef = useRef<{ startX: number; baseW: number } | null>(null);
-  const modalDragRef = useRef<{
-    dir: string;
-    startX: number;
-    startY: number;
-    baseW: number;
-    baseH: number;
-  } | null>(null);
+  const titleId = useId();
+  const listRef = useRef<HTMLDivElement | null>(null);
+
   // Shared dialog behaviour: Escape (capture phase, so it works even while the
   // terminal behind the modal has focus), focus in/out and a Tab trap. Escape
   // first dismisses the discard confirmation, then closes the modal.
@@ -273,88 +291,84 @@ export const GitChangesModal: FC<GitChangesModalProps> = ({ dir, onClose }) => {
     if (confirmDiscardFile) setConfirmDiscardFile(null);
     else onClose();
   });
-  // In-flight window drag listeners (sidebar + dialog resizes). A drag can
-  // outlive the modal — e.g. Esc closes it mid-drag — so the cleanup is
-  // tracked here and run on unmount; otherwise every aborted drag leaks two
-  // window listeners and a stale ref.
-  const dragCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => dragCleanupRef.current?.(), []);
-  /** Register a drag cleanup, aborting any previous drag first (defensive:
-   * pointer capture makes overlaps rare, but a stuck ref must never keep
-   * resizing after a new drag starts). */
-  const trackDragCleanup = (cleanup: () => void) => {
-    dragCleanupRef.current?.();
-    dragCleanupRef.current = cleanup;
-  };
+  // Same size and placement as the other large dialogs: drag the header, resize
+  // from the corner, double-click the header to put it back.
+  useDraggableDialog(modalRef, "kai.gitChanges.placement");
+  const backdrop = useBackdropDismiss(onClose);
 
-  const showStatusBanner = (msg: string) => {
-    setStatusMsg(msg);
-    setTimeout(() => {
-      setStatusMsg((prev) => (prev === msg ? null : prev));
-    }, 2800);
-  };
-
-  const loadChanges = useCallback(
-    async (preserveSelected = true) => {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await getGitChanges(dir);
-        setSummary(res);
-        if (!preserveSelected || !selectedFile) {
-          // Select first available file
-          const first = res.staged[0] || res.working_tree[0] || res.untracked[0] || null;
-          setSelectedFile(first);
-        } else {
-          // Check if selected file still exists in changes
-          const all = [...res.staged, ...res.working_tree, ...res.untracked];
-          const exists = all.find(
-            (f) => f.path === selectedFile.path && f.staged === selectedFile.staged
-          );
-          if (exists) {
-            setSelectedFile(exists);
-          } else {
-            const first = res.staged[0] || res.working_tree[0] || res.untracked[0] || null;
-            setSelectedFile(first);
-          }
-        }
-      } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setLoading(false);
-      }
+  // The latest selection, read by loadChanges without making it a dependency.
+  const selectedRef = useRef<GitFileChange | null>(null);
+  selectedRef.current = selectedFile;
+  // Only the newest list request may update the modal (Refresh pressed twice, or an
+  // action finishing while an older load is still running).
+  const loadSeq = useRef(0);
+  const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sidebarDragCleanup = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      if (statusTimer.current) clearTimeout(statusTimer.current);
+      sidebarDragCleanup.current?.();
     },
-    [dir, selectedFile]
+    []
   );
 
-  useEffect(() => {
-    void loadChanges(false);
-  }, [dir]); // eslint-disable-line react-hooks/exhaustive-deps
+  const showStatus = (msg: string) => {
+    setStatusMsg(msg);
+    if (statusTimer.current) clearTimeout(statusTimer.current);
+    statusTimer.current = setTimeout(() => setStatusMsg(null), 2800);
+  };
 
-  // Load diff when selectedFile changes
+  const loadChanges = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    setLoading(true);
+    try {
+      const res = await getGitChanges(dir);
+      if (seq !== loadSeq.current) return;
+      setSummary(res);
+      setLoadError(null);
+      const all = [...res.staged, ...res.working_tree, ...res.untracked];
+      const prev = selectedRef.current;
+      // Keep the file in view: the same row, else the same file in its new group
+      // (it was just staged or unstaged), else the first file.
+      const next =
+        (prev && all.find((f) => fileKey(f) === fileKey(prev))) ||
+        (prev && all.find((f) => f.path === prev.path)) ||
+        all[0] ||
+        null;
+      setSelectedFile(next);
+      setConfirmDiscardFile((c) => (c && next && fileKey(c) === fileKey(next) ? c : null));
+    } catch (err: unknown) {
+      if (seq !== loadSeq.current) return;
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === loadSeq.current) setLoading(false);
+    }
+  }, [dir]);
+
   useEffect(() => {
+    void loadChanges();
+  }, [loadChanges]);
+
+  // Load the diff of the selected file.
+  useEffect(() => {
+    setRawDiff("");
+    setDiffError(null);
     if (!selectedFile) {
-      setRawDiff("");
+      setLoadingDiff(false);
       return;
     }
     let cancelled = false;
     setLoadingDiff(true);
-
     getGitDiff(dir, selectedFile.path, selectedFile.staged)
       .then((d) => {
-        if (!cancelled) {
-          setRawDiff(d);
-        }
+        if (!cancelled) setRawDiff(d);
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setRawDiff(`Failed to load diff: ${err instanceof Error ? err.message : String(err)}`);
-        }
+        if (!cancelled) setDiffError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         if (!cancelled) setLoadingDiff(false);
       });
-
     return () => {
       cancelled = true;
     };
@@ -362,701 +376,690 @@ export const GitChangesModal: FC<GitChangesModalProps> = ({ dir, onClose }) => {
 
   const parsedDiff = useMemo(() => parseUnifiedDiff(rawDiff), [rawDiff]);
 
-  // Actions
-  const handleStageFile = async (file: GitFileChange) => {
+  /** Runs one git action, shows what it did, then reloads the list. */
+  const runAction = async (run: () => Promise<unknown>, done: string) => {
+    if (working) return;
+    setWorking(true);
+    setActionError(null);
     try {
-      await stageGitFile(dir, file.path);
-      showStatusBanner(`Staged ${file.path}`);
-      await loadChanges(true);
+      await run();
+      showStatus(done);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      await loadChanges();
+      setWorking(false);
     }
   };
 
-  const handleUnstageFile = async (file: GitFileChange) => {
-    try {
-      await unstageGitFile(dir, file.path);
-      showStatusBanner(`Unstaged ${file.path}`);
-      await loadChanges(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+  const stageFile = (f: GitFileChange) =>
+    runAction(() => stageGitFile(dir, f.path), `Staged ${f.path}`);
+  const unstageFile = (f: GitFileChange) =>
+    runAction(() => unstageGitFile(dir, f.path), `Unstaged ${f.path}`);
+  const stageAll = () => runAction(() => runGitAction(dir, "stage_all"), "Staged all changes");
+  const unstageAll = () =>
+    runAction(() => runGitAction(dir, "unstage_all"), "Unstaged all changes");
+  const discardFile = (f: GitFileChange) => {
+    setConfirmDiscardFile(null);
+    return runAction(
+      () => discardGitFile(dir, f.path),
+      f.status === "U" || f.status === "?" ? `Deleted ${f.path}` : `Discarded changes in ${f.path}`
+    );
+  };
+  /** Ask first: the confirmation shows above the diff of the file it is about. */
+  const askDiscard = (f: GitFileChange) => {
+    setSelectedFile(f);
+    setConfirmDiscardFile(f);
+  };
+
+  const query = filterText.trim().toLowerCase();
+  const matches = (f: GitFileChange) => !query || f.path.toLowerCase().includes(query);
+  type Group = { id: FileGroup; title: string; files: GitFileChange[]; total: number };
+  const groups: Group[] = summary
+    ? (
+        [
+          {
+            id: "staged",
+            title: "Staged",
+            files: summary.staged.filter(matches),
+            total: summary.staged.length,
+          },
+          {
+            id: "working",
+            title: "Changes",
+            files: summary.working_tree.filter(matches),
+            total: summary.working_tree.length,
+          },
+          {
+            id: "untracked",
+            title: "Untracked",
+            files: summary.untracked.filter(matches),
+            total: summary.untracked.length,
+          },
+        ] satisfies Group[]
+      ).filter((g) => g.total > 0)
+    : [];
+  const allFiles = summary
+    ? [...summary.staged, ...summary.working_tree, ...summary.untracked]
+    : [];
+  const fileCount = new Set(allFiles.map((f) => f.path)).size;
+  const totals = totalLineCounts(allFiles);
+  const noMatches = query !== "" && groups.every((g) => g.files.length === 0);
+
+  /** Up / Down move through the visible rows; Enter / Space open one. */
+  const onRowKeyDown = (e: KeyboardEvent<HTMLDivElement>, f: GitFileChange) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      setSelectedFile(f);
+      return;
     }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+    const rows = [...(listRef.current?.querySelectorAll<HTMLElement>(".git-file-row") ?? [])];
+    const i = rows.indexOf(e.currentTarget);
+    const next =
+      e.key === "Home"
+        ? rows[0]
+        : e.key === "End"
+          ? rows[rows.length - 1]
+          : rows[i + (e.key === "ArrowDown" ? 1 : -1)];
+    if (!next) return;
+    e.preventDefault();
+    next.focus();
+    next.click();
   };
 
-  const handleStageAll = async () => {
-    try {
-      await runGitAction(dir, "stage_all");
-      showStatusBanner("Staged all changes");
-      await loadChanges(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleUnstageAll = async () => {
-    try {
-      await runGitAction(dir, "unstage_all");
-      showStatusBanner("Unstaged all changes");
-      await loadChanges(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleDiscardFile = async (file: GitFileChange) => {
-    try {
-      await discardGitFile(dir, file.path);
-      setConfirmDiscardFile(null);
-      showStatusBanner(`Discarded changes in ${file.path}`);
-      await loadChanges(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const filterMatch = (f: GitFileChange) => {
-    if (!filterText.trim()) return true;
-    return f.path.toLowerCase().includes(filterText.toLowerCase());
-  };
-
-  const filteredStaged = (summary?.staged || []).filter(filterMatch);
-  const filteredWorking = (summary?.working_tree || []).filter(filterMatch);
-  const filteredUntracked = (summary?.untracked || []).filter(filterMatch);
-  const totalCount = summary?.total_changes ?? 0;
-
-  const beginSidebarResize = (e: React.PointerEvent) => {
+  const beginSidebarResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
-    sidebarDragRef.current = { startX: e.clientX, baseW: sidebarWidth };
-    const move = (ev: PointerEvent) => {
-      const r = sidebarDragRef.current;
-      if (!r) return;
-      setSidebarWidth(Math.min(560, Math.max(230, r.baseW + (ev.clientX - r.startX))));
-    };
+    sidebarDragCleanup.current?.();
+    const startX = e.clientX;
+    const baseW = sidebarWidth;
+    const move = (ev: PointerEvent) =>
+      setSidebarWidth(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, baseW + ev.clientX - startX)));
     const stop = () => {
-      sidebarDragRef.current = null;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
-      if (dragCleanupRef.current === stop) dragCleanupRef.current = null;
+      if (sidebarDragCleanup.current === stop) sidebarDragCleanup.current = null;
     };
-    trackDragCleanup(stop);
+    sidebarDragCleanup.current = stop;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", stop);
     window.addEventListener("pointercancel", stop);
   };
 
-  const beginModalResize = (dir: string) => (e: React.PointerEvent) => {
-    if (isFullscreen) return;
+  const onDividerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 48 : 16;
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
-    e.stopPropagation();
-    // Measured from the dialog ref (never a class-string DOM search), falling
-    // back to the last drag size and then the CSS default.
-    const rect = modalRef.current?.getBoundingClientRect();
-    const baseW = modalSize?.width ?? rect?.width ?? 1180;
-    const baseH = modalSize?.height ?? rect?.height ?? 820;
-    modalDragRef.current = { dir, startX: e.clientX, startY: e.clientY, baseW, baseH };
-    const move = (ev: PointerEvent) => {
-      const r = modalDragRef.current;
-      if (!r) return;
-      const dx = ev.clientX - r.startX;
-      const dy = ev.clientY - r.startY;
-      // Dragging any edge/corner resizes like a normal terminal window.
-      // N/W edges grow when dragged outward (negative delta grows the box).
-      let w = r.baseW;
-      let h = r.baseH;
-      if (r.dir.includes("e")) w = r.baseW + dx;
-      if (r.dir.includes("w")) w = r.baseW - dx;
-      if (r.dir.includes("s")) h = r.baseH + dy;
-      if (r.dir.includes("n")) h = r.baseH - dy;
-      const maxW = window.innerWidth - 40;
-      const maxH = window.innerHeight - 40;
-      w = Math.min(maxW, Math.max(720, w));
-      h = Math.min(maxH, Math.max(480, h));
-      setModalSize({ width: Math.round(w), height: Math.round(h) });
-    };
-    const stop = () => {
-      modalDragRef.current = null;
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", stop);
-      window.removeEventListener("pointercancel", stop);
-      if (dragCleanupRef.current === stop) dragCleanupRef.current = null;
-    };
-    trackDragCleanup(stop);
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", stop);
-    window.addEventListener("pointercancel", stop);
+    setSidebarWidth((w) =>
+      Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w + (e.key === "ArrowRight" ? step : -step)))
+    );
   };
 
-  const toggleFullscreen = useCallback(() => {
-    // Size stays in state but is ignored while fullscreen, so the stale-size
-    // bug (manual resize breaking fullscreen) cannot recur.
-    setIsFullscreen((v) => !v);
-  }, []);
+  const renderRowActions = (f: GitFileChange, group: FileGroup) => {
+    const stop = (fn: () => void) => (e: ReactMouseEvent) => {
+      e.stopPropagation();
+      fn();
+    };
+    if (group === "staged") {
+      return (
+        <button
+          type="button"
+          className="git-icon-btn"
+          disabled={working}
+          onClick={stop(() => void unstageFile(f))}
+          title="Unstage"
+          aria-label={`Unstage ${f.path}`}
+        >
+          <Minus size={13} aria-hidden="true" />
+        </button>
+      );
+    }
+    const untracked = group === "untracked";
+    return (
+      <>
+        <button
+          type="button"
+          className="git-icon-btn danger"
+          disabled={working}
+          onClick={stop(() => askDiscard(f))}
+          title={untracked ? "Delete file" : "Discard changes"}
+          aria-label={untracked ? `Delete ${f.path}` : `Discard changes in ${f.path}`}
+        >
+          {untracked ? (
+            <Trash2 size={13} aria-hidden="true" />
+          ) : (
+            <RotateCcw size={13} aria-hidden="true" />
+          )}
+        </button>
+        <button
+          type="button"
+          className="git-icon-btn"
+          disabled={working}
+          onClick={stop(() => void stageFile(f))}
+          title={untracked ? "Track (stage)" : "Stage"}
+          aria-label={`Stage ${f.path}`}
+        >
+          <Plus size={13} aria-hidden="true" />
+        </button>
+      </>
+    );
+  };
+
+  const renderCounts = (f: GitFileChange) => {
+    if (f.additions == null && f.deletions == null) return null;
+    return (
+      <>
+        {!!f.additions && <span className="git-add">+{f.additions}</span>}
+        {!!f.deletions && <span className="git-del">−{f.deletions}</span>}
+        {!f.additions && !f.deletions && <span className="git-zero">0</span>}
+      </>
+    );
+  };
+
+  const renderFileList = () => (
+    <div ref={listRef} className="git-file-list" role="listbox" aria-label="Changed files">
+      {noMatches && <p className="git-list-note">No changed files match “{filterText.trim()}”.</p>}
+      {groups.map((g) => (
+        <div key={g.id} className="git-file-group" role="group" aria-label={g.title}>
+          <div className="git-group-head">
+            <span className="git-group-title">{g.title}</span>
+            <span className="git-group-count">{g.total}</span>
+            {g.id === "staged" && (
+              <button
+                type="button"
+                className="git-icon-btn"
+                disabled={working}
+                onClick={() => void unstageAll()}
+                title="Unstage all"
+                aria-label="Unstage all changes"
+              >
+                <Minus size={13} aria-hidden="true" />
+              </button>
+            )}
+            {g.id === "working" && (
+              <button
+                type="button"
+                className="git-icon-btn"
+                disabled={working}
+                onClick={() => void stageAll()}
+                title="Stage all"
+                aria-label="Stage all changes"
+              >
+                <Plus size={13} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          {g.files.map((f) => {
+            const { fileName, dirPath } = splitPath(f.path);
+            const st = statusOf(f);
+            const selected = !!selectedFile && fileKey(selectedFile) === fileKey(f);
+            return (
+              <div
+                key={fileKey(f)}
+                className={`git-file-row${selected ? " selected" : ""}`}
+                role="option"
+                aria-selected={selected}
+                tabIndex={selected || (!selectedFile && f === g.files[0]) ? 0 : -1}
+                title={f.old_path ? `${f.old_path} → ${f.path}` : f.path}
+                onClick={() => setSelectedFile(f)}
+                onKeyDown={(e) => onRowKeyDown(e, f)}
+              >
+                <span className={`git-st git-st-${st.letter}`} title={st.word}>
+                  {st.letter}
+                </span>
+                <span className="git-file-name">
+                  <span className="git-file-base">{fileName}</span>
+                  {dirPath && <small className="git-file-dir">{dirPath}</small>}
+                </span>
+                {/* Fixed-width slot: the counts, or the actions on hover / focus, so
+                    the name never moves. */}
+                <span className="git-file-slot">
+                  <span className="git-file-stat">{renderCounts(f)}</span>
+                  <span className="git-file-actions">{renderRowActions(f, g.id)}</span>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+
+  const renderConfirm = (f: GitFileChange) => {
+    const untracked = f.status === "U" || f.status === "?";
+    const deleted = !untracked && f.status.toUpperCase() === "D";
+    const { fileName } = splitPath(f.path);
+    let title: string;
+    let detail: string;
+    let action: string;
+    if (untracked) {
+      title = `Delete ${fileName}?`;
+      detail = "Git does not track this file, so it can't be brought back.";
+      action = "Delete file";
+    } else if (deleted) {
+      title = `Restore ${fileName}?`;
+      detail = "The deleted file comes back as it was in the last commit or the staged copy.";
+      action = "Restore file";
+    } else {
+      const a = f.additions ?? parsedDiff.additions;
+      const d = f.deletions ?? parsedDiff.deletions;
+      title =
+        a || d
+          ? `Discard ${plural(a, "added line")} and ${plural(d, "removed line")}?`
+          : "Discard the changes to this file?";
+      detail = `Your edits to ${fileName} will be lost. This can't be undone.`;
+      action = "Discard changes";
+    }
+    return (
+      <div className="discard-confirm-box" role="alertdialog" aria-label={title}>
+        <AlertCircle size={16} className="discard-confirm-icon" aria-hidden="true" />
+        <div className="discard-confirm-text">
+          <strong>{title}</strong>
+          <span>{detail}</span>
+        </div>
+        <button
+          type="button"
+          className="btn btn-secondary btn-small"
+          autoFocus
+          onClick={() => setConfirmDiscardFile(null)}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="btn btn-danger btn-small"
+          disabled={working}
+          onClick={() => void discardFile(f)}
+        >
+          {action}
+        </button>
+      </div>
+    );
+  };
+
+  const renderDiffBody = (f: GitFileChange) => {
+    if (loadingDiff) {
+      return (
+        <div className="git-diff-loading" role="status">
+          <span className="git-loading-line">
+            <RefreshCw size={14} className="spin" aria-hidden="true" />
+            Loading diff…
+          </span>
+          {[70, 55, 82, 40, 66].map((w) => (
+            <span key={w} className="git-skeleton" style={{ width: `${w}%` }} />
+          ))}
+        </div>
+      );
+    }
+    if (diffError) {
+      return (
+        <div className="git-state">
+          <AlertCircle size={28} className="git-state-icon danger" aria-hidden="true" />
+          <strong>Couldn't load this diff</strong>
+          <p className="git-state-detail">{diffError}</p>
+        </div>
+      );
+    }
+    if (parsedDiff.hunks.length === 0) {
+      const binary = isBinaryDiff(rawDiff);
+      return (
+        <div className="git-state">
+          <FileCode size={28} className="git-state-icon" aria-hidden="true" />
+          <strong>{binary ? "Binary file: no text diff" : "No text changes to show"}</strong>
+          <p className="git-state-detail">
+            {binary
+              ? `${f.path} is not a text file.`
+              : f.status.toUpperCase() === "D"
+                ? "The file was deleted."
+                : "The file is empty, or only its mode or name changed."}
+          </p>
+          {onOpenEditor && f.status.toUpperCase() !== "D" && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-small"
+              onClick={() => onOpenEditor(summary?.repo_root ?? dir, f.path)}
+            >
+              <ExternalLink size={13} aria-hidden="true" />
+              <span>Open file</span>
+            </button>
+          )}
+        </div>
+      );
+    }
+    if (viewMode === "unified") {
+      return (
+        <div className="diff-unified-view">
+          {parsedDiff.hunks.map((hunk, hIdx) => (
+            <div key={`hunk-${hIdx}`} className="diff-hunk">
+              <div className="hunk-header-row">
+                <span className="hunk-header-label">{hunk.header}</span>
+              </div>
+              {hunk.lines.map((line, lIdx) => (
+                <div
+                  key={`line-${hIdx}-${lIdx}`}
+                  className={`diff-line-row diff-line-${line.type}`}
+                >
+                  <span className="diff-line-num old-num">{line.oldLineNumber ?? ""}</span>
+                  <span className="diff-line-num new-num">{line.newLineNumber ?? ""}</span>
+                  <span className="diff-line-marker">
+                    {line.type === "add" ? "+" : line.type === "delete" ? "−" : " "}
+                  </span>
+                  <span className="diff-line-content">{line.content}</span>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      );
+    }
+    return (
+      <div className="diff-split-view">
+        <div className="diff-split-column-headers">
+          <div className="split-header-col left-header">
+            <span className="split-header-tag">{f.staged ? "Last commit" : "Before"}</span>
+          </div>
+          <div className="split-header-col right-header">
+            <span className="split-header-tag">{f.staged ? "Staged" : "Working copy"}</span>
+          </div>
+        </div>
+        {parsedDiff.hunks.map((hunk, hIdx) => (
+          <div key={`split-hunk-${hIdx}`} className="diff-split-hunk">
+            <div className="hunk-header-row">
+              <span className="hunk-header-label">{hunk.header}</span>
+            </div>
+            <div className="split-rows-table">
+              {buildSplitRows(hunk).map((row, rIdx) => (
+                <div key={`split-row-${hIdx}-${rIdx}`} className="split-row">
+                  <div
+                    className={`split-col left-col ${row.left ? `diff-line-${row.left.type}` : "empty-col"}`}
+                  >
+                    <span className="diff-line-num">{row.left?.lineNumber ?? ""}</span>
+                    <span className="diff-line-marker">
+                      {row.left?.type === "delete" ? "−" : " "}
+                    </span>
+                    <span className="diff-line-content">{row.left?.content ?? ""}</span>
+                  </div>
+                  <div
+                    className={`split-col right-col ${row.right ? `diff-line-${row.right.type}` : "empty-col"}`}
+                  >
+                    <span className="diff-line-num">{row.right?.lineNumber ?? ""}</span>
+                    <span className="diff-line-marker">
+                      {row.right?.type === "add" ? "+" : " "}
+                    </span>
+                    <span className="diff-line-content">{row.right?.content ?? ""}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const renderDiffPane = () => {
+    const f = selectedFile;
+    if (!f) {
+      return (
+        <div className="git-state">
+          <FileCode size={28} className="git-state-icon" aria-hidden="true" />
+          <strong>No file selected</strong>
+          <p className="git-state-detail">Pick a file on the left to see what changed.</p>
+        </div>
+      );
+    }
+    const st = statusOf(f);
+    const { fileName, dirPath } = splitPath(f.path);
+    const untracked = f.status === "U" || f.status === "?";
+    return (
+      <>
+        <div className="git-diff-bar">
+          <span className={`git-st git-st-${st.letter}`} title={st.word}>
+            {st.letter}
+          </span>
+          <span className="git-diff-path" title={f.path}>
+            {dirPath && <span className="git-diff-dir">{dirPath}/</span>}
+            {fileName}
+          </span>
+          {f.staged && <span className="git-diff-tag">Staged</span>}
+          <div className="git-seg" role="group" aria-label="Diff view">
+            <button
+              type="button"
+              aria-pressed={viewMode === "unified"}
+              onClick={() => setViewMode("unified")}
+            >
+              <AlignLeft size={13} aria-hidden="true" />
+              <span>Unified</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "split"}
+              onClick={() => setViewMode("split")}
+            >
+              <Columns size={13} aria-hidden="true" />
+              <span>Split</span>
+            </button>
+          </div>
+          {!f.staged && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-small git-btn-danger"
+              disabled={working}
+              onClick={() => askDiscard(f)}
+            >
+              {untracked ? (
+                <Trash2 size={13} aria-hidden="true" />
+              ) : (
+                <RotateCcw size={13} aria-hidden="true" />
+              )}
+              <span>{untracked ? "Delete" : "Discard"}</span>
+            </button>
+          )}
+          {f.staged ? (
+            <button
+              type="button"
+              className="btn btn-secondary btn-small"
+              disabled={working}
+              onClick={() => void unstageFile(f)}
+            >
+              <Minus size={13} aria-hidden="true" />
+              <span>Unstage file</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary btn-small"
+              disabled={working}
+              onClick={() => void stageFile(f)}
+            >
+              <Plus size={13} aria-hidden="true" />
+              <span>Stage file</span>
+            </button>
+          )}
+        </div>
+        {confirmDiscardFile && fileKey(confirmDiscardFile) === fileKey(f) && renderConfirm(f)}
+        <div
+          className="diff-editor-body"
+          role="region"
+          tabIndex={0}
+          aria-label={`Changes in ${f.path}`}
+        >
+          {renderDiffBody(f)}
+        </div>
+      </>
+    );
+  };
+
+  const renderBody = () => {
+    if (!summary && loading) {
+      return (
+        <div className="git-state" role="status">
+          <RefreshCw size={22} className="spin git-state-icon" aria-hidden="true" />
+          <strong>Loading changes…</strong>
+        </div>
+      );
+    }
+    if (!summary) {
+      return (
+        <div className="git-state">
+          <AlertCircle size={28} className="git-state-icon danger" aria-hidden="true" />
+          <strong>Couldn't read the changes</strong>
+          <p className="git-state-detail">{loadError ?? "Unknown error."}</p>
+          <button
+            type="button"
+            className="btn btn-secondary btn-small"
+            onClick={() => void loadChanges()}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>Try again</span>
+          </button>
+        </div>
+      );
+    }
+    if (summary.clean) {
+      return (
+        <div className="git-state">
+          <span className="git-state-badge" aria-hidden="true">
+            <Check size={18} />
+          </span>
+          <strong>Working tree clean</strong>
+          <p className="git-state-detail">
+            No changes to review
+            {summary.branch ? (
+              <>
+                {" "}
+                on <code>{summary.branch}</code>
+              </>
+            ) : null}
+            . Edits made here or by AI agents show up after a refresh.
+          </p>
+          <button
+            type="button"
+            className="btn btn-secondary btn-small"
+            disabled={loading}
+            onClick={() => void loadChanges()}
+          >
+            <RefreshCw size={13} className={loading ? "spin" : ""} aria-hidden="true" />
+            <span>Refresh</span>
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="git-changes-content">
+        <div
+          className="git-changes-sidebar"
+          style={{ flexBasis: `${sidebarWidth}px`, width: `${sidebarWidth}px` }}
+        >
+          <div className="git-filter">
+            <Search size={13} className="git-filter-icon" aria-hidden="true" />
+            <input
+              type="text"
+              className="text-input git-filter-input"
+              placeholder="Filter changed files…"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              aria-label="Filter changed files"
+              spellCheck={false}
+            />
+          </div>
+          {renderFileList()}
+        </div>
+        <div
+          className="git-changes-divider"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize file list"
+          aria-valuemin={SIDEBAR_MIN}
+          aria-valuemax={SIDEBAR_MAX}
+          aria-valuenow={sidebarWidth}
+          tabIndex={0}
+          onPointerDown={beginSidebarResize}
+          onKeyDown={onDividerKeyDown}
+        />
+        <div className="git-diff-viewer" role="region" aria-label="Diff">
+          {renderDiffPane()}
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div
-      className="modal-backdrop git-changes-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Source Control and Diff Viewer for ${dir}`}
-    >
+    <div className="modal-backdrop git-changes-backdrop" {...backdrop}>
       <div
-        className={`git-changes-modal${isFullscreen ? " git-fullscreen" : ""}`}
-        role="document"
         ref={modalRef}
-        style={
-          !isFullscreen && modalSize
-            ? { width: `${modalSize.width}px`, height: `${modalSize.height}px` }
-            : undefined
-        }
+        className="git-changes-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
       >
-        {/* Resize from any edge/corner like a normal terminal window. */}
-        {!isFullscreen &&
-          (["n", "s", "e", "w", "ne", "nw", "se", "sw"] as const).map((d) => (
-            <div
-              key={d}
-              className={`git-resize-handle git-resize-${d}`}
-              aria-hidden="true"
-              onPointerDown={beginModalResize(d)}
-            />
-          ))}
-        {/* Header */}
-        <div className="git-changes-header">
-          <div className="git-changes-title-group">
-            <GitCompare size={18} className="title-icon" aria-hidden="true" />
-            <h3 className="git-changes-title">Changes Review &amp; Diff</h3>
-            {summary?.branch && (
-              <span className="git-branch-badge" title={`Branch: ${summary.branch}`}>
-                <GitBranch size={12} aria-hidden="true" />
-                <span>{summary.branch}</span>
-              </span>
-            )}
-          </div>
-
-          <div className="git-changes-header-actions">
-            <button
-              type="button"
-              className="btn btn-secondary btn-small refresh-btn"
-              onClick={() => void loadChanges(true)}
-              title="Refresh changes"
-              disabled={loading}
-              aria-label="Refresh changes"
-            >
-              <RefreshCw size={13} className={loading ? "spin" : ""} />
-              <span>Refresh</span>
-            </button>
-            <button
-              type="button"
-              className="btn-close"
-              onClick={toggleFullscreen}
-              title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-              aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-              aria-pressed={isFullscreen}
-            >
-              {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-            </button>
-            <button
-              type="button"
-              className="btn-close"
-              onClick={onClose}
-              title="Close (Esc)"
-              aria-label="Close changes modal"
-            >
-              <X size={18} />
-            </button>
-          </div>
-        </div>
-
-        {/* Temporary status alert */}
-        {statusMsg && <div className="git-action-banner">{statusMsg}</div>}
-        {error && (
-          <div className="git-error-banner">
-            <AlertCircle size={14} />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {/* Main Body: Two-panel VS Code layout */}
-        <div className="git-changes-content">
-          {/* Left Panel: File Changes Explorer (drag the divider to resize) */}
-          <div
-            className="git-changes-sidebar"
-            role="region"
-            aria-label="Source Control Changes"
-            style={{ width: `${sidebarWidth}px`, flex: `0 0 ${sidebarWidth}px` }}
-          >
-            <div className="sidebar-filter-row">
-              <input
-                type="text"
-                className="sidebar-filter-input"
-                placeholder="Filter changed files..."
-                value={filterText}
-                onChange={(e) => setFilterText(e.target.value)}
-                aria-label="Filter changed files"
-              />
-              <span className="total-changes-count" title="Total changed files">
-                {totalCount} {totalCount === 1 ? "file" : "files"}
-              </span>
-            </div>
-
-            <div className="changes-tree-list">
-              {/* STAGED CHANGES */}
-              {summary && summary.staged.length > 0 && (
-                <div className="changes-section">
-                  <div className="section-header">
-                    <span className="section-title">Staged Changes ({summary.staged.length})</span>
-                    <button
-                      type="button"
-                      className="section-action-btn"
-                      onClick={() => void handleUnstageAll()}
-                      title="Unstage all changes"
-                      aria-label="Unstage all changes"
-                    >
-                      <Minus size={12} />
-                      <span>Unstage All</span>
-                    </button>
-                  </div>
-                  <div className="file-list">
-                    {filteredStaged.map((f) => {
-                      const { fileName, dirPath } = splitPath(f.path);
-                      const badge = getStatusBadge(f.status, true);
-                      const isSelected =
-                        selectedFile?.path === f.path && selectedFile?.staged === true;
-                      return (
-                        <div
-                          key={`staged-${f.path}`}
-                          className={`file-row ${isSelected ? "selected" : ""}`}
-                          onClick={() => setSelectedFile(f)}
-                          role="button"
-                          tabIndex={0}
-                          aria-selected={isSelected}
-                        >
-                          <span className="file-icon-wrap">{getFileIcon(f.status)}</span>
-                          <span className="file-name" title={f.path}>
-                            {fileName}
-                            {dirPath && <span className="file-dir"> {dirPath}</span>}
-                          </span>
-                          <span className={`file-badge ${badge.className}`} title={badge.title}>
-                            {badge.label}
-                          </span>
-                          <div className="file-row-actions">
-                            <button
-                              type="button"
-                              className="file-action-btn"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleUnstageFile(f);
-                              }}
-                              title="Unstage change"
-                              aria-label={`Unstage ${f.path}`}
-                            >
-                              <Minus size={12} />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* WORKING TREE CHANGES */}
-              {summary && summary.working_tree.length > 0 && (
-                <div className="changes-section">
-                  <div className="section-header">
-                    <span className="section-title">Changes ({summary.working_tree.length})</span>
-                    <button
-                      type="button"
-                      className="section-action-btn"
-                      onClick={() => void handleStageAll()}
-                      title="Stage all changes"
-                      aria-label="Stage all changes"
-                    >
-                      <Plus size={12} />
-                      <span>Stage All</span>
-                    </button>
-                  </div>
-                  <div className="file-list">
-                    {filteredWorking.map((f) => {
-                      const { fileName, dirPath } = splitPath(f.path);
-                      const badge = getStatusBadge(f.status, false);
-                      const isSelected =
-                        selectedFile?.path === f.path && selectedFile?.staged === false;
-                      return (
-                        <div
-                          key={`working-${f.path}`}
-                          className={`file-row ${isSelected ? "selected" : ""}`}
-                          onClick={() => setSelectedFile(f)}
-                          role="button"
-                          tabIndex={0}
-                          aria-selected={isSelected}
-                        >
-                          <span className="file-icon-wrap">{getFileIcon(f.status)}</span>
-                          <span className="file-name" title={f.path}>
-                            {fileName}
-                            {dirPath && <span className="file-dir"> {dirPath}</span>}
-                          </span>
-                          <span className={`file-badge ${badge.className}`} title={badge.title}>
-                            {badge.label}
-                          </span>
-                          <div className="file-row-actions">
-                            <button
-                              type="button"
-                              className="file-action-btn"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleStageFile(f);
-                              }}
-                              title="Stage changes"
-                              aria-label={`Stage ${f.path}`}
-                            >
-                              <Plus size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="file-action-btn danger"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                // The confirm box renders beside the selected file's
-                                // diff, so select the row it is asking about.
-                                setSelectedFile(f);
-                                setConfirmDiscardFile(f);
-                              }}
-                              title="Discard changes"
-                              aria-label={`Discard changes in ${f.path}`}
-                            >
-                              <RotateCcw size={12} />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* UNTRACKED FILES */}
-              {summary && summary.untracked.length > 0 && (
-                <div className="changes-section">
-                  <div className="section-header">
-                    <span className="section-title">
-                      Untracked Files ({summary.untracked.length})
-                    </span>
-                  </div>
-                  <div className="file-list">
-                    {filteredUntracked.map((f) => {
-                      const { fileName, dirPath } = splitPath(f.path);
-                      const badge = getStatusBadge("U", false);
-                      const isSelected =
-                        selectedFile?.path === f.path && selectedFile?.staged === false;
-                      return (
-                        <div
-                          key={`untracked-${f.path}`}
-                          className={`file-row ${isSelected ? "selected" : ""}`}
-                          onClick={() => setSelectedFile(f)}
-                          role="button"
-                          tabIndex={0}
-                          aria-selected={isSelected}
-                        >
-                          <span className="file-icon-wrap">{getFileIcon("U")}</span>
-                          <span className="file-name" title={f.path}>
-                            {fileName}
-                            {dirPath && <span className="file-dir"> {dirPath}</span>}
-                          </span>
-                          <span className={`file-badge ${badge.className}`} title={badge.title}>
-                            {badge.label}
-                          </span>
-                          <div className="file-row-actions">
-                            <button
-                              type="button"
-                              className="file-action-btn"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleStageFile(f);
-                              }}
-                              title="Track file (Stage)"
-                              aria-label={`Stage ${f.path}`}
-                            >
-                              <Plus size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="file-action-btn danger"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                // The confirm box renders beside the selected file's
-                                // diff, so select the row it is asking about.
-                                setSelectedFile(f);
-                                setConfirmDiscardFile(f);
-                              }}
-                              title="Delete untracked file"
-                              aria-label={`Delete ${f.path}`}
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Clean tree message */}
-              {summary && summary.clean && (
-                <div className="changes-clean-state">
-                  <CheckCircle2 size={36} className="clean-icon" />
-                  <h4>Working Tree Clean</h4>
-                  <p className="muted-text">
-                    No uncommitted changes detected. Any manual edits or changes made by AI agents
-                    will automatically appear here.
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Sidebar / diff divider (drag to resize file list) */}
-          <div
-            className="git-changes-divider"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize file list"
-            onPointerDown={beginSidebarResize}
-          />
-
-          {/* Right Panel: VS Code Diff Viewer */}
-          <div className="git-diff-viewer" role="region" aria-label="Diff Viewer">
-            {selectedFile ? (
-              <div className="diff-container">
-                {/* Diff Viewer Top Toolbar */}
-                <div className="diff-toolbar">
-                  <div className="diff-file-meta">
-                    <span className="diff-file-icon">{getFileIcon(selectedFile.status)}</span>
-                    <span className="diff-file-path" title={selectedFile.path}>
-                      {selectedFile.path}
-                    </span>
-                    <span className="diff-stage-tag">
-                      {selectedFile.staged ? "Staged" : "Working Tree"}
-                    </span>
-                    {(parsedDiff.additions > 0 || parsedDiff.deletions > 0) && (
-                      <span className="diff-stats-badge">
-                        <span className="diff-add-stat">+{parsedDiff.additions}</span>
-                        <span className="diff-del-stat">-{parsedDiff.deletions}</span>
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="diff-view-controls">
-                    {/* Mode Toggle: Unified vs Side-by-Side */}
-                    <div className="mode-toggle-group">
-                      <button
-                        type="button"
-                        className={`toggle-btn ${viewMode === "unified" ? "active" : ""}`}
-                        onClick={() => setViewMode("unified")}
-                        title="Unified Diff View"
-                        aria-label="Unified diff"
-                      >
-                        <AlignLeft size={13} />
-                        <span>Unified</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`toggle-btn ${viewMode === "split" ? "active" : ""}`}
-                        onClick={() => setViewMode("split")}
-                        title="Split (Side-by-Side) Diff View"
-                        aria-label="Split diff"
-                      >
-                        <Columns size={13} />
-                        <span>Split</span>
-                      </button>
-                    </div>
-
-                    {/* Stage / Unstage Button */}
-                    {selectedFile.staged ? (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-small"
-                        onClick={() => void handleUnstageFile(selectedFile)}
-                        title="Unstage this file"
-                      >
-                        <Minus size={13} />
-                        <span>Unstage</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-small"
-                        onClick={() => void handleStageFile(selectedFile)}
-                        title="Stage this file"
-                      >
-                        <Plus size={13} />
-                        <span>Stage</span>
-                      </button>
-                    )}
-
-                    {/* Discard button */}
-                    {!selectedFile.staged && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-small btn-discard"
-                        onClick={() => setConfirmDiscardFile(selectedFile)}
-                        title="Discard changes in this file"
-                      >
-                        <RotateCcw size={13} />
-                        <span>Discard</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Confirm Discard Modal Overlay */}
-                {confirmDiscardFile && confirmDiscardFile.path === selectedFile.path && (
-                  <div className="discard-confirm-box">
-                    <p>
-                      <strong>Discard changes in &quot;{confirmDiscardFile.path}&quot;?</strong>
-                      <br />
-                      This will revert your local modifications and cannot be undone.
-                    </p>
-                    <div className="discard-confirm-actions">
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-small"
-                        onClick={() => void handleDiscardFile(confirmDiscardFile)}
-                      >
-                        Confirm Discard
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-small"
-                        onClick={() => setConfirmDiscardFile(null)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
+        <div className="modal-header git-changes-header">
+          <div className="git-changes-titles">
+            <h3 id={titleId} className="git-changes-title">
+              Review changes
+            </h3>
+            {summary && (
+              <p className="git-changes-subtitle">
+                {summary.branch && <code className="git-branch">{summary.branch}</code>}
+                {summary.branch && " · "}
+                {plural(fileCount, "file")}
+                {totals && (totals.additions > 0 || totals.deletions > 0) && (
+                  <>
+                    {" · "}
+                    <span className="git-add">+{totals.additions}</span>{" "}
+                    <span className="git-del">−{totals.deletions}</span>
+                  </>
                 )}
-
-                {/* Diff Viewer Body */}
-                <div className="diff-editor-body" tabIndex={0} aria-label="Diff contents">
-                  {loadingDiff ? (
-                    <div className="diff-loading">
-                      <RefreshCw size={20} className="spin" />
-                      <span>Loading diff...</span>
-                    </div>
-                  ) : parsedDiff.hunks.length === 0 ? (
-                    <div className="diff-empty-state">
-                      <FileCode size={32} />
-                      <p>
-                        {rawDiff
-                          ? rawDiff
-                          : "No text differences to display. File may be empty or newly created."}
-                      </p>
-                    </div>
-                  ) : viewMode === "unified" ? (
-                    /* Unified Mode */
-                    <div className="diff-unified-view">
-                      {parsedDiff.hunks.map((hunk, hIdx) => (
-                        <div key={`hunk-${hIdx}`} className="diff-hunk">
-                          <div className="hunk-header-row">
-                            <span className="hunk-header-label">{hunk.header}</span>
-                          </div>
-                          {hunk.lines.map((line, lIdx) => (
-                            <div
-                              key={`line-${hIdx}-${lIdx}`}
-                              className={`diff-line-row diff-line-${line.type}`}
-                            >
-                              <span className="diff-line-num old-num">
-                                {line.oldLineNumber ?? ""}
-                              </span>
-                              <span className="diff-line-num new-num">
-                                {line.newLineNumber ?? ""}
-                              </span>
-                              <span className="diff-line-marker">
-                                {line.type === "add" ? "+" : line.type === "delete" ? "-" : " "}
-                              </span>
-                              <span className="diff-line-content">{line.content}</span>
-                            </div>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    /* Split Mode (Side by Side) */
-                    <div className="diff-split-view">
-                      <div className="diff-split-column-headers">
-                        <div className="split-header-col left-header">
-                          <span className="split-header-tag">Original (Previous)</span>
-                        </div>
-                        <div className="split-header-col right-header">
-                          <span className="split-header-tag">Modified (Working / Current)</span>
-                        </div>
-                      </div>
-                      {parsedDiff.hunks.map((hunk, hIdx) => {
-                        const splitRows = buildSplitRows(hunk);
-                        return (
-                          <div key={`split-hunk-${hIdx}`} className="diff-split-hunk">
-                            <div className="hunk-header-row">
-                              <span className="hunk-header-label">{hunk.header}</span>
-                            </div>
-                            <div className="split-rows-table">
-                              {splitRows.map((row, rIdx) => (
-                                <div key={`split-row-${hIdx}-${rIdx}`} className="split-row">
-                                  {/* Left pane: Original / Deletions */}
-                                  <div
-                                    className={`split-col left-col ${
-                                      row.left ? `diff-line-${row.left.type}` : "empty-col"
-                                    }`}
-                                  >
-                                    <span className="diff-line-num">
-                                      {row.left?.lineNumber ?? ""}
-                                    </span>
-                                    <span className="diff-line-marker">
-                                      {row.left?.type === "delete" ? "-" : " "}
-                                    </span>
-                                    <span className="diff-line-content">
-                                      {row.left?.content ?? ""}
-                                    </span>
-                                  </div>
-
-                                  {/* Right pane: Modified / Additions */}
-                                  <div
-                                    className={`split-col right-col ${
-                                      row.right ? `diff-line-${row.right.type}` : "empty-col"
-                                    }`}
-                                  >
-                                    <span className="diff-line-num">
-                                      {row.right?.lineNumber ?? ""}
-                                    </span>
-                                    <span className="diff-line-marker">
-                                      {row.right?.type === "add" ? "+" : " "}
-                                    </span>
-                                    <span className="diff-line-content">
-                                      {row.right?.content ?? ""}
-                                    </span>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="diff-unselected-state">
-                <GitCompare size={40} className="muted-icon" />
-                <h4>No File Selected</h4>
-                <p className="muted-text">
-                  Select a changed file from the sidebar to review its additions and deletions.
-                </p>
-              </div>
+              </p>
             )}
           </div>
+          <button
+            type="button"
+            className="btn btn-ghost btn-small"
+            onClick={() => void loadChanges()}
+            disabled={loading}
+            title="Reload the list of changed files (e.g. after editing files outside Kai)"
+          >
+            <RefreshCw size={13} className={loading ? "spin" : ""} aria-hidden="true" />
+            <span>Refresh</span>
+          </button>
+          <button
+            type="button"
+            className="btn-close"
+            onClick={onClose}
+            title="Close (Esc)"
+            aria-label="Close review changes"
+          >
+            <X size={18} aria-hidden="true" />
+          </button>
         </div>
+
+        <div className="git-banners" aria-live="polite">
+          {statusMsg && <div className="git-action-banner">{statusMsg}</div>}
+          {(actionError || (summary && loadError)) && (
+            <div className="git-error-banner" role="alert">
+              <AlertCircle size={14} aria-hidden="true" />
+              <span>{actionError ?? loadError}</span>
+              <button
+                type="button"
+                className="git-icon-btn"
+                aria-label="Dismiss error"
+                onClick={() => {
+                  setActionError(null);
+                  setLoadError(null);
+                }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {renderBody()}
       </div>
     </div>
   );

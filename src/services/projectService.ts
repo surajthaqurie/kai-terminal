@@ -497,6 +497,9 @@ export interface GitFileChange {
   status: string; // "M" | "A" | "D" | "R" | "U" | "?"
   staged: boolean;
   old_path: string | null;
+  /** Lines added / removed; null for a binary file or when unknown (older backend: absent). */
+  additions?: number | null;
+  deletions?: number | null;
 }
 
 export interface GitChangesSummary {

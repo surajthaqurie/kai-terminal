@@ -141,6 +141,59 @@ export function stripStuckInputReports(data: string, onAlternateScreen: boolean)
   return data.replace(STUCK_INPUT_REPORT_RE, "");
 }
 
+/** A line drawn only with box-drawing characters (a TUI rule such as `────`). */
+const RULE_LINE_RE = /^[\s─-╿]*[─-╿][\s─-╿]*$/;
+/** A TUI prompt marker at the start of the input line (Claude Code `❯`, Codex `›`). */
+const PROMPT_MARKER_RE = /^(\s*)[❯›](?:\s|$)/;
+/** Side borders of a boxed input (`│ > text │`). */
+const SIDE_BORDER_RE = /^\s*│(.*?)│?\s*$/;
+
+/**
+ * Strip the chrome that comes along when text is copied out of an AI CLI's
+ * input box: the `────` rules above and below it, the `❯` prompt marker, the
+ * `│` side borders, the box's indent and the trailing padding. Text without
+ * that chrome is returned unchanged, so ordinary pastes (code, tables in the
+ * middle of a paste) are never altered.
+ *
+ * Pure helper (exported for tests).
+ */
+export function stripCopiedPromptChrome(text: string): string {
+  let lines = text.replace(/\r\n|\r/g, "\n").split("\n");
+  const isBlank = (l: string) => l.trim() === "";
+  const isEdge = (l: string) => isBlank(l) || RULE_LINE_RE.test(l);
+
+  let start = 0;
+  let end = lines.length;
+  while (start < end && isEdge(lines[start])) start++;
+  while (end > start && isEdge(lines[end - 1])) end--;
+  const hadRule = lines
+    .slice(0, start)
+    .concat(lines.slice(end))
+    .some((l) => RULE_LINE_RE.test(l));
+  lines = lines.slice(start, end);
+  if (lines.length === 0) return text;
+
+  const boxed = lines.every((l) => SIDE_BORDER_RE.test(l) && l.trimStart().startsWith("│"));
+  if (boxed) lines = lines.map((l) => l.replace(SIDE_BORDER_RE, "$1"));
+
+  const firstIdx = lines.findIndex((l) => !isBlank(l));
+  const hadMarker = firstIdx >= 0 && PROMPT_MARKER_RE.test(lines[firstIdx]);
+  if (!hadRule && !hadMarker && !boxed) return text;
+
+  if (hadMarker) {
+    // Replace the marker with spaces so the first line keeps its column for dedent.
+    lines[firstIdx] = lines[firstIdx].replace(
+      PROMPT_MARKER_RE,
+      (m, lead: string) => lead + " ".repeat(m.length - lead.length)
+    );
+  }
+  lines = lines.map((l) => l.replace(/\s+$/, ""));
+  const indent = Math.min(
+    ...lines.filter((l) => l !== "").map((l) => /^[ \t]*/.exec(l)?.[0].length ?? 0)
+  );
+  return lines.map((l) => l.slice(Number.isFinite(indent) ? indent : 0)).join("\n");
+}
+
 /**
  * Prepare clipboard text for the PTY so a paste never auto-submits.
  *

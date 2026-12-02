@@ -102,6 +102,7 @@ describe("command palette", () => {
     clearTerminal: noop,
     openAiCli: noop,
     openDiagnostics: noop,
+    openDependencies: noop,
     openSettings: noop,
   });
 

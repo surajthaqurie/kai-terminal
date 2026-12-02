@@ -123,6 +123,19 @@ fn login_shell_path(shell: &str) -> Option<String> {
     parse_marked_path(&reader.join().ok()??)
 }
 
+/// The user's login-shell `PATH` as it is NOW (for example after they installed
+/// a tool with Homebrew), or `None` when it cannot be read. Read-only: unlike
+/// [`apply_login_shell_path`] it never changes this process's environment, so it
+/// is safe to call from any thread at any time.
+#[cfg(unix)]
+pub fn read_login_shell_path() -> Option<String> {
+    let shell = shell_program(
+        std::env::var("SHELL").ok().as_deref(),
+        cfg!(target_os = "macos"),
+    );
+    login_shell_path(&shell)
+}
+
 /// Merges the login shell's `PATH` into this process's `PATH`. Call once, early,
 /// before any other thread reads the environment. Does nothing when the app was
 /// started from a terminal (its `PATH` is already the user's), and every failure

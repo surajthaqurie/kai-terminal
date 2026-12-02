@@ -184,7 +184,7 @@ describe("Project Git Changes Service APIs", () => {
 });
 
 describe("GitChangesModal header", () => {
-  it("shows the branch badge but no full repo path, with a fullscreen toggle", async () => {
+  it("says what it is, with no icon, no repo path and no fullscreen toggle; a failed load offers a retry", async () => {
     const React = await import("react");
     const { createRoot } = await import("react-dom/client");
     const { GitChangesModal } = await import("../components/GitChangesModal");
@@ -204,139 +204,23 @@ describe("GitChangesModal header", () => {
       await Promise.resolve();
     });
 
-    // Title stays; the full-path badge was removed from the header.
-    const title = container.querySelector(".git-changes-title");
-    expect(title?.textContent).toContain("Changes Review");
+    const header = container.querySelector(".git-changes-header")!;
+    expect(header.querySelector(".git-changes-title")?.textContent).toBe("Review changes");
+    // The only icons in the header are inside its buttons (Refresh, Close).
+    expect([...header.querySelectorAll("svg")].every((svg) => svg.closest("button"))).toBe(true);
     expect(container.querySelector(".git-path-badge")).toBeNull();
+    expect(container.querySelector('[aria-label="Enter fullscreen"]')).toBeNull();
+    expect(container.querySelector(".git-resize-handle")).toBeNull();
+    // Refresh is a labelled button.
+    const refresh = [...header.querySelectorAll("button")].find((b) => b.textContent === "Refresh");
+    expect(refresh).toBeDefined();
 
-    // Windowed by default with an opt-in fullscreen toggle.
-    const modal = container.querySelector(".git-changes-modal");
-    expect(modal?.classList.contains("git-fullscreen")).toBe(false);
-    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Enter fullscreen"]');
-    expect(toggle).not.toBeNull();
-
-    await React.act(async () => {
-      toggle?.click();
-    });
-    expect(modal?.classList.contains("git-fullscreen")).toBe(true);
-    expect(container.querySelector('[aria-label="Exit fullscreen"]')).not.toBeNull();
-
-    root.unmount();
-    container.remove();
-  });
-
-  it("minimize affordance is removed; dialog resizes from any edge and fullscreen still works", async () => {
-    const React = await import("react");
-    const { createRoot } = await import("react-dom/client");
-    const { GitChangesModal } = await import("../components/GitChangesModal");
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    await React.act(async () => {
-      root.render(
-        React.createElement(GitChangesModal, {
-          dir: "/home/user/project",
-          onClose: () => {},
-        })
-      );
-      await Promise.resolve();
-    });
-
-    // No minimize button or pill anymore.
-    expect(container.querySelector('[aria-label="Minimize changes review"]')).toBeNull();
-    expect(container.querySelector(".git-minimized-pill")).toBeNull();
-
-    // Resize grips on all edges/corners like a normal terminal window.
-    for (const d of ["n", "s", "e", "w", "ne", "nw", "se", "sw"]) {
-      expect(container.querySelector(`.git-resize-${d}`)).not.toBeNull();
-    }
-
-    // Fullscreen toggle still works.
-    const modal = container.querySelector(".git-changes-modal");
-    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Enter fullscreen"]');
-    expect(toggle).not.toBeNull();
-    await React.act(async () => {
-      toggle?.click();
-    });
-    expect(modal?.classList.contains("git-fullscreen")).toBe(true);
-    // Handles hide in fullscreen; inline windowed size is not applied.
-    expect(container.querySelector(".git-resize-se")).toBeNull();
-    expect((modal as HTMLElement)?.style.width).toBe("");
-
-    root.unmount();
-    container.remove();
-  });
-
-  it("regression: fullscreen still fills the viewport after a manual corner resize", async () => {
-    const React = await import("react");
-    const { createRoot } = await import("react-dom/client");
-    const { GitChangesModal } = await import("../components/GitChangesModal");
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    await React.act(async () => {
-      root.render(
-        React.createElement(GitChangesModal, {
-          dir: "/home/user/project",
-          onClose: () => {},
-        })
-      );
-      await Promise.resolve();
-    });
-
-    const modal = container.querySelector<HTMLElement>(".git-changes-modal");
-    const se = container.querySelector<HTMLElement>(".git-resize-se");
-    expect(modal).not.toBeNull();
-    expect(se).not.toBeNull();
-
-    // Plain Events with assigned coords: works with or without a jsdom
-    // PointerEvent constructor, since React reads clientX off the native event.
-    const pointer = (type: string, x: number, y: number) => {
-      const ev = new Event(type, { bubbles: true, cancelable: true });
-      (ev as unknown as { clientX: number }).clientX = x;
-      (ev as unknown as { clientY: number }).clientY = y;
-      return ev;
-    };
-
-    // Drag the SE corner outward: jsdom measures the dialog at 0x0, so the
-    // size clamps to the viewport caps (innerWidth - 40 / innerHeight - 40).
-    const expectW = `${window.innerWidth - 40}px`;
-    const expectH = `${window.innerHeight - 40}px`;
-    await React.act(async () => {
-      se?.dispatchEvent(pointer("pointerdown", 0, 0));
-    });
-    await React.act(async () => {
-      window.dispatchEvent(pointer("pointermove", window.innerWidth, window.innerHeight));
-    });
-    await React.act(async () => {
-      window.dispatchEvent(pointer("pointerup", window.innerWidth, window.innerHeight));
-    });
-    expect(modal?.style.width).toBe(expectW);
-    expect(modal?.style.height).toBe(expectH);
-
-    // The reported bug: this stale inline size used to override fullscreen.
-    const enter = container.querySelector<HTMLButtonElement>('[aria-label="Enter fullscreen"]');
-    expect(enter).not.toBeNull();
-    await React.act(async () => {
-      enter?.click();
-    });
-    expect(modal?.classList.contains("git-fullscreen")).toBe(true);
-    expect(modal?.style.width).toBe("");
-    expect(modal?.style.height).toBe("");
-
-    // Exiting fullscreen restores the exact pre-fullscreen manual size.
-    const exit = container.querySelector<HTMLButtonElement>('[aria-label="Exit fullscreen"]');
-    expect(exit).not.toBeNull();
-    await React.act(async () => {
-      exit?.click();
-    });
-    expect(modal?.classList.contains("git-fullscreen")).toBe(false);
-    expect(modal?.style.width).toBe(expectW);
-    expect(modal?.style.height).toBe(expectH);
+    // Outside the desktop app the list can't load: say so and offer a retry.
+    expect(container.textContent).toContain("Couldn't read the changes");
+    const retry = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === "Try again"
+    );
+    expect(retry).toBeDefined();
 
     root.unmount();
     container.remove();

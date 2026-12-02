@@ -175,6 +175,7 @@ export const TabPanes = memo(function TabPanes({
           visible={isActive}
           resetKey={pane.resetKey ?? 0}
           adopt={pane.adopt}
+          initialCommand={pane.initialCommand}
           onFocus={focusPane}
           onCodeModeChange={(project) => onCodeModeChange(pane.id, project)}
           onTeamsUnreadChange={(count) => onTeamsUnreadChange?.(pane.id, count)}

@@ -1,0 +1,1354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kai Modal Mockups</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<style>
+/* ======================================================================
+   Kai Terminal — modal redesign mockups (static, dummy data)
+   Tokens mirror src/styles/tokens/primitives.css + themes/kai-dark.css
+   ====================================================================== */
+:root {
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  --text-xs: 11px; --text-sm: 12px; --text-base: 13px; --text-md: 14px; --text-lg: 16px;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px; --space-6: 24px;
+  --radius-xs: 4px; --radius-sm: 6px; --radius-md: 8px; --radius-lg: 10px; --radius-xl: 14px; --radius-full: 9999px;
+  --control-h: 30px; --control-h-sm: 26px;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+
+  --bg-canvas: #0c0c0c;
+  --bg-surface: #141414;
+  --bg-surface-elevated: #1b1b1b;
+  --bg-surface-raised: #232323;
+  --bg-surface-sunken: #090909;
+  --bg-overlay: rgba(0, 0, 0, 0.62);
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --text-primary: #e6e6e6;
+  --text-secondary: #b4b4b4;
+  --text-tertiary: #8a8a8a;
+  --text-inverse: #0c0c0c;
+  --accent: #e6e6e6;
+  --accent-hover: #ffffff;
+  --accent-subtle: rgba(255, 255, 255, 0.08);
+  --accent-ring: rgba(255, 255, 255, 0.42);
+  --success: #3ccf4e; --success-bg: rgba(60, 207, 78, 0.12);
+  --warning: #e8c95a; --warning-bg: rgba(232, 201, 90, 0.12);
+  --danger: #f47781; --danger-bg: rgba(244, 119, 129, 0.13);
+  --info: #6ab0f3; --info-bg: rgba(106, 176, 243, 0.12);
+  --purple: #d670d6; --purple-bg: rgba(214, 112, 214, 0.14);
+  --diff-add: rgba(60, 207, 78, 0.12); --diff-del: rgba(244, 119, 129, 0.12);
+  --shadow-modal: 0 24px 64px -12px rgba(0, 0, 0, 0.8), 0 0 0 1px var(--border-default);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--border-default);
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --bg-canvas: #f4f4f5; --bg-surface: #ffffff; --bg-surface-elevated: #ffffff; --bg-surface-raised: #f4f4f5;
+  --bg-surface-sunken: #f7f7f8; --bg-overlay: rgba(15, 15, 20, 0.36);
+  --border-subtle: rgba(0, 0, 0, 0.07); --border-default: rgba(0, 0, 0, 0.12); --border-strong: rgba(0, 0, 0, 0.22);
+  --text-primary: #18181b; --text-secondary: #4b4b52; --text-tertiary: #75757d; --text-inverse: #ffffff;
+  --accent: #18181b; --accent-hover: #000; --accent-subtle: rgba(0, 0, 0, 0.05); --accent-ring: rgba(0, 0, 0, 0.35);
+  --success: #15803d; --success-bg: rgba(21, 128, 61, 0.1); --warning: #a16207; --warning-bg: rgba(161, 98, 7, 0.1);
+  --danger: #c0262d; --danger-bg: rgba(192, 38, 45, 0.08); --info: #1d63c4; --info-bg: rgba(29, 99, 196, 0.08);
+  --purple: #8b2a8b; --purple-bg: rgba(139, 42, 139, 0.08);
+  --diff-add: rgba(21, 128, 61, 0.09); --diff-del: rgba(192, 38, 45, 0.08);
+  --shadow-modal: 0 24px 64px -12px rgba(0, 0, 0, 0.25), 0 0 0 1px var(--border-default);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.15), 0 0 0 1px var(--border-default);
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg-canvas); color: var(--text-primary);
+  font: 400 var(--text-base)/1.45 var(--font-sans);
+  display: grid; grid-template-columns: 248px 1fr; overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.mono { font-family: var(--font-mono); }
+svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+svg.i.sm { width: 14px; height: 14px; }
+svg.i.xs { width: 12px; height: 12px; }
+
+/* ---------- Gallery chrome ---------- */
+.gallery-nav { border-right: 1px solid var(--border-subtle); background: var(--bg-surface); padding: var(--space-4) var(--space-3); overflow-y: auto; }
+.gallery-nav h1 { font-size: var(--text-md); margin: 0 var(--space-2) 2px; font-weight: 600; }
+.gallery-nav p { margin: 0 var(--space-2) var(--space-4); color: var(--text-tertiary); font-size: var(--text-xs); }
+.gallery-nav .grp { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--text-tertiary); margin: var(--space-4) var(--space-2) var(--space-1); }
+.gallery-nav button.nav { display: flex; width: 100%; align-items: center; gap: var(--space-2); padding: 7px var(--space-2); border: 0; background: none; border-radius: var(--radius-sm); cursor: pointer; color: var(--text-secondary); text-align: left; }
+.gallery-nav button.nav:hover { background: var(--accent-subtle); color: var(--text-primary); }
+.gallery-nav button.nav[aria-current="true"] { background: var(--bg-surface-raised); color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--border-default); }
+.theme-switch { display: flex; gap: 4px; margin: var(--space-5) var(--space-2) 0; padding: 3px; background: var(--bg-surface-sunken); border-radius: var(--radius-md); border: 1px solid var(--border-subtle); }
+.theme-switch button { flex: 1; border: 0; background: none; padding: 5px; border-radius: var(--radius-sm); cursor: pointer; color: var(--text-tertiary); font-size: var(--text-sm); }
+.theme-switch button[aria-pressed="true"] { background: var(--bg-surface-raised); color: var(--text-primary); }
+
+/* fake app behind the modal */
+.stage { position: relative; overflow: hidden; display: flex; flex-direction: column; }
+.app-tabs { height: 38px; display: flex; align-items: center; gap: 2px; padding: 0 var(--space-2); border-bottom: 1px solid var(--border-subtle); background: var(--bg-canvas); }
+.app-tab { height: 28px; padding: 0 var(--space-3); display: flex; align-items: center; gap: var(--space-2); border-radius: var(--radius-sm); color: var(--text-tertiary); font-size: var(--text-sm); }
+.app-tab.on { background: var(--bg-surface-raised); color: var(--text-primary); }
+.app-tab .dot { width: 6px; height: 6px; border-radius: 50%; }
+.app-term { flex: 1; padding: var(--space-3) var(--space-4); font: 13px/1.6 var(--font-mono); color: var(--text-secondary); white-space: pre; overflow: hidden; }
+.app-term .p { color: var(--success); } .app-term .b { color: var(--info); }
+.app-status { height: 26px; border-top: 1px solid var(--border-subtle); display: flex; align-items: center; gap: var(--space-4); padding: 0 var(--space-3); font-size: var(--text-xs); color: var(--text-tertiary); }
+
+/* ---------- Primitives ---------- */
+.backdrop { position: absolute; inset: 0; background: var(--bg-overlay); backdrop-filter: blur(3px); display: grid; place-items: center; padding: var(--space-6); z-index: 10; animation: fade .14s var(--ease); }
+.backdrop.top { place-items: start center; padding-top: 72px; }
+.backdrop.clear { background: transparent; backdrop-filter: none; }
+@keyframes fade { from { opacity: 0 } }
+@keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.985) } }
+
+.modal { background: var(--bg-surface-elevated); border-radius: var(--radius-xl); box-shadow: var(--shadow-modal); width: min(560px, 100%); max-height: calc(100vh - 96px); display: flex; flex-direction: column; overflow: hidden; animation: pop .18s var(--ease); }
+.modal.sm { width: min(420px, 100%); }
+.modal.lg { width: min(820px, 100%); }
+/* Large dialogs (Settings, AI CLI providers, Git changes) share ONE size and open centred.
+   The AI CLI modal on the final page (modals-current.html, .final-size) uses the same numbers. */
+.modal.xl { width: min(1120px, 100%); height: min(720px, calc(100vh - 96px)); }
+.modal.xl.is-movable { resize: both; min-width: min(640px, 100%); min-height: min(480px, calc(100vh - 96px)); max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); }
+.m-head.is-drag-handle { cursor: grab; user-select: none; touch-action: none; }
+.m-head.is-drag-handle:focus-visible { outline-offset: -2px; }
+.modal.is-dragging, .modal.is-dragging * { user-select: none; }
+.modal.is-dragging .m-head { cursor: grabbing; }
+.is-resetting { transition: translate .22s var(--ease), width .22s var(--ease), height .22s var(--ease); }
+@media (prefers-reduced-motion: reduce) { .is-resetting { transition: none; } }
+
+.m-head { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-3) var(--space-5); }
+.m-head .ico { width: 32px; height: 32px; border-radius: var(--radius-md); display: grid; place-items: center; background: var(--accent-subtle); color: var(--text-secondary); flex: none; }
+.m-head .ico.danger { background: var(--danger-bg); color: var(--danger); }
+.m-head .t { flex: 1; min-width: 0; }
+.m-head h2 { margin: 0; font-size: var(--text-lg); font-weight: 600; letter-spacing: -.01em; }
+.m-head .sub { margin: 2px 0 0; color: var(--text-tertiary); font-size: var(--text-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-body { padding: var(--space-2) var(--space-5) var(--space-5); overflow-y: auto; flex: 1; min-height: 0; }
+.m-foot { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--border-subtle); background: var(--bg-surface); }
+.m-foot .spacer { flex: 1; }
+.m-foot .hint { color: var(--text-tertiary); font-size: var(--text-xs); display: flex; align-items: center; gap: 6px; }
+.m-divider { height: 1px; background: var(--border-subtle); }
+
+.icon-btn { width: 28px; height: 28px; border-radius: var(--radius-sm); border: 0; background: none; color: var(--text-tertiary); display: grid; place-items: center; cursor: pointer; flex: none; }
+.icon-btn:hover { background: var(--accent-subtle); color: var(--text-primary); }
+.icon-btn.danger:hover { background: var(--danger-bg); color: var(--danger); }
+
+.btn { height: var(--control-h); padding: 0 var(--space-3); border-radius: var(--radius-md); border: 1px solid var(--border-default); background: var(--bg-surface-raised); color: var(--text-primary); display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-base); font-weight: 500; cursor: pointer; white-space: nowrap; transition: background .14s var(--ease), border-color .14s var(--ease); }
+.btn:hover { border-color: var(--border-strong); background: var(--accent-subtle); }
+.btn.primary { background: var(--accent); color: var(--text-inverse); border-color: transparent; }
+.btn.primary:hover { background: var(--accent-hover); }
+.btn.danger { background: var(--danger); color: #1a0507; border-color: transparent; }
+.btn.danger-ghost { color: var(--danger); background: none; border-color: transparent; }
+.btn.danger-ghost:hover { background: var(--danger-bg); }
+.btn.ghost { background: none; border-color: transparent; color: var(--text-secondary); }
+.btn.ghost:hover { background: var(--accent-subtle); color: var(--text-primary); }
+.btn.sm { height: var(--control-h-sm); padding: 0 var(--space-2); font-size: var(--text-sm); border-radius: var(--radius-sm); }
+
+.kbd { font: 500 var(--text-xs)/1 var(--font-sans); padding: 3px 5px; border-radius: var(--radius-xs); background: var(--bg-surface-raised); border: 1px solid var(--border-default); border-bottom-width: 2px; color: var(--text-secondary); white-space: nowrap; }
+
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > label, .label { font-size: var(--text-sm); font-weight: 500; color: var(--text-secondary); }
+.help { font-size: var(--text-xs); color: var(--text-tertiary); margin: 0; }
+.input, .select { height: 32px; width: 100%; padding: 0 var(--space-3); border-radius: var(--radius-md); border: 1px solid var(--border-default); background: var(--bg-surface-sunken); color: var(--text-primary); outline: none; transition: border-color .14s, box-shadow .14s; }
+.input::placeholder { color: var(--text-tertiary); }
+.input:focus, .select:focus { border-color: var(--border-strong); box-shadow: 0 0 0 3px var(--accent-subtle); }
+.input.mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+.input-wrap { position: relative; display: flex; align-items: center; }
+.input-wrap > svg { position: absolute; left: 10px; color: var(--text-tertiary); pointer-events: none; }
+.input-wrap > .input { padding-left: 32px; }
+.input-wrap > .kbd { position: absolute; right: 8px; }
+.select { appearance: none; padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23999' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 10px center; }
+
+.row { display: flex; align-items: center; gap: var(--space-2); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
+.stack { display: flex; flex-direction: column; gap: var(--space-4); }
+.stack.tight { gap: var(--space-2); }
+.muted { color: var(--text-tertiary); }
+
+/* setting row: label left, control right */
+.set-group { border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--bg-surface); overflow: hidden; }
+.set-group + .set-group { margin-top: var(--space-4); }
+.set-group-title { font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--text-tertiary); margin: var(--space-5) 0 var(--space-2); }
+.set-group-title:first-child { margin-top: 0; }
+.set-row { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-4); }
+.set-row + .set-row { border-top: 1px solid var(--border-subtle); }
+.set-row .l { flex: 1; min-width: 0; }
+.set-row .l b { display: block; font-weight: 500; font-size: var(--text-base); }
+.set-row .l span { display: block; font-size: var(--text-xs); color: var(--text-tertiary); margin-top: 1px; }
+.set-row .c { flex: none; width: 220px; display: flex; justify-content: flex-end; }
+
+.switch { width: 34px; height: 20px; border-radius: 99px; background: var(--border-strong); position: relative; border: 0; cursor: pointer; flex: none; transition: background .14s; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .14s var(--ease); }
+.switch[aria-checked="true"] { background: var(--success); }
+.switch[aria-checked="true"]::after { transform: translateX(14px); }
+
+.seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: var(--radius-md); background: var(--bg-surface-sunken); border: 1px solid var(--border-subtle); }
+.seg button { border: 0; background: none; padding: 4px 10px; border-radius: var(--radius-sm); cursor: pointer; color: var(--text-tertiary); font-size: var(--text-sm); display: inline-flex; align-items: center; gap: 6px; }
+.seg button[aria-selected="true"], .seg button[aria-pressed="true"] { background: var(--bg-surface-raised); color: var(--text-primary); box-shadow: 0 1px 2px rgba(0,0,0,.3), inset 0 0 0 1px var(--border-default); }
+
+.range { display: flex; align-items: center; gap: var(--space-3); width: 100%; }
+.range input { flex: 1; accent-color: var(--accent); }
+.range output { width: 40px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-secondary); font-size: var(--text-sm); }
+
+.badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: var(--radius-full); font-size: var(--text-xs); font-weight: 500; background: var(--accent-subtle); color: var(--text-secondary); white-space: nowrap; }
+.badge.ok { background: var(--success-bg); color: var(--success); }
+.badge.warn { background: var(--warning-bg); color: var(--warning); }
+.badge.err { background: var(--danger-bg); color: var(--danger); }
+.badge.info { background: var(--info-bg); color: var(--info); }
+.badge .d { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+.callout { display: flex; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-md); font-size: var(--text-sm); border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-secondary); }
+.callout svg { margin-top: 1px; }
+.callout.warn { background: var(--warning-bg); border-color: transparent; color: var(--text-primary); } .callout.warn svg { color: var(--warning); }
+.callout.err { background: var(--danger-bg); border-color: transparent; color: var(--text-primary); } .callout.err svg { color: var(--danger); }
+.callout.info svg { color: var(--info); }
+.callout b { display: block; margin-bottom: 2px; }
+
+.code { font: 12px/1.6 var(--font-mono); background: var(--bg-surface-sunken); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); margin: 0; overflow: auto; color: var(--text-secondary); white-space: pre; }
+
+/* tabs (side + top) */
+.side-layout { display: grid; grid-template-columns: 200px 1fr; flex: 1; min-height: 0; }
+.side-tabs { border-right: 1px solid var(--border-subtle); padding: var(--space-2); display: flex; flex-direction: column; gap: 2px; background: var(--bg-surface); overflow-y: auto; }
+.side-tabs button { display: flex; align-items: center; gap: var(--space-2); border: 0; background: none; text-align: left; padding: 7px var(--space-2); border-radius: var(--radius-sm); color: var(--text-secondary); cursor: pointer; }
+.side-tabs button:hover { background: var(--accent-subtle); color: var(--text-primary); }
+.side-tabs button[aria-selected="true"] { background: var(--bg-surface-raised); color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--border-default); }
+.side-tabs .sep { height: 1px; background: var(--border-subtle); margin: var(--space-2) var(--space-1); }
+.side-tabs .count { margin-left: auto; font-size: var(--text-xs); color: var(--text-tertiary); }
+.top-tabs { display: flex; gap: var(--space-4); padding: 0 var(--space-5); border-bottom: 1px solid var(--border-subtle); }
+.top-tabs button { border: 0; background: none; padding: var(--space-2) 0 10px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--text-tertiary); cursor: pointer; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+.top-tabs button:hover { color: var(--text-primary); }
+.top-tabs button[aria-selected="true"] { color: var(--text-primary); border-color: var(--accent); }
+[role="tabpanel"][hidden] { display: none !important; }
+
+/* lists */
+.list { border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); overflow: hidden; background: var(--bg-surface); }
+.li { display: flex; align-items: center; gap: var(--space-3); padding: 10px var(--space-3); }
+.li + .li { border-top: 1px solid var(--border-subtle); }
+.li:hover { background: var(--accent-subtle); }
+.li .meta { flex: 1; min-width: 0; }
+.li .meta b { font-weight: 500; display: block; }
+.li .meta span { font-size: var(--text-xs); color: var(--text-tertiary); }
+.li .actions { display: flex; gap: 2px; opacity: .55; transition: opacity .14s; }
+.li:hover .actions, .li:focus-within .actions { opacity: 1; }
+.avatar { width: 32px; height: 32px; border-radius: var(--radius-md); display: grid; place-items: center; background: var(--bg-surface-raised); border: 1px solid var(--border-subtle); font-weight: 600; font-size: var(--text-sm); flex: none; }
+
+.empty { text-align: center; padding: var(--space-6) var(--space-4); color: var(--text-tertiary); }
+.empty .ico { width: 40px; height: 40px; margin: 0 auto var(--space-3); border-radius: var(--radius-lg); background: var(--accent-subtle); display: grid; place-items: center; }
+.empty b { display: block; color: var(--text-primary); font-weight: 500; margin-bottom: 2px; }
+
+/* ---------- Command palette ---------- */
+.palette { width: min(620px, 100%); background: var(--bg-surface-elevated); border-radius: var(--radius-xl); box-shadow: var(--shadow-modal); overflow: hidden; animation: pop .16s var(--ease); }
+.palette .search { display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-4); height: 52px; border-bottom: 1px solid var(--border-subtle); }
+.palette .search input { flex: 1; border: 0; background: none; outline: none; font-size: var(--text-md); }
+.palette .results { max-height: 380px; overflow-y: auto; padding: var(--space-2); }
+.palette .sect { font-size: var(--text-xs); color: var(--text-tertiary); padding: var(--space-2) var(--space-2) var(--space-1); font-weight: 500; }
+.palette .cmd { display: flex; align-items: center; gap: var(--space-3); padding: 8px var(--space-2); border-radius: var(--radius-md); color: var(--text-secondary); cursor: pointer; }
+.palette .cmd .ic { width: 26px; height: 26px; border-radius: var(--radius-sm); display: grid; place-items: center; background: var(--bg-surface-raised); border: 1px solid var(--border-subtle); }
+.palette .cmd .name { flex: 1; color: var(--text-primary); }
+.palette .cmd .name mark { background: none; color: var(--text-primary); font-weight: 700; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--text-tertiary); }
+.palette .cmd .name small { color: var(--text-tertiary); margin-left: 6px; }
+.palette .cmd[aria-selected="true"] { background: var(--bg-surface-raised); box-shadow: inset 0 0 0 1px var(--border-default); }
+.palette .foot { display: flex; gap: var(--space-4); padding: var(--space-2) var(--space-4); border-top: 1px solid var(--border-subtle); font-size: var(--text-xs); color: var(--text-tertiary); background: var(--bg-surface); }
+.palette .foot span { display: flex; gap: 6px; align-items: center; }
+
+/* ---------- Settings specifics ---------- */
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: var(--space-3); }
+.theme-card { border: 1px solid var(--border-default); border-radius: var(--radius-md); overflow: hidden; cursor: pointer; background: none; padding: 0; text-align: left; }
+.theme-card .pv { height: 58px; padding: 8px; font: 10px/1.5 var(--font-mono); }
+.theme-card .nm { padding: 6px 8px; font-size: var(--text-xs); border-top: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center; background: var(--bg-surface); }
+.theme-card[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.font-preview { font: 14px/1.6 var(--font-mono); padding: var(--space-4); background: #0c0c0c; color: #ccc; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); }
+.shortcut-row { display: grid; grid-template-columns: 1fr auto auto; gap: var(--space-3); align-items: center; padding: 8px var(--space-4); }
+.shortcut-row + .shortcut-row { border-top: 1px solid var(--border-subtle); }
+.shortcut-row .keys { display: flex; gap: 4px; }
+.shortcut-row .fixed { font-size: var(--text-xs); color: var(--text-tertiary); }
+.dirty-bar { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-xs); color: var(--warning); }
+
+/* ---------- Git ---------- */
+.git-tree { font: 12.5px/1.7 var(--font-mono); }
+.git-tree .h { color: var(--text-tertiary); font-family: var(--font-sans); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .06em; margin: var(--space-3) 0 var(--space-1); display: flex; justify-content: space-between; }
+.git-tree .h:first-child { margin-top: 0; }
+.git-file { display: flex; align-items: center; gap: var(--space-2); padding: 3px var(--space-2); border-radius: var(--radius-xs); }
+.git-file:hover { background: var(--accent-subtle); }
+.st { width: 18px; height: 18px; border-radius: 4px; display: grid; place-items: center; font: 600 10px var(--font-sans); flex: none; }
+.st.M { background: var(--warning-bg); color: var(--warning); } .st.A { background: var(--success-bg); color: var(--success); }
+.st.D { background: var(--danger-bg); color: var(--danger); } .st.U { background: var(--info-bg); color: var(--info); } .st.R { background: var(--purple-bg); color: var(--purple); }
+.branch-pill { display: inline-flex; align-items: center; gap: 6px; font: 500 var(--text-sm) var(--font-mono); padding: 3px 8px; border-radius: var(--radius-sm); background: var(--bg-surface-raised); border: 1px solid var(--border-subtle); }
+
+.diff-layout { display: grid; grid-template-columns: 300px 1fr; flex: 1; min-height: 0; }
+.diff-files { border-right: 1px solid var(--border-subtle); display: flex; flex-direction: column; min-height: 0; background: var(--bg-surface); }
+.diff-files .tools { padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); border-bottom: 1px solid var(--border-subtle); }
+.diff-files .scroll { overflow-y: auto; flex: 1; padding: var(--space-2); }
+.diff-files .grp-h { display: flex; align-items: center; gap: 6px; padding: 6px var(--space-2); font-size: var(--text-xs); font-weight: 600; color: var(--text-tertiary); text-transform: uppercase; letter-spacing: .05em; }
+.diff-files .grp-h .count { background: var(--bg-surface-raised); padding: 1px 6px; border-radius: 99px; font-weight: 500; }
+.diff-files .grp-h .icon-btn { margin-left: auto; width: 22px; height: 22px; }
+.dfile { display: flex; align-items: center; gap: var(--space-2); padding: 5px var(--space-2); border-radius: var(--radius-sm); cursor: pointer; }
+.dfile:hover { background: var(--accent-subtle); }
+.dfile[aria-selected="true"] { background: var(--bg-surface-raised); box-shadow: inset 0 0 0 1px var(--border-default); }
+.dfile .n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dfile .n small { color: var(--text-tertiary); margin-left: 4px; font-size: var(--text-xs); }
+.dfile { position: relative; }
+/* Stat and hover actions share one fixed-width slot, so the file name never shifts on hover. */
+.dfile .stat { flex: none; width: 64px; text-align: right; font: 11px var(--font-mono); color: var(--text-tertiary); white-space: nowrap; }
+.dfile .stat .a { color: var(--success); } .dfile .stat .r { color: var(--danger); }
+.dfile .actions { position: absolute; right: var(--space-2); top: 50%; transform: translateY(-50%); display: flex; gap: 2px; opacity: 0; pointer-events: none; }
+.dfile:hover .actions, .dfile:focus-within .actions { opacity: 1; pointer-events: auto; }
+.dfile:hover .stat, .dfile:focus-within .stat { visibility: hidden; }
+.dfile .actions .icon-btn { width: 22px; height: 22px; }
+.diff-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.diff-pane .bar { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--border-subtle); }
+.diff-pane .bar .path { flex: 1; font: 500 var(--text-sm) var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.diff-body { flex: 1; overflow: auto; font: 12px/1.65 var(--font-mono); background: var(--bg-surface-sunken); }
+.hunk { color: var(--info); background: var(--info-bg); padding: 2px var(--space-4); }
+.dl { display: grid; grid-template-columns: 44px 44px 16px 1fr; }
+.dl span { padding: 0 6px; white-space: pre; }
+.dl .ln { color: var(--text-tertiary); text-align: right; opacity: .7; user-select: none; }
+.dl.add { background: var(--diff-add); } .dl.add .s { color: var(--success); }
+.dl.del { background: var(--diff-del); } .dl.del .s { color: var(--danger); }
+
+/* ---------- Workspaces ---------- */
+.ws-create { display: flex; gap: var(--space-2); }
+.ws-thumb { width: 44px; height: 32px; border-radius: var(--radius-sm); border: 1px solid var(--border-default); background: var(--bg-surface-sunken); display: grid; gap: 2px; padding: 3px; flex: none; }
+.ws-thumb i { background: var(--border-strong); border-radius: 1px; }
+.ws-active { box-shadow: inset 3px 0 0 var(--success); }
+
+/* ---------- AI providers ---------- */
+.prov-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--space-3); }
+.prov { border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: var(--space-3) var(--space-4); background: var(--bg-surface); display: flex; flex-direction: column; gap: var(--space-2); }
+.prov .top { display: flex; align-items: center; gap: var(--space-3); }
+.prov .top .meta { flex: 1; min-width: 0; }
+.prov .top b { display: block; font-weight: 600; }
+.prov .top span { font: var(--text-xs) var(--font-mono); color: var(--text-tertiary); }
+.prov .bottom { display: flex; align-items: center; gap: var(--space-2); justify-content: space-between; }
+.prov.off { opacity: .8; }
+.lg { width: 34px; height: 34px; border-radius: var(--radius-md); display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #fff; flex: none; }
+
+/* shared agent */
+.sa-hero { display: flex; gap: var(--space-4); align-items: center; padding: var(--space-4); border-radius: var(--radius-lg); background: var(--bg-surface); border: 1px solid var(--border-subtle); }
+.sa-hero .live { width: 10px; height: 10px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 4px var(--success-bg); }
+.safety { display: flex; gap: 6px; }
+.safety span { font: 600 15px var(--font-mono); padding: 6px 9px; border-radius: var(--radius-sm); background: var(--bg-surface-sunken); border: 1px solid var(--border-default); letter-spacing: .05em; }
+.kv { display: grid; grid-template-columns: 120px 1fr; gap: 8px var(--space-4); font-size: var(--text-sm); }
+.kv dt { color: var(--text-tertiary); } .kv dd { margin: 0; display: flex; align-items: center; gap: var(--space-2); }
+
+/* ---------- Music ---------- */
+.music { width: 380px; background: var(--bg-surface-elevated); border-radius: var(--radius-xl); box-shadow: var(--shadow-modal); overflow: hidden; animation: pop .18s var(--ease); position: absolute; right: 20px; bottom: 40px; }
+.music .mh { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-3) var(--space-2) var(--space-4); }
+.music .mh b { flex: 1; font-size: var(--text-md); display: flex; align-items: center; gap: 8px; }
+.music .mh b i { width: 8px; height: 8px; border-radius: 50%; background: #ff3b3b; }
+.music .art { margin: 0 var(--space-4); aspect-ratio: 16/9; border-radius: var(--radius-md); background: linear-gradient(135deg, #3a1c71, #d76d77 60%, #ffaf7b); position: relative; overflow: hidden; }
+.music .art::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent 50%, rgba(0,0,0,.6)); }
+.music .art span { position: absolute; left: 12px; bottom: 10px; z-index: 1; font-size: var(--text-xs); color: #fff; display: flex; gap: 6px; align-items: center; }
+.music .info { padding: var(--space-3) var(--space-4) 0; }
+.music .info b { display: block; font-size: var(--text-md); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music .info span { font-size: var(--text-sm); color: var(--text-tertiary); }
+.seek { padding: var(--space-3) var(--space-4) 0; }
+.seek .track { height: 4px; border-radius: 2px; background: var(--border-default); position: relative; }
+.seek .track i { position: absolute; inset: 0 62% 0 0; background: var(--text-primary); border-radius: 2px; }
+.seek .track i::after { content: ""; position: absolute; right: -5px; top: -4px; width: 12px; height: 12px; border-radius: 50%; background: var(--text-primary); }
+.seek .times { display: flex; justify-content: space-between; font: var(--text-xs) var(--font-mono); color: var(--text-tertiary); margin-top: 6px; }
+.transport { display: flex; justify-content: center; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4); }
+.transport .play { width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: var(--text-inverse); border: 0; display: grid; place-items: center; cursor: pointer; }
+.music .tabs { display: flex; border-top: 1px solid var(--border-subtle); margin-top: var(--space-2); }
+.music .tabs button { flex: 1; padding: 9px; border: 0; background: none; color: var(--text-tertiary); cursor: pointer; font-size: var(--text-sm); border-bottom: 2px solid transparent; }
+.music .tabs button[aria-selected="true"] { color: var(--text-primary); border-color: var(--accent); }
+.queue { max-height: 150px; overflow-y: auto; padding: var(--space-1) var(--space-2) var(--space-2); }
+.qi { display: flex; align-items: center; gap: var(--space-3); padding: 6px var(--space-2); border-radius: var(--radius-sm); font-size: var(--text-sm); }
+.qi:hover { background: var(--accent-subtle); }
+.qi .th { width: 40px; height: 24px; border-radius: 3px; flex: none; }
+.qi .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qi .d { font: var(--text-xs) var(--font-mono); color: var(--text-tertiary); }
+.vol { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-4) var(--space-3); color: var(--text-tertiary); }
+.vol input { flex: 1; accent-color: var(--accent); }
+
+/* ---------- Popovers ---------- */
+.popover { position: absolute; background: var(--bg-surface-elevated); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); padding: var(--space-1); animation: pop .14s var(--ease); z-index: 11; }
+.popover .ph { padding: var(--space-2) var(--space-2) var(--space-1); font-size: var(--text-xs); color: var(--text-tertiary); font-weight: 500; }
+.menu-item { display: flex; align-items: center; gap: var(--space-3); padding: 7px var(--space-2); border-radius: var(--radius-sm); cursor: pointer; }
+.menu-item:hover, .menu-item[aria-selected="true"] { background: var(--accent-subtle); }
+.menu-item .n { flex: 1; } .menu-item .n small { display: block; color: var(--text-tertiary); font: var(--text-xs) var(--font-mono); }
+.menu-item .check { color: var(--success); }
+.menu-sep { height: 1px; background: var(--border-subtle); margin: var(--space-1) 0; }
+.swatches { display: grid; grid-template-columns: repeat(8, 24px); gap: 6px; padding: var(--space-1) var(--space-2) var(--space-2); }
+.sw { width: 24px; height: 24px; border-radius: 50%; border: 0; cursor: pointer; position: relative; }
+.sw[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--bg-surface-elevated), 0 0 0 4px var(--text-primary); }
+.sw.none { background: var(--bg-surface-sunken); border: 1px dashed var(--border-strong); }
+.sv { height: 120px; margin: 0 var(--space-2); border-radius: var(--radius-sm); background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, #3a96dd); position: relative; }
+.sv i { position: absolute; left: 70%; top: 30%; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.4); transform: translate(-50%, -50%); }
+.hue { height: 10px; margin: var(--space-3) var(--space-2) 0; border-radius: 99px; background: linear-gradient(to right, red, #ff0, lime, cyan, blue, #f0f, red); position: relative; }
+.hue i { position: absolute; left: 57%; top: 50%; width: 14px; height: 14px; border-radius: 50%; background: #fff; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px rgba(0,0,0,.4); }
+
+.annot { position: absolute; left: 20px; bottom: 36px; max-width: 360px; font-size: var(--text-xs); color: var(--text-tertiary); background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); z-index: 20; }
+.annot b { color: var(--text-primary); display: block; margin-bottom: 2px; font-size: var(--text-sm); }
+.annot ul { margin: 4px 0 0; padding-left: 16px; }
+
+/* ---------- State switcher + state-specific UI ---------- */
+.state-bar { position: absolute; top: 46px; right: 12px; z-index: 30; display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 10px; border-radius: var(--radius-md); background: var(--bg-surface); border: 1px solid var(--border-default); box-shadow: var(--shadow-pop); font-size: var(--text-xs); color: var(--text-tertiary); max-width: calc(100% - 24px); flex-wrap: wrap; }
+.state-bar button { border: 0; background: none; color: var(--text-secondary); padding: 4px 8px; border-radius: var(--radius-sm); cursor: pointer; font-size: var(--text-xs); }
+.state-bar button[aria-pressed="true"] { background: var(--accent); color: var(--text-inverse); }
+.state-bar:empty { display: none; }
+.field.invalid .input { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-bg); }
+.field-error { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--danger); margin: 0; }
+.skel { border-radius: var(--radius-sm); background: linear-gradient(90deg, var(--bg-surface-raised) 0%, var(--border-default) 50%, var(--bg-surface-raised) 100%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skel { animation: none; } .backdrop, .modal, .palette, .popover, .music { animation: none; } }
+.spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--border-strong); border-top-color: var(--text-primary); animation: spin .8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.toast { position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--bg-surface-raised); box-shadow: var(--shadow-pop); font-size: var(--text-sm); z-index: 40; }
+.toast svg { color: var(--success); }
+.btn[disabled] { opacity: .45; cursor: not-allowed; pointer-events: none; }
+.confirm-inline { display: flex; align-items: center; gap: var(--space-2); padding: 10px var(--space-3); background: var(--danger-bg); }
+.confirm-inline .meta b { color: var(--text-primary); }
+body.embed { grid-template-columns: 1fr; }
+body.embed .gallery-nav, body.embed .annot { display: none; }
+
+@media (max-width: 860px) {
+  body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; overflow: auto; }
+  .gallery-nav { border-right: 0; border-bottom: 1px solid var(--border-subtle); display: flex; flex-wrap: wrap; gap: 4px; padding: var(--space-2) var(--space-4); }
+  .gallery-nav h1, .gallery-nav p, .gallery-nav .grp { display: none; }
+  .gallery-nav button.nav { width: auto; }
+  .stage { min-height: 100vh; }
+  .side-layout, .diff-layout { grid-template-columns: 1fr; }
+  .side-tabs { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border-subtle); }
+  .diff-files { max-height: 240px; }
+  .grid2, .prov-grid { grid-template-columns: 1fr; }
+  .set-row { flex-wrap: wrap; } .set-row .c { width: 100%; justify-content: flex-start; }
+  .annot { display: none; }
+  .backdrop { padding: var(--space-4); }
+  .music { right: 16px; left: 16px; width: auto; }
+}
+</style>
+</head>
+<body>
+
+<!-- Icon sprite (lucide paths) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="term" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></symbol>
+  <symbol id="cog" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="palette" viewBox="0 0 24 24"><circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2a10 10 0 0 0 0 20c.93 0 1.5-.75 1.5-1.5 0-.4-.15-.74-.4-1-.25-.26-.4-.6-.4-1 0-.83.67-1.5 1.5-1.5H16a6 6 0 0 0 6-6c0-5-4.5-9-10-9z"/></symbol>
+  <symbol id="type" viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></symbol>
+  <symbol id="kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 9v6M18 9a9 9 0 0 1-9 9"/></symbol>
+  <symbol id="alert" viewBox="0 0 24 24"><path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3zM12 9v4M12 17h.01"/></symbol>
+  <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="undo" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-15-6.7L3 13"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+  <symbol id="pencil" viewBox="0 0 24 24"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></symbol>
+  <symbol id="layout" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18M3 12h9"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="m6 3 14 9-14 9z" fill="currentColor"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></symbol>
+  <symbol id="skipb" viewBox="0 0 24 24"><path d="M19 20 9 12l10-8zM5 19V5"/></symbol>
+  <symbol id="skipf" viewBox="0 0 24 24"><path d="m5 4 10 8-10 8zM19 5v14"/></symbol>
+  <symbol id="vol" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
+  <symbol id="music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+  <symbol id="min" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></symbol>
+  <symbol id="ext" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="heart" viewBox="0 0 24 24"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></symbol>
+  <symbol id="bot" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="12" rx="2"/><path d="M12 8V4M8 14h.01M16 14h.01M9 18h6"/></symbol>
+  <symbol id="plug" viewBox="0 0 24 24"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8z"/></symbol>
+  <symbol id="share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.7 9a1 1 0 0 1-.6 0C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.2-2.7a1.2 1.2 0 0 1 1.6 0C14.5 3.8 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+  <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="split" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18"/></symbol>
+  <symbol id="rows" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v5h6"/></symbol>
+  <symbol id="stetho" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+  <symbol id="update" viewBox="0 0 24 24"><path d="M12 2v6M12 22v-6M4.9 4.9l4.2 4.2M14.9 14.9l4.2 4.2M2 12h6M22 12h-6"/></symbol>
+  <symbol id="drop" viewBox="0 0 24 24"><path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5S5 13 5 15a7 7 0 0 0 7 7z"/></symbol>
+  <symbol id="chev" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
+</svg>
+
+<nav class="gallery-nav" aria-label="Modals">
+  <h1>Kai modal redesign</h1>
+  <p>Dummy-data mockups of every dialog and popover. Click one to preview it.</p>
+  <div class="grp">Global</div>
+  <button class="nav" data-show="palette"><svg class="i sm"><use href="#search"/></svg>Command palette</button>
+  <button class="nav" data-show="settings"><svg class="i sm"><use href="#cog"/></svg>Settings</button>
+  <button class="nav" data-show="ai"><svg class="i sm"><use href="#bot"/></svg>AI CLI providers</button>
+  <button class="nav" data-show="diag"><svg class="i sm"><use href="#stetho"/></svg>Diagnostics &amp; recovery</button>
+  <button class="nav" data-show="music"><svg class="i sm"><use href="#music"/></svg>Music player</button>
+  <div class="grp">Sessions</div>
+  <button class="nav" data-show="workspace"><svg class="i sm"><use href="#layout"/></svg>Workspaces</button>
+  <button class="nav" data-show="rename"><svg class="i sm"><use href="#pencil"/></svg>Rename session</button>
+  <button class="nav" data-show="close"><svg class="i sm"><use href="#alert"/></svg>Close confirmation</button>
+  <button class="nav" data-show="shell"><svg class="i sm"><use href="#term"/></svg>Shell picker</button>
+  <button class="nav" data-show="color"><svg class="i sm"><use href="#drop"/></svg>Tab colour picker</button>
+  <div class="grp">Git</div>
+  <button class="nav" data-show="gitdiff"><svg class="i sm"><use href="#file"/></svg>Review changes &amp; diff</button>
+  <div class="theme-switch" role="group" aria-label="Theme">
+    <button data-theme-set="dark" aria-pressed="true">Dark</button>
+    <button data-theme-set="light" aria-pressed="false">Light</button>
+  </div>
+</nav>
+
+<main class="stage">
+  <div class="app-tabs">
+    <div class="app-tab on"><span class="dot" style="background:#3a96dd"></span>kai-terminal</div>
+    <div class="app-tab"><span class="dot" style="background:#13a10e"></span>api-server</div>
+    <div class="app-tab">PowerShell</div>
+  </div>
+<div class="app-term"><span class="p">suraj@kai</span> <span class="b">~/learning/kai-terminal</span> (main) $ npm run dev
+  VITE v6.0.3  ready in 412 ms
+  ➜  Local:   http://localhost:1420/
+  ➜  press h + enter to show help
+<span class="p">suraj@kai</span> <span class="b">~/learning/kai-terminal</span> (main) $ git status --short
+ M src/components/SettingsModal.tsx
+ M src/styles/primitives/modal.css
+?? docs/mockups/modals.html
+<span class="p">suraj@kai</span> <span class="b">~/learning/kai-terminal</span> (main) $ █</div>
+  <div class="app-status"><span>main ↑0 ↓0</span><span>PowerShell 7.5</span><span>UTF-8</span><span style="margin-left:auto">♪ Lo-fi beats — paused</span></div>
+  <div class="state-bar" id="state-bar" role="group" aria-label="Preview state"></div>
+
+  <!-- ============================== COMMAND PALETTE ============================== -->
+  <section class="backdrop top" data-modal="palette" data-states="Results|No results" hidden>
+    <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+      <div class="search">
+        <svg class="i muted"><use href="#search"/></svg>
+        <input data-when="Results" value="git" aria-label="Search commands" placeholder="Type a command or search actions…" />
+        <input data-when="No results" value="deploy prod" aria-label="Search commands" placeholder="Type a command or search actions…" />
+        <span class="kbd">Esc</span>
+      </div>
+      <div class="results" data-when="No results">
+        <div class="empty"><div class="ico"><svg class="i"><use href="#search"/></svg></div><b>No commands match “deploy prod”</b>Try fewer words, or search by shortcut (e.g. “Ctrl+T”).<div class="row" style="justify-content:center;margin-top:var(--space-3)"><button class="btn sm">Clear search</button><button class="btn sm ghost"><svg class="i sm"><use href="#kbd"/></svg>Browse all shortcuts</button></div></div>
+      </div>
+      <div class="results" role="listbox" aria-label="Commands" data-when="Results">
+        <div class="sect">Recent</div>
+        <div class="cmd" role="option" aria-selected="true"><span class="ic"><svg class="i sm"><use href="#file"/></svg></span><span class="name"><mark>Git</mark>: Review Changes &amp; Diff</span><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">G</span></div>
+        <div class="cmd" role="option"><span class="ic"><svg class="i sm"><use href="#branch"/></svg></span><span class="name"><mark>Git</mark>: Show Status List</span></div>
+        <div class="sect">Commands</div>
+        <div class="cmd" role="option"><span class="ic"><svg class="i sm"><use href="#ext"/></svg></span><span class="name">Open Project in Code Editor <small>runs in repo root</small></span><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">E</span></div>
+        <div class="cmd" role="option"><span class="ic"><svg class="i sm"><use href="#layout"/></svg></span><span class="name">Manage Named Workspaces &amp; Sessions</span></div>
+        <div class="cmd" role="option"><span class="ic"><svg class="i sm"><use href="#split"/></svg></span><span class="name">Split Pane Vertically</span><span class="kbd">Alt</span><span class="kbd">Shift</span><span class="kbd">+</span></div>
+        <div class="cmd" role="option"><span class="ic"><svg class="i sm"><use href="#update"/></svg></span><span class="name">Check for Application Updates</span></div>
+      </div>
+      <div class="foot">
+        <span><span class="kbd">↑</span><span class="kbd">↓</span> navigate</span>
+        <span><span class="kbd">Enter</span> run</span>
+        <span><span class="kbd">Esc</span> close</span>
+        <span style="margin-left:auto" data-when="Results">6 results</span><span style="margin-left:auto" data-when="No results">0 results</span>
+      </div>
+    </div>
+    <aside class="annot"><b>What changed</b><ul><li>Anchored near the top, not centred, so results grow downward.</li><li>Grouped results (Recent / Commands), match highlighting, icon column.</li><li>Shortcut chips right-aligned; keyboard legend in footer.</li></ul></aside>
+  </section>
+
+  <!-- ============================== SETTINGS ============================== -->
+  <section class="backdrop" data-modal="settings" data-states="No changes|Unsaved changes|Invalid value|Saved" hidden>
+    <div class="modal xl" role="dialog" aria-modal="true" aria-labelledby="st-t">
+      <div class="m-head">
+        <div class="t"><h2 id="st-t">Settings</h2><p class="sub">Changes preview live. Save to keep them.</p></div>
+        <div class="input-wrap" style="width:240px"><svg class="i sm"><use href="#search"/></svg><input class="input" placeholder="Search settings" aria-label="Search settings" /></div>
+        <button class="icon-btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></button>
+      </div>
+      <div class="side-layout" data-tabs>
+        <div class="side-tabs" role="tablist" aria-orientation="vertical">
+          <button role="tab" aria-selected="true" data-tab="s-appear"><svg class="i sm"><use href="#palette"/></svg>Appearance</button>
+          <button role="tab" aria-selected="false" data-tab="s-font"><svg class="i sm"><use href="#type"/></svg>Font &amp; display</button>
+          <button role="tab" aria-selected="false" data-tab="s-shell"><svg class="i sm"><use href="#term"/></svg>Shell &amp; tools</button>
+          <button role="tab" aria-selected="false" data-tab="s-keys"><svg class="i sm"><use href="#kbd"/></svg>Shortcuts</button>
+          <div class="sep"></div>
+          <button role="tab" aria-selected="false" data-tab="s-upd"><svg class="i sm"><use href="#update"/></svg>Updates &amp; about</button>
+        </div>
+        <div style="overflow-y:auto">
+          <!-- Appearance -->
+          <div role="tabpanel" id="s-appear" class="m-body" style="padding-top:var(--space-4)">
+            <div class="callout err" data-when="Invalid value" style="margin-bottom:var(--space-4)"><svg class="i"><use href="#alert"/></svg><div><b>1 setting needs fixing before you can save</b>Font &amp; display → Scrollback must be between 100 and 100,000 lines.</div><button class="btn sm" style="margin-left:auto" data-goto-tab="s-font">Go to setting</button></div>
+            <div class="set-group-title">Color theme</div>
+            <div class="theme-grid">
+              <button class="theme-card" aria-pressed="true"><div class="pv" style="background:#0c0c0c;color:#ccc"><span style="color:#16c60c">$</span> kai dev<br><span style="color:#3a96dd">~/src</span></div><div class="nm">Kai Dark <svg class="i xs"><use href="#check"/></svg></div></button>
+              <button class="theme-card" aria-pressed="false"><div class="pv" style="background:#fafafa;color:#333"><span style="color:#15803d">$</span> kai dev<br><span style="color:#1d63c4">~/src</span></div><div class="nm">Kai Light</div></button>
+              <button class="theme-card" aria-pressed="false"><div class="pv" style="background:#1e1e2e;color:#cdd6f4"><span style="color:#a6e3a1">$</span> kai dev<br><span style="color:#89b4fa">~/src</span></div><div class="nm">Catppuccin Mocha</div></button>
+              <button class="theme-card" aria-pressed="false"><div class="pv" style="background:#1a1b26;color:#c0caf5"><span style="color:#9ece6a">$</span> kai dev<br><span style="color:#7aa2f7">~/src</span></div><div class="nm">Tokyo Night</div></button>
+              <button class="theme-card" aria-pressed="false"><div class="pv" style="background:#282a36;color:#f8f8f2"><span style="color:#50fa7b">$</span> kai dev<br><span style="color:#bd93f9">~/src</span></div><div class="nm">Dracula</div></button>
+              <button class="theme-card" aria-pressed="false"><div class="pv" style="background:#2e3440;color:#d8dee9"><span style="color:#a3be8c">$</span> kai dev<br><span style="color:#88c0d0">~/src</span></div><div class="nm">Nord</div></button>
+              <button class="theme-card" aria-pressed="false"><div class="pv" style="background:#191724;color:#e0def4"><span style="color:#9ccfd8">$</span> kai dev<br><span style="color:#c4a7e7">~/src</span></div><div class="nm">Rosé Pine</div></button>
+              <button class="theme-card" aria-pressed="false"><div class="pv" style="background:#282828;color:#ebdbb2"><span style="color:#b8bb26">$</span> kai dev<br><span style="color:#83a598">~/src</span></div><div class="nm">Gruvbox Dark</div></button>
+            </div>
+            <div class="set-group-title">Window</div>
+            <div class="set-group">
+              <div class="set-row"><div class="l"><b>Background opacity</b><span>Lets the desktop show through behind the terminal.</span></div><div class="c"><div class="range"><input type="range" value="92" aria-label="Background opacity"><output>92%</output></div></div></div>
+              <div class="set-row"><div class="l"><b>Cursor style</b></div><div class="c"><div class="seg" role="group"><button aria-pressed="true">Block</button><button aria-pressed="false">Bar</button><button aria-pressed="false">Underline</button></div></div></div>
+              <div class="set-row"><div class="l"><b>Cursor blink</b></div><div class="c"><button class="switch" role="switch" aria-checked="true" aria-label="Cursor blink"></button></div></div>
+            </div>
+            <div class="set-group-title">Music</div>
+            <div class="set-group">
+              <div class="set-row"><div class="l"><b>YouTube music player</b><span>Shows the ♪ pill in the status bar.</span></div><div class="c"><button class="switch" role="switch" aria-checked="true" aria-label="YouTube music player"></button></div></div>
+            </div>
+          </div>
+          <!-- Font -->
+          <div role="tabpanel" id="s-font" class="m-body" style="padding-top:var(--space-4)" hidden>
+            <div class="set-group-title">Typeface</div>
+            <div class="stack">
+              <div class="field"><label for="ff">Font family</label>
+                <select id="ff" class="select"><optgroup label="Bundled"><option>JetBrains Mono — bundled (Default)</option></optgroup><optgroup label="Installed on this PC"><option>Cascadia Code</option><option>Fira Code</option><option>Consolas</option></optgroup><option>Custom font name / stack…</option></select>
+              </div>
+              <div class="font-preview">const kai = () =&gt; "Hello, terminal"; // 0O 1lI {} =&gt; !=</div>
+            </div>
+            <div class="set-group-title">Metrics</div>
+            <div class="set-group">
+              <div class="set-row"><div class="l"><b>Font size</b><span>Ctrl + / Ctrl − also adjust this.</span></div><div class="c"><div class="range"><input type="range" min="9" max="24" value="13" aria-label="Font size"><output>13 px</output></div></div></div>
+              <div class="set-row"><div class="l"><b>Line height</b></div><div class="c"><div class="range"><input type="range" min="1" max="2" step=".05" value="1.2" aria-label="Line height"><output>1.20</output></div></div></div>
+              <div class="set-row"><div class="l"><b>Padding</b><span>Horizontal × vertical, in px.</span></div><div class="c"><div class="row" style="width:100%"><input class="input" value="6" aria-label="Horizontal padding"><span class="muted">×</span><input class="input" value="4" aria-label="Vertical padding"></div></div></div>
+              <div class="set-row" data-unless="Invalid value"><div class="l"><b>Scrollback</b><span>Lines kept per session (100–100,000).</span></div><div class="c"><input class="input" value="10000" aria-label="Scrollback lines" inputmode="numeric"></div></div>
+              <div class="set-row" data-when="Invalid value" style="align-items:flex-start"><div class="l"><b>Scrollback</b><span>Lines kept per session (100–100,000).</span></div><div class="c"><div class="field invalid" style="width:100%"><input class="input" value="5000000" aria-label="Scrollback lines" aria-invalid="true" aria-describedby="sb-err"><p class="field-error" id="sb-err"><svg class="i xs"><use href="#alert"/></svg>Max is 100,000 — large buffers slow the terminal.</p></div></div></div>
+            </div>
+          </div>
+          <!-- Shell -->
+          <div role="tabpanel" id="s-shell" class="m-body" style="padding-top:var(--space-4)" hidden>
+            <div class="set-group-title">Shell</div>
+            <div class="set-group">
+              <div class="set-row"><div class="l"><b>Default shell profile</b><span>Used for new tabs. Override per tab from the + menu.</span></div><div class="c"><select class="select"><option>PowerShell 7</option><option>Windows PowerShell</option><option>Command Prompt</option><option>Git Bash</option><option>WSL — Ubuntu</option></select></div></div>
+              <div class="set-row"><div class="l"><b>Custom executable path</b><span>Optional. Overrides the profile above.</span></div><div class="c"><input class="input mono" placeholder="e.g. /bin/zsh"></div></div>
+              <div class="set-row"><div class="l"><b>Skip shell profile scripts</b><span>Faster launch; aliases from your profile won't load.</span></div><div class="c"><button class="switch" role="switch" aria-checked="false" aria-label="Skip profile scripts"></button></div></div>
+            </div>
+            <div class="set-group-title">Code editor</div>
+            <div class="set-group">
+              <div class="set-row"><div class="l"><b>Default code editor</b><span>Opened by "Open Project in Code Editor".</span></div><div class="c"><select class="select"><option>Auto-detect</option><option>Visual Studio Code</option><option>Cursor</option><option>Zed</option><option>Neovim</option><option>Custom…</option></select></div></div>
+            </div>
+            <div class="set-group-title">Startup</div>
+            <div class="set-group">
+              <div class="set-row"><div class="l"><b>Open Kai Terminal at sign-in</b></div><div class="c"><button class="switch" role="switch" aria-checked="true" aria-label="Open at sign-in"></button></div></div>
+              <div class="set-row"><div class="l"><b>Restore previous session automatically</b></div><div class="c"><button class="switch" role="switch" aria-checked="false" aria-label="Restore session"></button></div></div>
+            </div>
+          </div>
+          <!-- Shortcuts -->
+          <div role="tabpanel" id="s-keys" class="m-body" style="padding-top:var(--space-4)" hidden>
+            <div class="input-wrap" style="margin-bottom:var(--space-2)"><svg class="i sm"><use href="#search"/></svg><input class="input" placeholder="Find a shortcut, e.g. music, split, Ctrl+T" aria-label="Find a shortcut"></div>
+            <p class="help" style="margin-bottom:var(--space-2)">Click ✎ and press the new keys. Esc cancels. A clash with another shortcut is shown before saving.</p>
+            <div class="set-group-title">Tabs</div>
+            <div class="set-group">
+              <div class="shortcut-row"><span>New tab</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">T</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Close tab or pane</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">W</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Next tab</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Tab</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Previous tab</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">Tab</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+            </div>
+            <div class="set-group-title">Panes</div>
+            <div class="set-group">
+              <div class="shortcut-row"><span>Split terminal (vertical)</span><span class="keys"><span class="kbd">Alt</span><span class="kbd">Shift</span><span class="kbd">=</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Split terminal (horizontal)</span><span class="keys"><span class="kbd">Alt</span><span class="kbd">Shift</span><span class="kbd">-</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Close active pane</span><span class="keys"><span class="kbd">Alt</span><span class="kbd">Shift</span><span class="kbd">W</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Next pane</span><span class="keys"><span class="kbd">Alt</span><span class="kbd">Shift</span><span class="kbd">]</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Previous pane</span><span class="keys"><span class="kbd">Alt</span><span class="kbd">Shift</span><span class="kbd">[</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+            </div>
+            <div class="set-group-title">App</div>
+            <div class="set-group">
+              <div class="shortcut-row"><span>Toggle command palette</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">P</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Find in terminal</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">F</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Open settings</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">,</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+            </div>
+            <div class="set-group-title">Music</div>
+            <div class="set-group">
+              <div class="shortcut-row"><span>Show / hide music player</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">M</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Play / pause</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">Space</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Previous song</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">,</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Next song</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">.</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+              <div class="shortcut-row"><span>Mute / unmute</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">0</span></span><button class="icon-btn" aria-label="Change shortcut"><svg class="i sm"><use href="#pencil"/></svg></button></div>
+            </div>
+            <div class="set-group-title">Terminal keys <span class="badge" style="text-transform:none;letter-spacing:0">fixed, not remappable</span></div>
+            <div class="set-group">
+              <div class="shortcut-row"><span>Zoom in</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">=</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Zoom out</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">-</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Reset zoom</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">0</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Copy selection (Ctrl+C stays interrupt)</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">C</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Paste</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">V</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Select all output</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">A</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Clear terminal</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">K</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Scroll to top</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">Home</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Scroll to bottom</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">End</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Jump to tab (1–8, 9 = last)</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">1</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Copy / paste (alternate)</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Insert</span><span class="muted" style="margin:0 2px">or</span><span class="kbd">Shift</span><span class="kbd">Insert</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Open a link</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">click</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Scroll one page</span><span class="keys"><span class="kbd">Shift</span><span class="kbd">PageUp</span><span class="muted" style="margin:0 2px">or</span><span class="kbd">PageDown</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>Review git changes</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">G</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>New window</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">N</span></span><span class="fixed">fixed</span></div>
+              <div class="shortcut-row"><span>New tab (always available)</span><span class="keys"><span class="kbd">Ctrl</span><span class="kbd">T</span><span class="muted" style="margin:0 2px">or</span><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">T</span></span><span class="fixed">fixed</span></div>
+            </div>
+          </div>
+          <!-- Updates -->
+          <div role="tabpanel" id="s-upd" class="m-body" style="padding-top:var(--space-4)" hidden>
+            <div class="sa-hero">
+              <div class="lg" style="background:#222;border:1px solid var(--border-default)">K</div>
+              <div style="flex:1"><b style="font-size:var(--text-md)">Kai Terminal 0.2.3</b><div class="muted" style="font-size:var(--text-sm)">Published 28 Nov 2026 · MIT · by surajthaqurie</div></div>
+              <span class="badge ok"><span class="d"></span>Up to date</span>
+            </div>
+            <div class="set-group" style="margin-top:var(--space-4)">
+              <div class="set-row"><div class="l"><b>Check for updates automatically</b><span>Last checked 3 minutes ago.</span></div><div class="c"><button class="switch" role="switch" aria-checked="true" aria-label="Auto update"></button></div></div>
+              <div class="set-row"><div class="l"><b>Check now</b></div><div class="c"><button class="btn sm"><svg class="i sm"><use href="#refresh"/></svg>Check for updates</button></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="m-foot">
+        <button class="btn ghost" title="Asks for confirmation first">Reset all to defaults…</button>
+        <span class="spacer"></span>
+        <span class="hint" data-when="No changes">No unsaved changes</span>
+        <span class="dirty-bar" data-when="Unsaved changes"><span class="badge warn"><span class="d"></span>2 unsaved changes</span></span>
+        <span class="dirty-bar" data-when="Invalid value"><span class="badge err"><span class="d"></span>Fix 1 error to save</span></span>
+        <span class="hint" data-when="Saved" style="color:var(--success)"><svg class="i xs"><use href="#check"/></svg>Saved</span>
+        <button class="btn" data-unless="No changes|Saved">Discard</button>
+        <button class="btn" data-when="No changes|Saved">Close</button>
+        <button class="btn primary" data-when="Unsaved changes">Save settings <span class="kbd" style="background:transparent;color:inherit;border-color:currentColor;opacity:.6">Ctrl S</span></button>
+        <button class="btn primary" data-unless="Unsaved changes" disabled>Save settings</button>
+      </div>
+    </div>
+    <div class="toast" data-when="Saved" role="status"><svg class="i sm"><use href="#check"/></svg>Settings saved · applied to all open tabs</div>
+    <aside class="annot"><b>What changed</b><ul><li>Vertical section nav + searchable settings instead of one long scroll.</li><li>Label-left / control-right rows with helper text; toggles are real switches.</li><li>Theme picker shows live swatches; unsaved-change badge before Save.</li></ul></aside>
+  </section>
+
+  <!-- ============================== AI CLI ============================== -->
+  <section class="backdrop" data-modal="ai" data-states="Detected|Detecting|Configure failed" hidden>
+    <div class="modal xl" role="dialog" aria-modal="true" aria-labelledby="ai-t">
+      <div class="m-head">
+        <div class="ico"><svg class="i"><use href="#bot"/></svg></div>
+        <div class="t"><h2 id="ai-t">AI CLI providers</h2><p class="sub">Agents detected on this PC, connected services and agent sharing.</p></div>
+        <button class="icon-btn" aria-label="Re-run detection" title="Re-run local detection"><svg class="i"><use href="#refresh"/></svg></button>
+        <button class="icon-btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></button>
+      </div>
+      <div data-tabs style="display:flex;flex-direction:column;flex:1;min-height:0">
+        <div class="top-tabs" role="tablist">
+          <button role="tab" aria-selected="true" data-tab="ai-prov"><svg class="i sm"><use href="#bot"/></svg>AI providers <span class="badge">4/6</span></button>
+          <button role="tab" aria-selected="false" data-tab="ai-int"><svg class="i sm"><use href="#plug"/></svg>Integrations</button>
+          <button role="tab" aria-selected="false" data-tab="ai-sa"><svg class="i sm"><use href="#share"/></svg>Shared agent <span class="badge ok"><span class="d"></span>Live</span></button>
+        </div>
+        <div role="tabpanel" id="ai-prov" class="m-body" style="padding-top:var(--space-4)">
+          <div class="row" data-when="Detecting" style="margin-bottom:var(--space-3);color:var(--text-secondary)"><span class="spinner"></span>Looking for AI tools on this PC… <span class="help">(local checks only, nothing is billed)</span></div>
+          <div class="callout err" data-when="Configure failed" style="margin-bottom:var(--space-3)" role="alert"><svg class="i"><use href="#alert"/></svg><div><b>Couldn't configure Gemini CLI</b><span>~/.gemini/settings.json is read-only. Nothing was changed.</span></div><div class="row" style="margin-left:auto"><button class="btn sm">Show manual setup</button><button class="btn sm">Retry</button><button class="icon-btn" aria-label="Dismiss"><svg class="i sm"><use href="#x"/></svg></button></div></div>
+          <div class="prov-grid" data-when="Detecting">
+            <div class="prov"><div class="top"><div class="skel" style="width:34px;height:34px"></div><div class="meta"><div class="skel" style="height:12px;width:60%"></div><div class="skel" style="height:10px;width:40%;margin-top:6px"></div></div></div><div class="skel" style="height:24px"></div></div>
+            <div class="prov"><div class="top"><div class="skel" style="width:34px;height:34px"></div><div class="meta"><div class="skel" style="height:12px;width:50%"></div><div class="skel" style="height:10px;width:35%;margin-top:6px"></div></div></div><div class="skel" style="height:24px"></div></div>
+            <div class="prov"><div class="top"><div class="skel" style="width:34px;height:34px"></div><div class="meta"><div class="skel" style="height:12px;width:55%"></div><div class="skel" style="height:10px;width:30%;margin-top:6px"></div></div></div><div class="skel" style="height:24px"></div></div>
+            <div class="prov"><div class="top"><div class="skel" style="width:34px;height:34px"></div><div class="meta"><div class="skel" style="height:12px;width:45%"></div><div class="skel" style="height:10px;width:40%;margin-top:6px"></div></div></div><div class="skel" style="height:24px"></div></div>
+          </div>
+          <div class="prov-grid" data-unless="Detecting">
+            <div class="prov"><div class="top"><div class="lg" style="background:#c96442">C</div><div class="meta"><b>Claude Code</b><span>claude · v2.4.1</span></div><span class="badge ok"><span class="d"></span>Configured</span></div><div class="bottom"><span class="help">~/.claude/settings.json found</span><button class="btn sm">Launch</button></div></div>
+            <div class="prov"><div class="top"><div class="lg" style="background:#10a37f">O</div><div class="meta"><b>Codex CLI</b><span>codex · v0.58</span></div><span class="badge ok"><span class="d"></span>Configured</span></div><div class="bottom"><span class="help">~/.codex/config.toml found</span><button class="btn sm">Launch</button></div></div>
+            <div class="prov"><div class="top"><div class="lg" style="background:#4285f4">G</div><div class="meta"><b>Gemini CLI</b><span>gemini · v1.2.0</span></div><span class="badge ok"><span class="d"></span>Configured</span></div><div class="bottom"><span class="help">Signed in via Google</span><button class="btn sm">Launch</button></div></div>
+            <div class="prov"><div class="top"><div class="lg" style="background:#24292f">GH</div><div class="meta"><b>GitHub Copilot</b><span>copilot · v1.0.4</span></div><span class="badge ok"><span class="d"></span>Configured</span></div><div class="bottom"><span class="help">gh auth ok</span><button class="btn sm">Launch</button></div></div>
+            <div class="prov off"><div class="top"><div class="lg" style="background:#555">A</div><div class="meta"><b>Aider</b><span>not on PATH</span></div><span class="badge">Not installed</span></div><div class="bottom"><code class="mono help">pipx install aider-chat</code><button class="btn sm"><svg class="i sm"><use href="#copy"/></svg>Copy</button></div></div>
+            <div class="prov off"><div class="top"><div class="lg" style="background:#333">Cu</div><div class="meta"><b>Cursor Agent</b><span>cursor-agent · v0.9</span></div><span class="badge warn"><span class="d"></span>Needs setup</span></div><div class="bottom"><span class="help">No config file yet</span><button class="btn sm">Manual setup</button></div></div>
+          </div>
+          <p class="help" style="margin-top:var(--space-2)"><svg class="i xs" style="vertical-align:-2px"><use href="#info"/></svg> "Configured" only checks a local config file exists — never credential validity.</p>
+          <div class="set-group-title" style="margin-top:var(--space-5)">Register your own AI executable</div>
+          <div class="row" style="align-items:flex-end">
+            <div class="field" style="flex:1"><label>Name</label><input class="input" placeholder="e.g. Ollama"></div>
+            <div class="field" style="flex:2"><label>Executable path</label><div class="row"><input class="input mono" placeholder="/usr/local/bin/ollama"><button class="btn" title="Browse for the file">Browse…</button></div></div>
+            <button class="btn" disabled title="Enter a name and path first"><svg class="i sm"><use href="#plus"/></svg>Register</button>
+          </div>
+        </div>
+        <div role="tabpanel" id="ai-int" class="m-body" style="padding-top:var(--space-4)" hidden>
+          <p class="muted" style="margin-top:0">Connect a service once, then choose it for each project.</p>
+          <div class="callout info" style="margin-bottom:var(--space-4)"><svg class="i"><use href="#branch"/></svg><div><b>This project: kai-terminal</b>Using <b style="display:inline">Azure DevOps · contoso</b> for PRs and work items.</div><button class="btn sm" style="margin-left:auto">Switch</button></div>
+          <div class="list">
+            <div class="li"><div class="avatar" style="background:#0078d4;color:#fff">Az</div><div class="meta"><b>Azure DevOps Server</b><span>https://tfs.contoso.com/DefaultCollection · token ••••3f9a</span></div><span class="badge ok"><span class="d"></span>Active</span><div class="actions"><button class="btn sm ghost">Edit</button><button class="btn sm danger-ghost">Sign out</button></div></div>
+            <div class="li"><div class="avatar" style="background:#24292f;color:#fff">GH</div><div class="meta"><b>GitHub</b><span>signed in as suraj-c · 2 orgs</span></div><span class="badge ok"><span class="d"></span>Connected</span><div class="actions"><button class="btn sm danger-ghost">Sign out</button></div></div>
+            <div class="li"><div class="avatar" style="background:#5b5fc7;color:#fff">T</div><div class="meta"><b>Microsoft Teams</b><span>Post build &amp; PR notifications to a channel</span></div><button class="btn sm primary">Connect</button></div>
+          </div>
+          <div class="set-group-title">Branch rules</div>
+          <div class="grid2">
+            <div class="field"><label>Branch naming (regex)</label><input class="input mono" value="^(feature|bugfix)/\d+-[a-z0-9-]+$"></div>
+            <div class="field"><label>Merge branch</label><input class="input" placeholder="Repository default"></div>
+          </div>
+        </div>
+        <div role="tabpanel" id="ai-sa" class="m-body" style="padding-top:var(--space-4)" hidden>
+          <div class="row" style="justify-content:space-between;margin-bottom:var(--space-4)">
+            <div class="seg" role="tablist"><button aria-selected="true"><svg class="i xs"><use href="#share"/></svg>Share my agent</button><button aria-selected="false">Use a shared agent</button></div>
+            <span class="badge warn"><svg class="i xs"><use href="#shield"/></svg>Trusted networks only</span>
+          </div>
+          <div class="sa-hero">
+            <span class="live"></span>
+            <div style="flex:1"><b>Sharing Claude Code &amp; Codex CLI</b><div class="muted" style="font-size:var(--text-sm)">2 PCs connected · 18.4k tokens today</div></div>
+            <button class="btn danger-ghost">Stop sharing</button>
+          </div>
+          <div class="grid2" style="margin-top:var(--space-4)">
+            <div class="stack tight">
+              <div class="set-group-title">Your invite</div>
+              <div class="row"><input class="input mono" readonly value="http://192.168.1.14:8765/join#k7Q…" aria-label="Invite link"><button class="btn"><svg class="i sm"><use href="#copy"/></svg>Copy</button></div>
+              <div class="row"><span class="help">Expires after</span><select class="select" style="width:auto"><option>1 hour</option><option>1 day</option><option>7 days</option></select></div>
+            </div>
+            <div class="stack tight">
+              <div class="set-group-title">Safety code</div>
+              <div class="safety"><span>4F2</span><span>9KA</span><span>X71</span></div>
+              <p class="help">The code on both PCs should match.</p>
+            </div>
+          </div>
+          <div class="set-group-title">Connection</div>
+          <dl class="kv">
+            <dt>Address</dt><dd class="mono">192.168.1.14 <span class="badge">Wi-Fi</span></dd>
+            <dt>Port</dt><dd class="mono">8765 <span class="badge ok">free</span></dd>
+            <dt>Encryption</dt><dd><svg class="i xs"><use href="#lock"/></svg>End-to-end</dd>
+            <dt>Firewall</dt><dd><span class="badge warn"><span class="d"></span>Other PCs may not be able to connect</span><button class="btn sm ghost">Fix</button></dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+    <aside class="annot"><b>What changed</b><ul><li>Providers as scannable cards with status pill and one clear action.</li><li>Install command for missing tools is copyable in place.</li><li>Shared agent: live state, invite, safety code and network health at a glance.</li></ul></aside>
+  </section>
+
+  <!-- ============================== DIAGNOSTICS ============================== -->
+  <section class="backdrop" data-modal="diag" data-states="Has error|No errors|Collecting|Copied" hidden>
+    <div class="modal lg" role="dialog" aria-modal="true" aria-labelledby="dg-t">
+      <div class="m-head">
+        <div class="ico"><svg class="i"><use href="#stetho"/></svg></div>
+        <div class="t"><h2 id="dg-t">Diagnostics &amp; recovery</h2><p class="sub">A safe report to attach to a bug — no terminal content, env values or credentials.</p></div>
+        <button class="icon-btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></button>
+      </div>
+      <div class="m-body stack">
+        <div class="callout err" data-when="Has error|Copied" role="alert"><svg class="i"><use href="#alert"/></svg><div><b>Last session error</b><span class="mono" style="font-size:var(--text-sm)">PTY spawn failed: pwsh.exe not found (os error 2)</span></div><button class="btn sm" style="margin-left:auto">Switch shell</button></div>
+        <div class="callout" data-when="No errors" style="background:var(--success-bg);border-color:transparent"><svg class="i" style="color:var(--success)"><use href="#check"/></svg><div><b>No errors this session</b>Everything started normally. You can still export a report for a bug.</div></div>
+        <div class="row" data-when="Collecting" role="status" style="color:var(--text-secondary)"><span class="spinner"></span>Collecting diagnostics…</div>
+        <div class="grid2" data-when="Collecting" style="grid-template-columns:repeat(4,1fr);gap:var(--space-2)"><div class="skel" style="height:52px"></div><div class="skel" style="height:52px"></div><div class="skel" style="height:52px"></div><div class="skel" style="height:52px"></div></div>
+        <div class="grid2" data-unless="Collecting" style="grid-template-columns:repeat(4,1fr);gap:var(--space-2)">
+          <div class="prov" style="gap:2px"><span class="help">Version</span><b>0.2.3</b></div>
+          <div class="prov" style="gap:2px"><span class="help">OS</span><b>Windows 11</b></div>
+          <div class="prov" style="gap:2px"><span class="help">Renderer</span><b>WebGL</b></div>
+          <div class="prov" style="gap:2px"><span class="help">Shells found</span><b>4</b></div>
+        </div>
+        <div class="field" data-unless="Collecting">
+          <div class="row" style="justify-content:space-between"><span class="label">Export preview</span><span class="help">JSON · 1.2 KB</span></div>
+<pre class="code" style="max-height:200px">{
+  "report": {
+    "appVersion": "0.2.3",
+    "platform": "windows-x86_64",
+    "webview": "WebView2 131.0",
+    "shells": ["pwsh", "powershell", "cmd", "bash"],
+    "gpu": { "renderer": "webgl", "fallback": false }
+  },
+  "lastError": "PTY spawn failed: pwsh.exe not found (os error 2)",
+  "note": "Terminal content, env values, and credentials are never included."
+}</pre>
+        </div>
+        <div class="callout info"><svg class="i"><use href="#info"/></svg><div><b>Try this first</b>If a shell is missing, pick another profile in Settings → Shell &amp; tools, or install it. Shells run with your OS user permissions (no sandbox).</div></div>
+      </div>
+      <div class="m-foot">
+        <button class="btn" data-unless="Copied|Collecting"><svg class="i sm"><use href="#copy"/></svg>Copy details</button>
+        <button class="btn" data-when="Collecting" disabled><svg class="i sm"><use href="#copy"/></svg>Copy details</button>
+        <button class="btn" data-when="Copied" style="color:var(--success)"><svg class="i sm"><use href="#check"/></svg>Copied</button>
+        <button class="btn" data-unless="Collecting"><svg class="i sm"><use href="#download"/></svg>Download .json</button>
+        <button class="btn" data-when="Collecting" disabled><svg class="i sm"><use href="#download"/></svg>Download .json</button>
+        <span class="spacer"></span>
+        <button class="btn primary">Done</button>
+      </div>
+    </div>
+    <div class="toast" data-when="Copied" role="status"><svg class="i sm"><use href="#check"/></svg>Diagnostics copied — paste them into your bug report</div>
+    <aside class="annot"><b>What changed</b><ul><li>Error is a prominent callout, not a plain line.</li><li>Key facts as stat tiles; raw JSON demoted to a preview.</li><li>Recovery advice is a separate, actionable hint.</li></ul></aside>
+  </section>
+
+  <!-- ============================== MUSIC ============================== -->
+  <section class="backdrop clear" data-modal="music" data-states="Playing|Nothing playing|Offline|Search results" hidden>
+    <div class="music" role="dialog" aria-label="YouTube Music player">
+      <div class="mh">
+        <b><i></i>YouTube Music</b>
+        <button class="icon-btn" aria-label="Open in YouTube" title="Open in YouTube (O)"><svg class="i sm"><use href="#ext"/></svg></button>
+        <button class="icon-btn" aria-label="Minimize to status bar"><svg class="i sm"><use href="#min"/></svg></button>
+        <button class="icon-btn" aria-label="Close and reset player"><svg class="i sm"><use href="#x"/></svg></button>
+      </div>
+      <div style="padding:0 var(--space-4) var(--space-3)"><div class="input-wrap"><svg class="i sm"><use href="#search"/></svg><input class="input" placeholder="Paste a link or search a song" aria-label="Song name or YouTube link" data-unless="Search results"><input class="input" value="coding jazz" aria-label="Song name or YouTube link" data-when="Search results"><span class="kbd" data-unless="Search results">/</span></div></div>
+      <div data-when="Offline" style="padding:0 var(--space-4) var(--space-4)"><div class="empty" style="padding:var(--space-5) var(--space-2)"><div class="ico" style="color:var(--warning);background:var(--warning-bg)"><svg class="i"><use href="#alert"/></svg></div><b>You're offline</b>Music comes back when you do. Your queue and favorites are kept.<div style="margin-top:var(--space-3)"><button class="btn sm"><svg class="i sm"><use href="#refresh"/></svg>Try again</button></div></div></div>
+      <div data-when="Nothing playing" style="padding:0 var(--space-4) var(--space-4)"><div class="empty" style="padding:var(--space-5) var(--space-2)"><div class="ico"><svg class="i"><use href="#music"/></svg></div><b>Nothing playing yet</b>Search a song, paste a YouTube link, or pick one below.<div class="row" style="justify-content:center;margin-top:var(--space-3);flex-wrap:wrap"><button class="btn sm">Lo-fi beats</button><button class="btn sm">Deep focus</button><button class="btn sm">Synthwave</button></div></div></div>
+      <div data-when="Search results" class="queue" style="max-height:none;padding-bottom:var(--space-3)">
+        <div class="ph" style="padding:0 var(--space-2) var(--space-1);font-size:var(--text-xs);color:var(--text-tertiary)">Results for “coding jazz”</div>
+        <div class="qi" style="background:var(--accent-subtle)"><span class="th" style="background:linear-gradient(135deg,#3e2723,#8d6e63)"></span><span class="t">Coffee Jazz for Coding — 3 hours</span><span class="d">3:02:11</span><button class="icon-btn" aria-label="Play now"><svg class="i sm"><use href="#play"/></svg></button><button class="icon-btn" aria-label="Add to queue"><svg class="i sm"><use href="#plus"/></svg></button></div>
+        <div class="qi"><span class="th" style="background:linear-gradient(135deg,#1a237e,#5c6bc0)"></span><span class="t">Late Night Jazz Lounge</span><span class="d">1:12:40</span><button class="icon-btn" aria-label="Play now"><svg class="i sm"><use href="#play"/></svg></button><button class="icon-btn" aria-label="Add to queue"><svg class="i sm"><use href="#plus"/></svg></button></div>
+        <div class="qi"><span class="th" style="background:linear-gradient(135deg,#004d40,#4db6ac)"></span><span class="t">Smooth Jazz Programming Mix</span><span class="d">58:03</span><button class="icon-btn" aria-label="Play now"><svg class="i sm"><use href="#play"/></svg></button><button class="icon-btn" aria-label="Add to queue"><svg class="i sm"><use href="#plus"/></svg></button></div>
+        <div style="padding:var(--space-2)"><button class="btn sm ghost">← Back to player</button></div>
+      </div>
+      <div data-when="Playing">
+      <div class="art"><span><svg class="i xs"><use href="#music"/></svg>Playing a YouTube playlist · 3 / 24</span></div>
+      <div class="info"><div class="row"><div style="flex:1;min-width:0"><b>lofi hip hop radio — beats to code to</b><span>Lofi Girl</span></div><button class="icon-btn" aria-label="Favorite" style="color:var(--danger)"><svg class="i"><use href="#heart"/></svg></button></div></div>
+      <div class="seek"><div class="track" role="slider" aria-label="Seek track position" aria-valuenow="38"><i></i></div><div class="times"><span>1:24</span><span>3:42</span></div></div>
+      <div class="transport">
+        <button class="icon-btn" aria-label="Previous song"><svg class="i"><use href="#skipb"/></svg></button>
+        <button class="play" aria-label="Pause"><svg class="i"><use href="#pause"/></svg></button>
+        <button class="icon-btn" aria-label="Next song"><svg class="i"><use href="#skipf"/></svg></button>
+      </div>
+      <div class="vol"><svg class="i sm"><use href="#vol"/></svg><input type="range" value="60" aria-label="Volume"><span class="mono" style="font-size:var(--text-xs);width:30px;text-align:right">60%</span></div>
+      <div class="tabs" role="tablist"><button role="tab" aria-selected="true">Up next</button><button role="tab" aria-selected="false">Favorites</button><button role="tab" aria-selected="false">Dim</button></div>
+      <div class="queue">
+        <div class="qi"><span class="th" style="background:linear-gradient(135deg,#0f2027,#2c5364)"></span><span class="t">Snowfall — øneheart, reidenshi</span><span class="d">3:05</span></div>
+        <div class="qi"><span class="th" style="background:linear-gradient(135deg,#42275a,#734b6d)"></span><span class="t">Coffee Shop Rain — Chillhop</span><span class="d">2:48</span></div>
+        <div class="qi"><span class="th" style="background:linear-gradient(135deg,#355c7d,#c06c84)"></span><span class="t">Late Night Commit — Kai Radio</span><span class="d">4:12</span></div>
+      </div>
+      </div>
+    </div>
+    <aside class="annot"><b>What changed</b><ul><li>Docked mini-player (not a full modal) so the terminal stays usable.</li><li>Clear hierarchy: search → art → title → seek → transport → volume → queue.</li><li>Dimming moved into a tab instead of a separate floating control.</li></ul></aside>
+  </section>
+
+  <!-- ============================== WORKSPACES ============================== -->
+  <section class="backdrop" data-modal="workspace" data-states="Saved list|Empty|Name taken|Confirm delete|Restore with running work" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ws-t">
+      <div class="m-head">
+        <div class="ico"><svg class="i"><use href="#layout"/></svg></div>
+        <div class="t"><h2 id="ws-t">Workspaces</h2><p class="sub">Save your tabs and split panes, then restore them in one click.</p></div>
+        <button class="icon-btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></button>
+      </div>
+      <div class="m-body stack">
+        <div class="field" data-unless="Name taken"><label for="wsn">Save current layout</label>
+          <div class="ws-create"><input id="wsn" class="input" placeholder="Workspace name, e.g. Frontend sprint" maxlength="80"><button class="btn primary"><svg class="i sm"><use href="#plus"/></svg>Save</button></div>
+          <p class="help">3 tabs · 2 panes will be saved, with their folders and shells. Scrollback, keystrokes and secrets are never saved.</p>
+        </div>
+        <div class="field invalid" data-when="Name taken"><label for="wsn2">Save current layout</label>
+          <div class="ws-create"><input id="wsn2" class="input" value="API + DB" aria-invalid="true" aria-describedby="wsn2-e"><button class="btn primary" disabled><svg class="i sm"><use href="#plus"/></svg>Save</button></div>
+          <p class="field-error" id="wsn2-e"><svg class="i xs"><use href="#alert"/></svg>A workspace called “API + DB” already exists.&nbsp;<a href="#" style="color:inherit;font-weight:600">Overwrite it</a>&nbsp;or pick another name.</p>
+        </div>
+        <div class="callout warn" data-when="Restore with running work" role="alert"><svg class="i"><use href="#alert"/></svg><div><b>Restore “API + DB”?</b>2 tabs have running commands (npm run dev, docker compose up). Restoring replaces your current tabs and stops them.<div class="row" style="margin-top:var(--space-2)"><button class="btn sm">Cancel</button><button class="btn sm">Open in new window instead</button><button class="btn sm danger">Stop and restore</button></div></div></div>
+        <div class="field" data-when="Empty"><span class="label">Saved workspaces</span>
+          <div class="list"><div class="empty"><div class="ico"><svg class="i"><use href="#layout"/></svg></div><b>No saved workspaces yet</b>Name your current layout above and press Save. You can restore it later in one click.</div></div>
+        </div>
+        <div class="field" data-unless="Empty"><span class="label">Saved workspaces <span class="muted">(3)</span></span>
+          <div class="list">
+            <div class="confirm-inline" data-when="Confirm delete" role="alertdialog" aria-label="Confirm delete"><svg class="i" style="color:var(--danger)"><use href="#trash"/></svg><div class="meta" style="flex:1"><b>Delete “Release checklist”?</b> <span class="help">This can't be undone.</span></div><button class="btn sm">Cancel</button><button class="btn sm danger">Delete</button></div>
+            <div class="li ws-active"><div class="ws-thumb" style="grid-template-columns:1fr 1fr"><i></i><i></i></div><div class="meta"><b>kai-terminal dev</b><span>3 tabs · restored 2 hours ago</span></div><span class="badge ok">Current</span><div class="actions"><button class="icon-btn" aria-label="Rename"><svg class="i sm"><use href="#pencil"/></svg></button><button class="icon-btn danger" aria-label="Delete"><svg class="i sm"><use href="#trash"/></svg></button></div></div>
+            <div class="li"><div class="ws-thumb" style="grid-template-columns:2fr 1fr;grid-template-rows:1fr 1fr"><i style="grid-row:span 2"></i><i></i><i></i></div><div class="meta"><b>API + DB</b><span>2 tabs · 3 panes · yesterday</span></div><div class="actions"><button class="icon-btn" aria-label="Rename"><svg class="i sm"><use href="#pencil"/></svg></button><button class="icon-btn danger" aria-label="Delete"><svg class="i sm"><use href="#trash"/></svg></button></div><button class="btn sm">Restore</button></div>
+            <div class="li" data-unless="Confirm delete"><div class="ws-thumb"><i></i></div><div class="meta"><b>Release checklist</b><span>1 tab · never restored</span></div><div class="actions"><button class="icon-btn" aria-label="Rename"><svg class="i sm"><use href="#pencil"/></svg></button><button class="icon-btn danger" aria-label="Delete" data-go-state="Confirm delete"><svg class="i sm"><use href="#trash"/></svg></button></div><button class="btn sm">Restore</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="m-foot">
+        <button class="btn ghost"><svg class="i sm"><use href="#plus"/></svg>New empty workspace</button>
+        <span class="spacer"></span>
+        <span class="hint"><span class="kbd">Enter</span> to save</span>
+      </div>
+    </div>
+    <aside class="annot"><b>What changed</b><ul><li>Save field with a preview of what will be stored.</li><li>Layout thumbnails, "Current" marker, relative times.</li><li>Rename/Delete are secondary icon actions; Restore is the main button.</li></ul></aside>
+  </section>
+
+  <!-- ============================== RENAME ============================== -->
+  <section class="backdrop" data-modal="rename" data-states="Valid|Empty name|Too long" hidden>
+    <div class="modal sm" role="dialog" aria-modal="true" aria-labelledby="rn-t">
+      <div class="m-head">
+        <div class="t"><h2 id="rn-t">Rename session</h2><p class="sub">Shown on the tab and in the window title.</p></div>
+        <button class="icon-btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></button>
+      </div>
+      <form class="m-body stack" onsubmit="return false">
+        <div class="field" data-when="Valid"><label for="rn">Session name</label><input id="rn" class="input" value="api-server" maxlength="40"><div class="row" style="justify-content:space-between"><p class="help">Leave empty to use the folder name again.</p><span class="help">10/40</span></div></div>
+        <div class="field" data-when="Empty name"><label for="rn2">Session name</label><input id="rn2" class="input" value="" placeholder="kai-terminal" maxlength="40"><div class="row" style="justify-content:space-between"><p class="help" style="color:var(--info)"><svg class="i xs" style="vertical-align:-2px"><use href="#info"/></svg> Will reset to the folder name: <b>kai-terminal</b></p><span class="help">0/40</span></div></div>
+        <div class="field invalid" data-when="Too long"><label for="rn3">Session name</label><input id="rn3" class="input" value="backend api server for staging deployment" aria-invalid="true"><div class="row" style="justify-content:space-between"><p class="field-error"><svg class="i xs"><use href="#alert"/></svg>Keep it under 40 characters so it fits on the tab.</p><span class="help" style="color:var(--danger)">41/40</span></div></div>
+      </form>
+      <div class="m-foot"><span class="hint"><span class="kbd">Enter</span> save · <span class="kbd">Esc</span> cancel</span><span class="spacer"></span><button class="btn">Cancel</button><button class="btn primary" data-when="Valid">Save</button><button class="btn primary" data-when="Empty name">Reset name</button><button class="btn primary" data-when="Too long" disabled>Save</button></div>
+    </div>
+  </section>
+
+  <!-- ============================== CLOSE CONFIRM ============================== -->
+  <section class="backdrop" data-modal="close" data-states="One tab|Whole window" hidden>
+    <div class="modal sm" role="alertdialog" aria-modal="true" aria-labelledby="cc-t" aria-describedby="cc-d">
+      <div class="m-head">
+        <div class="t"><h2 id="cc-t" data-when="One tab">Close tab with a running command?</h2><h2 data-when="Whole window">Close window? 3 commands are running</h2></div>
+      </div>
+      <div class="m-body stack" style="padding-top:0">
+        <p id="cc-d" style="margin:0;color:var(--text-secondary)" data-when="One tab">Closing <b>api-server</b> will stop this process:</p>
+        <pre class="code" style="padding:var(--space-2) var(--space-3)" data-when="One tab">npm run dev   <span class="muted">· running 42 min</span></pre>
+        <p style="margin:0;color:var(--text-secondary)" data-when="Whole window">These will be stopped:</p>
+        <div class="list" data-when="Whole window">
+          <div class="li"><span style="background:#3a96dd;width:8px;height:8px;border-radius:50%;flex:none"></span><div class="meta"><b>api-server</b><span class="mono">npm run dev · 42 min</span></div></div>
+          <div class="li"><span style="background:#13a10e;width:8px;height:8px;border-radius:50%;flex:none"></span><div class="meta"><b>db</b><span class="mono">docker compose up · 1 h</span></div></div>
+          <div class="li"><span style="background:#767676;width:8px;height:8px;border-radius:50%;flex:none"></span><div class="meta"><b>claude</b><span class="mono">kai claude · 12 min</span></div></div>
+        </div>
+        <p class="help" data-when="Whole window"><svg class="i xs" style="vertical-align:-2px"><use href="#info"/></svg> Tip: save this layout as a workspace first to reopen it later.</p>
+      </div>
+      <div class="m-foot"><label class="row help" style="cursor:pointer"><input type="checkbox"> Don't ask again</label><span class="spacer"></span><button class="btn" autofocus>Cancel</button><button class="btn danger" data-when="One tab">Close tab</button><button class="btn" data-when="Whole window">Save &amp; close</button><button class="btn danger" data-when="Whole window">Close window</button></div>
+    </div>
+    <aside class="annot"><b>What changed</b><ul><li>Warning icon + question-style title; shows exactly what will stop.</li><li>Cancel gets default focus; destructive action is labelled with the verb.</li></ul></aside>
+  </section>
+
+  <!-- ============================== SHELL PICKER ============================== -->
+  <section class="backdrop clear" data-modal="shell" data-states="Menu|Confirm restart|Shell missing" hidden>
+    <div class="popover" data-when="Confirm restart" style="top:42px;left:280px;width:320px;padding:var(--space-3)" role="alertdialog" aria-labelledby="sr-t">
+      <div class="row" style="align-items:flex-start;gap:var(--space-3)"><div class="ico" style="width:28px;height:28px;border-radius:var(--radius-sm);display:grid;place-items:center;background:var(--warning-bg);color:var(--warning);flex:none"><svg class="i sm"><use href="#refresh"/></svg></div><div><b id="sr-t">Restart this tab in Git Bash?</b><p class="help" style="margin-top:2px">PowerShell 7 and <span class="mono">npm run dev</span> will be stopped. The folder is kept.</p></div></div>
+      <div class="row" style="justify-content:flex-end;margin-top:var(--space-3)"><button class="btn sm">Cancel</button><button class="btn sm">Open in new tab</button><button class="btn sm primary" autofocus>Restart</button></div>
+    </div>
+    <div class="popover" data-unless="Confirm restart" style="top:42px;left:280px;width:280px" role="listbox" aria-label="Shell for this terminal">
+      <div class="ph">Open new tab with…</div>
+      <div class="menu-item" aria-selected="true"><svg class="i sm"><use href="#term"/></svg><span class="n">PowerShell 7 <small>pwsh.exe</small></span><span class="badge">Default</span></div>
+      <div class="menu-item"><svg class="i sm"><use href="#term"/></svg><span class="n">Windows PowerShell <small>powershell.exe</small></span><span class="kbd">2</span></div>
+      <div class="menu-item"><svg class="i sm"><use href="#term"/></svg><span class="n">Command Prompt <small>cmd.exe</small></span><span class="kbd">3</span></div>
+      <div class="menu-item"><svg class="i sm"><use href="#branch"/></svg><span class="n">Git Bash <small>bash.exe --login</small></span><span class="kbd">4</span></div>
+      <div class="menu-item" data-unless="Shell missing"><svg class="i sm"><use href="#monitor"/></svg><span class="n">WSL — Ubuntu 24.04 <small>wsl.exe -d Ubuntu</small></span><span class="kbd">5</span></div>
+      <div class="menu-item" data-when="Shell missing" aria-disabled="true" style="opacity:.6;cursor:default" title="wsl.exe not found"><svg class="i sm" style="color:var(--warning)"><use href="#alert"/></svg><span class="n">WSL — Ubuntu 24.04 <small style="color:var(--warning)">Not installed · run “wsl --install”</small></span><button class="icon-btn" aria-label="Copy install command" style="width:22px;height:22px"><svg class="i xs"><use href="#copy"/></svg></button></div>
+      <div class="menu-sep"></div>
+      <div class="menu-item"><svg class="i sm"><use href="#cog"/></svg><span class="n">Change default shell…</span></div>
+    </div>
+    <aside class="annot"><b>What changed</b><ul><li>Each shell shows its executable so duplicates are clear.</li><li>Default marked; number keys for quick pick; settings link at the end.</li></ul></aside>
+  </section>
+
+  <!-- ============================== TAB COLOR ============================== -->
+  <section class="backdrop clear" data-modal="color" data-states="Valid colour|Invalid hex|Low contrast" hidden>
+    <div class="popover" style="top:42px;left:30px;width:268px" role="dialog" aria-label="Tab colour">
+      <div class="ph">Tab colour</div>
+      <div class="swatches">
+        <button class="sw none" aria-label="No colour"></button>
+        <button class="sw" style="background:#0037da" aria-label="Blue"></button>
+        <button class="sw" style="background:#13a10e" aria-label="Green"></button>
+        <button class="sw" style="background:#c19c00" aria-label="Yellow"></button>
+        <button class="sw" style="background:#c50f1f" aria-label="Red"></button>
+        <button class="sw" style="background:#881798" aria-label="Purple"></button>
+        <button class="sw" style="background:#3a96dd" aria-label="Teal" aria-pressed="true"></button>
+        <button class="sw" style="background:#e5973c" aria-label="Orange"></button>
+      </div>
+      <div class="ph">Recent</div>
+      <div class="swatches"><button class="sw" style="background:#ff6b9d" aria-label="#ff6b9d"></button><button class="sw" style="background:#7c5cff" aria-label="#7c5cff"></button></div>
+      <div class="ph">Custom</div>
+      <div class="sv" aria-label="Saturation and brightness"><i></i></div>
+      <div class="hue" aria-label="Hue"><i></i></div>
+      <div class="row" data-when="Valid colour" style="padding:var(--space-3) var(--space-2) var(--space-2)"><span class="sw" style="background:#3a96dd;width:28px;height:28px;border-radius:var(--radius-sm)"></span><input class="input mono" value="#3A96DD" aria-label="Hex colour"><button class="btn sm primary">Apply</button></div>
+      <div data-when="Invalid hex" style="padding:var(--space-3) var(--space-2) var(--space-2)"><div class="row field invalid" style="flex-direction:row"><span class="sw none" style="width:28px;height:28px;border-radius:var(--radius-sm)"></span><input class="input mono" value="#3A96G" aria-label="Hex colour" aria-invalid="true"><button class="btn sm primary" disabled>Apply</button></div><p class="field-error" style="margin-top:6px"><svg class="i xs"><use href="#alert"/></svg>Use 6 hex digits, e.g. #3A96DD</p></div>
+      <div data-when="Low contrast" style="padding:var(--space-3) var(--space-2) var(--space-2)"><div class="row"><span class="sw" style="background:#141414;width:28px;height:28px;border-radius:var(--radius-sm);box-shadow:inset 0 0 0 1px var(--border-strong)"></span><input class="input mono" value="#141414" aria-label="Hex colour"><button class="btn sm primary">Apply</button></div><p class="help" style="margin-top:6px;color:var(--warning)"><svg class="i xs" style="vertical-align:-2px"><use href="#alert"/></svg> Very close to the tab background — it may be hard to see.</p></div>
+    </div>
+    <aside class="annot"><b>What changed</b><ul><li>Preset swatches first (most common), custom picker below.</li><li>"No colour" is an explicit option; selected swatch gets a ring.</li></ul></aside>
+  </section>
+
+  <!-- ============================== GIT STATUS ============================== -->
+  <section class="backdrop" data-modal="gitstatus" data-states="Has changes|Clean|Not a repo|Git missing" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="gs-t">
+      <div class="m-head">
+        <div class="ico"><svg class="i"><use href="#branch"/></svg></div>
+        <div class="t"><h2 id="gs-t">Git status</h2><p class="sub mono">C:\Users\suraj\learning\kai-terminal</p></div>
+        <button class="icon-btn" aria-label="Refresh"><svg class="i"><use href="#refresh"/></svg></button>
+        <button class="icon-btn" aria-label="Close"><svg class="i"><use href="#x"/></svg></button>
+      </div>
+      <div class="m-body stack" data-when="Clean"><div class="row"><span class="branch-pill"><svg class="i xs"><use href="#branch"/></svg>main</span><span class="muted">→ origin/main</span><span class="badge ok">↑0 ↓0</span></div><div class="empty"><div class="ico" style="background:var(--success-bg);color:var(--success)"><svg class="i"><use href="#check"/></svg></div><b>Working tree clean</b>Nothing to commit. Your branch is up to date with origin/main.</div></div>
+      <div class="m-body stack" data-when="Not a repo"><div class="empty"><div class="ico"><svg class="i"><use href="#branch"/></svg></div><b>This folder isn't a Git repository</b><span class="mono" style="font-size:var(--text-xs)">C:\Users\suraj\Downloads</span><div class="row" style="justify-content:center;margin-top:var(--space-3)"><button class="btn sm">Run git init here</button><button class="btn sm ghost">Change folder…</button></div></div></div>
+      <div class="m-body stack" data-when="Git missing"><div class="callout err"><svg class="i"><use href="#alert"/></svg><div><b>Git isn't installed or isn't on PATH</b>Install Git for Windows, then reopen this dialog.<div class="row" style="margin-top:var(--space-2)"><button class="btn sm"><svg class="i sm"><use href="#ext"/></svg>Download Git</button><button class="btn sm ghost"><svg class="i sm"><use href="#copy"/></svg>Copy “winget install Git.Git”</button></div></div></div></div>
+      <div class="m-body stack" data-when="Has changes">
+        <div class="row"><span class="branch-pill"><svg class="i xs"><use href="#branch"/></svg>main</span><span class="muted">→ origin/main</span><span class="badge ok">↑0 ↓0</span><span class="spacer" style="flex:1"></span><span class="help">5 changes</span></div>
+        <div class="git-tree">
+          <div class="h"><span>Staged</span><span>1</span></div>
+          <div class="git-file"><span class="st A">A</span>docs/mockups/modals.html</div>
+          <div class="h"><span>Changes</span><span>3</span></div>
+          <div class="git-file"><span class="st M">M</span>src/components/SettingsModal.tsx</div>
+          <div class="git-file"><span class="st M">M</span>src/styles/primitives/modal.css</div>
+          <div class="git-file"><span class="st D">D</span>src/styles/legacy.css</div>
+          <div class="h"><span>Untracked</span><span>1</span></div>
+          <div class="git-file"><span class="st U">U</span>notes/todo.md</div>
+        </div>
+      </div>
+      <div class="m-foot"><button class="btn" data-unless="Git missing|Not a repo"><svg class="i sm"><use href="#copy"/></svg>Copy</button><span class="spacer"></span><button class="btn" data-when="Has changes">Close</button><button class="btn primary" data-when="Has changes">Review changes</button><button class="btn primary" data-unless="Has changes">Close</button></div>
+    </div>
+    <aside class="annot"><b>What changed</b><ul><li>Parsed into Staged / Changes / Untracked with colour-coded status letters.</li><li>Branch + ahead/behind up top; leads directly into the diff review.</li></ul></aside>
+  </section>
+
+  <!-- ============================== GIT DIFF ============================== -->
+  <section class="backdrop" data-modal="gitdiff" data-states="Diff|Loading diff|Binary file|Confirm discard|Clean tree" hidden>
+    <div class="modal xl" role="dialog" aria-modal="true" aria-labelledby="gd-t">
+      <div class="m-head">
+        <div class="t"><h2 id="gd-t">Review changes</h2><p class="sub"><span class="mono">main</span> · 5 files · <span style="color:var(--success)">+128</span> <span style="color:var(--danger)">−41</span></p></div>
+        <button class="btn sm ghost" title="Reload the list of changed files (e.g. after editing files outside Kai)"><svg class="i sm"><use href="#refresh"/></svg>Refresh</button>
+        <button class="icon-btn" aria-label="Close" title="Close (Esc)"><svg class="i"><use href="#x"/></svg></button>
+      </div>
+      <div class="m-body" data-when="Clean tree" style="display:grid;place-items:center;border-top:1px solid var(--border-subtle)"><div class="empty"><div class="ico" style="background:var(--success-bg);color:var(--success)"><svg class="i"><use href="#check"/></svg></div><b>Working tree clean</b>No changes to review on <span class="mono">main</span>.<div style="margin-top:var(--space-3)"><button class="btn sm"><svg class="i sm"><use href="#refresh"/></svg>Refresh</button></div></div></div>
+      <div class="diff-layout" data-unless="Clean tree" style="border-top:1px solid var(--border-subtle)">
+        <div class="diff-files">
+          <div class="tools"><div class="input-wrap"><svg class="i sm"><use href="#search"/></svg><input class="input" placeholder="Filter changed files…" aria-label="Filter changed files"></div></div>
+          <div class="scroll" role="listbox">
+            <div class="grp-h">Staged <span class="count">1</span><button class="icon-btn" aria-label="Unstage all" title="Unstage all"><svg class="i xs"><use href="#minus"/></svg></button></div>
+            <div class="dfile"><span class="st A">A</span><span class="n">modals.html<small>docs/mockups</small></span><span class="stat"><span class="a">+96</span></span><span class="actions"><button class="icon-btn" aria-label="Unstage"><svg class="i xs"><use href="#minus"/></svg></button></span></div>
+            <div class="grp-h">Changes <span class="count">3</span><button class="icon-btn" aria-label="Stage all" title="Stage all"><svg class="i xs"><use href="#plus"/></svg></button></div>
+            <div class="dfile" aria-selected="true"><span class="st M">M</span><span class="n">SettingsModal.tsx<small>src/components</small></span><span class="stat"><span class="a">+24</span> <span class="r">−9</span></span><span class="actions"><button class="icon-btn" aria-label="Discard"><svg class="i xs"><use href="#undo"/></svg></button><button class="icon-btn" aria-label="Stage"><svg class="i xs"><use href="#plus"/></svg></button></span></div>
+            <div class="dfile"><span class="st M">M</span><span class="n">modal.css<small>src/styles/primitives</small></span><span class="stat"><span class="a">+8</span> <span class="r">−4</span></span><span class="actions"><button class="icon-btn" aria-label="Discard"><svg class="i xs"><use href="#undo"/></svg></button><button class="icon-btn" aria-label="Stage"><svg class="i xs"><use href="#plus"/></svg></button></span></div>
+            <div class="dfile"><span class="st D">D</span><span class="n">legacy.css<small>src/styles</small></span><span class="stat"><span class="r">−28</span></span><span class="actions"><button class="icon-btn" aria-label="Discard"><svg class="i xs"><use href="#undo"/></svg></button><button class="icon-btn" aria-label="Stage"><svg class="i xs"><use href="#plus"/></svg></button></span></div>
+            <div class="grp-h">Untracked <span class="count">1</span></div>
+            <div class="dfile"><span class="st U">U</span><span class="n">todo.md<small>notes</small></span><span class="stat"><span class="a">+12</span></span><span class="actions"><button class="icon-btn danger" aria-label="Delete file"><svg class="i xs"><use href="#trash"/></svg></button><button class="icon-btn" aria-label="Track"><svg class="i xs"><use href="#plus"/></svg></button></span></div>
+          </div>
+        </div>
+        <div class="diff-pane">
+          <div class="bar">
+            <span class="st M">M</span><span class="path">src/components/SettingsModal.tsx</span>
+            <div class="seg" role="group" aria-label="Diff view"><button aria-pressed="true"><svg class="i xs"><use href="#rows"/></svg>Unified</button><button aria-pressed="false"><svg class="i xs"><use href="#split"/></svg>Split</button></div>
+            <button class="btn sm danger-ghost" data-go-state="Confirm discard"><svg class="i xs"><use href="#undo"/></svg>Discard</button>
+            <button class="btn sm primary"><svg class="i xs"><use href="#plus"/></svg>Stage file</button>
+          </div>
+          <div class="confirm-inline" data-when="Confirm discard" role="alertdialog" aria-label="Confirm discard"><svg class="i" style="color:var(--danger)"><use href="#alert"/></svg><div class="meta" style="flex:1"><b>Discard 24 added and 9 removed lines?</b> <span class="help">Your edits to SettingsModal.tsx will be lost. This can't be undone.</span></div><button class="btn sm" autofocus>Cancel</button><button class="btn sm danger">Discard changes</button></div>
+          <div class="diff-body" data-when="Loading diff" style="padding:var(--space-4);display:flex;flex-direction:column;gap:8px"><div class="row" style="color:var(--text-secondary);font-family:var(--font-sans);margin-bottom:4px"><span class="spinner"></span>Loading diff…</div><div class="skel" style="height:14px;width:70%"></div><div class="skel" style="height:14px;width:55%"></div><div class="skel" style="height:14px;width:82%"></div><div class="skel" style="height:14px;width:40%"></div><div class="skel" style="height:14px;width:66%"></div></div>
+          <div class="diff-body" data-when="Binary file" style="display:grid;place-items:center"><div class="empty" style="font-family:var(--font-sans)"><div class="ico"><svg class="i"><use href="#file"/></svg></div><b>Binary file — no text diff</b>logo.png · 14.2 KB → 11.8 KB<div style="margin-top:var(--space-3)"><button class="btn sm"><svg class="i sm"><use href="#ext"/></svg>Open file</button></div></div></div>
+          <div class="diff-body" role="region" aria-label="Diff contents" data-when="Diff|Confirm discard">
+            <div class="hunk">@@ -212,11 +212,18 @@ export function SettingsModal()</div>
+            <div class="dl"><span class="ln">212</span><span class="ln">212</span><span class="s"> </span><span>  return (</span></div>
+            <div class="dl del"><span class="ln">213</span><span class="ln"></span><span class="s">−</span><span>    &lt;div className="modal-backdrop" onClick={onClose}&gt;</span></div>
+            <div class="dl add"><span class="ln"></span><span class="ln">213</span><span class="s">+</span><span>    &lt;Dialog open onClose={onClose} title="Settings"</span></div>
+            <div class="dl add"><span class="ln"></span><span class="ln">214</span><span class="s">+</span><span>      className="settings-modal" footer={&lt;SettingsFooter /&gt;}&gt;</span></div>
+            <div class="dl"><span class="ln">214</span><span class="ln">215</span><span class="s"> </span><span>      &lt;div className="settings-layout"&gt;</span></div>
+            <div class="dl del"><span class="ln">215</span><span class="ln"></span><span class="s">−</span><span>        &lt;div className="settings-tabs"&gt;</span></div>
+            <div class="dl add"><span class="ln"></span><span class="ln">216</span><span class="s">+</span><span>        &lt;SettingsNav sections={SECTIONS} active={tab}</span></div>
+            <div class="dl add"><span class="ln"></span><span class="ln">217</span><span class="s">+</span><span>          onSelect={setTab} query={query} /&gt;</span></div>
+            <div class="dl"><span class="ln">216</span><span class="ln">218</span><span class="s"> </span><span>        {renderSection(tab)}</span></div>
+            <div class="dl"><span class="ln">217</span><span class="ln">219</span><span class="s"> </span><span>      &lt;/div&gt;</span></div>
+            <div class="hunk">@@ -540,6 +547,8 @@ function FontSection()</div>
+            <div class="dl"><span class="ln">540</span><span class="ln">547</span><span class="s"> </span><span>  const preview = useFontPreview(family);</span></div>
+            <div class="dl add"><span class="ln"></span><span class="ln">548</span><span class="s">+</span><span>  // Show ligatures + ambiguous glyphs so users can judge readability</span></div>
+            <div class="dl add"><span class="ln"></span><span class="ln">549</span><span class="s">+</span><span>  const sample = 'const kai = () =&gt; "0O 1lI {} != =&gt;"';</span></div>
+            <div class="dl"><span class="ln">541</span><span class="ln">550</span><span class="s"> </span><span>  return &lt;FontPreview family={family} /&gt;;</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <aside class="annot"><b>What changed</b><ul><li>File list grouped by Staged / Changes / Untracked with +/− counts.</li><li>Per-file actions appear on hover; group-level Stage/Unstage all.</li><li>Diff toolbar holds view toggle + primary file actions.</li></ul></aside>
+  </section>
+</main>
+
+<script>
+(function () {
+  var navs = document.querySelectorAll("button.nav");
+  var modals = document.querySelectorAll("[data-modal]");
+  var bar = document.getElementById("state-bar");
+  var params = new URLSearchParams(location.search);
+  var embedded = params.has("embed");
+  if (embedded) document.body.classList.add("embed");
+  var current = null;
+
+  // Each modal lists its states in data-states="A|B|C". Inside it, data-when="A|B"
+  // shows an element only in those states; data-unless="A" hides it in those states.
+  function applyState(modal, state) {
+    modal.dataset.state = state;
+    modal.querySelectorAll("[data-when],[data-unless]").forEach(function (el) {
+      var w = el.getAttribute("data-when"), u = el.getAttribute("data-unless");
+      var vis = true;
+      if (w !== null) vis = w.split("|").indexOf(state) !== -1;
+      if (u !== null && u.split("|").indexOf(state) !== -1) vis = false;
+      el.hidden = !vis;
+    });
+    bar.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-pressed", String(b.textContent === state)); });
+    if (embedded) try { parent.postMessage({ kaiState: state }, "*"); } catch (e) {}
+  }
+  function show(id, state) {
+    var modal = document.querySelector('[data-modal="' + id + '"]');
+    if (!modal) return;
+    current = modal;
+    modals.forEach(function (m) { m.hidden = m !== modal; });
+    navs.forEach(function (n) { n.setAttribute("aria-current", String(n.dataset.show === id)); });
+    if (!embedded) try { localStorage.setItem("kai-mock-modal", id); } catch (e) {}
+    bar.innerHTML = "";
+    var states = (modal.dataset.states || "").split("|").filter(Boolean);
+    if (states.length) {
+      var lab = document.createElement("span"); lab.textContent = "State:"; bar.appendChild(lab);
+      states.forEach(function (s) {
+        var b = document.createElement("button"); b.type = "button"; b.textContent = s;
+        b.addEventListener("click", function () { applyState(modal, s); });
+        bar.appendChild(b);
+      });
+      applyState(modal, states.indexOf(state) !== -1 ? state : states[0]);
+    }
+  }
+  navs.forEach(function (n) { n.addEventListener("click", function () { show(n.dataset.show); }); });
+  var start = params.get("m") || "settings";
+  if (!params.get("m")) try { start = localStorage.getItem("kai-mock-modal") || start; } catch (e) {}
+  show(start, params.get("s"));
+  window.addEventListener("message", function (e) {
+    if (e.data && e.data.kaiShow) show(e.data.kaiShow, e.data.state);
+  });
+
+  // Buttons that jump to a state (e.g. Discard -> confirm) or a settings tab.
+  document.addEventListener("click", function (e) {
+    var go = e.target.closest("[data-go-state]");
+    if (go && current) applyState(current, go.getAttribute("data-go-state"));
+    var gt = e.target.closest("[data-goto-tab]");
+    if (gt) { var t = document.querySelector('[data-tab="' + gt.getAttribute("data-goto-tab") + '"]'); if (t) t.click(); }
+  });
+
+  // Close behaviour preview: Esc or a backdrop click dims the modal and offers to reopen.
+  function closePreview() {
+    if (!current || current.querySelector(".closed-note")) return;
+    var note = document.createElement("div");
+    note.className = "toast closed-note"; note.setAttribute("role", "status");
+    note.innerHTML = 'Closed — focus returns to the terminal. <button class="btn sm" type="button">Reopen</button>';
+    note.querySelector("button").addEventListener("click", function (ev) { ev.stopPropagation(); current.style.visibility = ""; note.remove(); });
+    current.appendChild(note);
+    current.style.visibility = "hidden"; note.style.visibility = "visible";
+  }
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") closePreview(); });
+  modals.forEach(function (m) {
+    // Close on a backdrop click only when the press ALSO started on the backdrop, so
+    // dragging or selecting inside the dialog and releasing outside never closes it
+    // (same rule as AiCliPanel's pressedBackdrop).
+    var pressedBackdrop = false;
+    m.addEventListener("pointerdown", function (e) { pressedBackdrop = e.target === m; });
+    m.addEventListener("click", function (e) {
+      var ok = pressedBackdrop && e.target === m && !m.classList.contains("clear");
+      pressedBackdrop = false;
+      if (ok) closePreview();
+    });
+    m.querySelectorAll('.icon-btn[aria-label="Close"], .icon-btn[aria-label="Close and reset player"]').forEach(function (b) { b.addEventListener("click", closePreview); });
+  });
+
+  // Generic tabs
+  document.querySelectorAll("[data-tabs]").forEach(function (root) {
+    var tabs = root.querySelectorAll('[role="tab"][data-tab]');
+    tabs.forEach(function (t) {
+      t.addEventListener("click", function () {
+        tabs.forEach(function (o) {
+          var on = o === t;
+          o.setAttribute("aria-selected", String(on));
+          var p = document.getElementById(o.dataset.tab);
+          if (p) p.hidden = !on;
+        });
+      });
+    });
+  });
+
+  // Small interactive niceties
+  document.querySelectorAll(".switch").forEach(function (s) {
+    s.addEventListener("click", function () { s.setAttribute("aria-checked", String(s.getAttribute("aria-checked") !== "true")); });
+  });
+  document.querySelectorAll(".seg").forEach(function (g) {
+    var bs = g.querySelectorAll("button");
+    bs.forEach(function (b) {
+      b.addEventListener("click", function () {
+        var attr = b.hasAttribute("aria-pressed") ? "aria-pressed" : "aria-selected";
+        bs.forEach(function (o) { o.setAttribute(attr, String(o === b)); });
+      });
+    });
+  });
+  document.querySelectorAll(".theme-card").forEach(function (c, _, all) {
+    c.addEventListener("click", function () { all.forEach(function (o) { o.setAttribute("aria-pressed", String(o === c)); }); });
+  });
+  document.querySelectorAll(".sw").forEach(function (c) {
+    c.addEventListener("click", function () { document.querySelectorAll(".sw").forEach(function (o) { o.removeAttribute("aria-pressed"); }); c.setAttribute("aria-pressed", "true"); });
+  });
+  document.querySelectorAll(".dfile").forEach(function (f, _, all) {
+    f.addEventListener("click", function () { all.forEach(function (o) { o.setAttribute("aria-selected", String(o === f)); }); });
+  });
+  document.querySelectorAll("input[type=range]").forEach(function (r) {
+    var out = r.parentElement.querySelector("output");
+    if (!out) return;
+    var unit = out.textContent.replace(/[\d.]/g, "");
+    r.addEventListener("input", function () { out.textContent = r.value + unit; });
+  });
+
+  // Theme switch (?theme=light when embedded in the comparison page)
+  if (params.get("theme") === "light") document.documentElement.setAttribute("data-theme", "light");
+  window.addEventListener("message", function (e) {
+    if (e.data && e.data.kaiTheme) {
+      if (e.data.kaiTheme === "light") document.documentElement.setAttribute("data-theme", "light");
+      else document.documentElement.removeAttribute("data-theme");
+    }
+  });
+  document.querySelectorAll("[data-theme-set]").forEach(function (b, _, all) {
+    b.addEventListener("click", function () {
+      var t = b.dataset.themeSet;
+      if (t === "light") document.documentElement.setAttribute("data-theme", "light");
+      else document.documentElement.removeAttribute("data-theme");
+      all.forEach(function (o) { o.setAttribute("aria-pressed", String(o === b)); });
+    });
+  });
+})();
+</script>
+<!--DRAG-->
+<script>
+/* Draggable large dialogs: same behaviour as src/hooks/useDraggableDialog.ts.
+   - Drag the header (not its buttons/inputs) to move; it always stays inside its area.
+   - Resize from the bottom-right corner (CSS resize).
+   - Double-click the header to put it back in the middle at its usual size.
+   - Keyboard: focus the header, then Alt+arrows (Alt+Shift for bigger steps).
+   - Placement is remembered per dialog. Nothing moves at phone width. */
+function kaiMakeDraggable(dialog, handle, storageKey) {
+  if (!dialog || !handle || dialog.dataset.draggable) return;
+  dialog.dataset.draggable = "1";
+  if (window.matchMedia && window.matchMedia("(max-width: 600px)").matches) return;
+  var EDGE = 8;
+  var saved = null;
+  try { saved = JSON.parse(localStorage.getItem(storageKey) || "null"); } catch (e) {}
+  var x = saved && isFinite(saved.x) ? saved.x : 0;
+  var y = saved && isFinite(saved.y) ? saved.y : 0;
+  if (saved && saved.width) dialog.style.width = saved.width;
+  if (saved && saved.height) dialog.style.height = saved.height;
+
+  dialog.classList.add("is-movable");
+  handle.classList.add("is-drag-handle");
+  handle.tabIndex = 0;
+  handle.title = "Drag to move · double-click to reset";
+  handle.setAttribute("aria-description", "Alt and the arrow keys move this window. Double-click to put it back.");
+
+  var shownX = 0, shownY = 0;
+  function place() { dialog.style.translate = x || y ? x + "px " + y + "px" : ""; shownX = x; shownY = y; }
+  function area() {
+    var b = dialog.closest(".modal-backdrop, .backdrop");
+    return b ? b.getBoundingClientRect() : { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+  }
+  function clamp() {
+    if (!dialog.offsetParent) return; // hidden: keep the saved offset as is
+    var r = dialog.getBoundingClientRect(), a = area();
+    var w = dialog.offsetWidth || r.width, h = dialog.offsetHeight || r.height;
+    var left = r.left - (w - r.width) / 2 - shownX, top = r.top - (h - r.height) / 2 - shownY;
+    function fit(v, start, size, lo, hi) { return Math.max(Math.min(v, hi - EDGE - size - start), lo + EDGE - start); }
+    x = fit(x, left, w, a.left, a.right);
+    y = fit(y, top, h, a.top, a.bottom);
+  }
+  function save() {
+    try {
+      var p = { x: x, y: y, width: dialog.style.width || undefined, height: dialog.style.height || undefined };
+      if (!p.x && !p.y && !p.width && !p.height) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, JSON.stringify(p));
+    } catch (e) {}
+  }
+  var skip = "button, a, input, select, textarea";
+  var start = null;
+  handle.addEventListener("pointerdown", function (e) {
+    if (e.button !== 0 || e.target.closest(skip)) return;
+    start = { px: e.clientX, py: e.clientY, x: x, y: y, id: e.pointerId };
+    handle.setPointerCapture(e.pointerId);
+    dialog.classList.add("is-dragging");
+  });
+  handle.addEventListener("pointermove", function (e) {
+    if (!start || e.pointerId !== start.id) return;
+    x = start.x + e.clientX - start.px; y = start.y + e.clientY - start.py;
+    clamp(); place();
+  });
+  function up(e) {
+    if (!start || e.pointerId !== start.id) return;
+    start = null; dialog.classList.remove("is-dragging"); save();
+  }
+  handle.addEventListener("pointerup", up);
+  handle.addEventListener("pointercancel", up);
+  // Double-click anywhere on the header (title, subtitle, icon, empty space — not a
+  // button or field): back to the original centred spot and the usual size, with a
+  // short glide so the user sees where it went. Also cancels any drag in progress.
+  var resetTimer = 0;
+  handle.addEventListener("dblclick", function (e) {
+    if (e.target.closest(skip)) return;
+    e.preventDefault();
+    start = null;
+    dialog.classList.remove("is-dragging");
+    dialog.classList.add("is-resetting");
+    clearTimeout(resetTimer);
+    resetTimer = setTimeout(function () { dialog.classList.remove("is-resetting"); }, 260);
+    x = 0; y = 0; dialog.style.width = ""; dialog.style.height = ""; place(); save();
+  });
+  // A double-click must not select the title text.
+  handle.addEventListener("mousedown", function (e) { if (e.detail > 1 && !e.target.closest(skip)) e.preventDefault(); });
+  handle.addEventListener("keydown", function (e) {
+    if (!e.altKey || e.target !== handle) return;
+    var s = e.shiftKey ? 64 : 16;
+    var d = { ArrowLeft: [-s, 0], ArrowRight: [s, 0], ArrowUp: [0, -s], ArrowDown: [0, s] }[e.key];
+    if (!d) return;
+    e.preventDefault(); x += d[0]; y += d[1]; clamp(); place(); save();
+  });
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(function () {
+      if (start || dialog.classList.contains("is-resetting")) return;
+      clamp(); place();
+      if (dialog.style.width || dialog.style.height) save();
+    }).observe(dialog);
+  }
+  window.addEventListener("resize", function () { clamp(); place(); });
+  place();
+}
+
+document.querySelectorAll(".modal.xl").forEach(function (d) {
+  var id = d.closest("[data-modal]").getAttribute("data-modal");
+  kaiMakeDraggable(d, d.querySelector(".m-head"), "kai.mock.placement." + id);
+});
+</script>
+<!--/DRAG-->
+</body>
+</html>

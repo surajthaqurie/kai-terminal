@@ -4,7 +4,7 @@ import { X, Plus, ChevronDown, LoaderCircle, CircleAlert, CircleSlash } from "lu
 import { TAB_COLORS, tabColorName, tabColorValue } from "../theme/registry";
 import { PopupMenu, type MenuEntry } from "./PopupMenu";
 import { KaiMark } from "./KaiMark";
-import { TabColorPicker, rememberTabColor } from "./TabColorPicker";
+import { TabColorPicker } from "./TabColorPicker";
 import { WindowControls } from "./WindowControls";
 import { isTauriAvailable } from "../services/ptyService";
 import { terminalWindowName } from "../services/terminalWindows";
@@ -61,6 +61,9 @@ const NO_WINDOWS: readonly string[] = [];
 
 /** Stored tab colour values (hex keys kept for saved sessions); painted per theme. */
 export const TAB_COLOR_PRESETS: ReadonlyArray<string> = TAB_COLORS.map((c) => c.key);
+
+/** Where the custom picker starts when the tab has no custom colour yet (Kai blue). */
+const DEFAULT_CUSTOM_COLOR = "#89b4fa";
 
 /** Plain words for each session state, shown in the tab tooltip. */
 const STATUS_TEXT: Record<SessionStatus, string> = {
@@ -626,13 +629,12 @@ export const TabBar: FC<TabBarProps> = ({
   const menuTab = menu ? tabs.find((t) => t.id === menu.tabId) : undefined;
   /** A colour picked with the picker rather than one of the presets. */
   const customColor = !!menuTab?.color && !TAB_COLOR_PRESETS.includes(menuTab.color.toLowerCase());
-  /** The colour on the Custom button: the one being tried, else the tab's current colour. */
-  const dotColor =
-    pickerOpen && previewColor
-      ? previewColor
-      : menuTab?.color
-        ? tabColorValue(menuTab.color)
-        : undefined;
+  /** The colour on the Custom swatch: the one being dragged, the tab's custom colour, else Kai blue. */
+  const customFill =
+    (pickerOpen && previewColor) ||
+    (customColor && menuTab?.color ? menuTab.color : DEFAULT_CUSTOM_COLOR);
+  /** What the menu head shows: the colour being dragged, else the tab's colour. */
+  const shownMenuColor = (pickerOpen && previewColor) || menuTab?.color;
   const menuIndex = menuTab ? tabs.findIndex((t) => t.id === menuTab.id) : -1;
 
   return (
@@ -838,16 +840,15 @@ export const TabBar: FC<TabBarProps> = ({
             <div className="tab-menu-row-head">
               <span className="tab-menu-label">Color</span>
               <span className="tab-color-current">
-                {pickerOpen ? (
-                  "Choosing…"
-                ) : menuTab.color ? (
+                {shownMenuColor ? (
                   <>
                     <i
                       className="tab-color-dot"
-                      style={{ backgroundColor: tabColorValue(menuTab.color) }}
+                      style={{ backgroundColor: tabColorValue(shownMenuColor) }}
                     />
-                    {tabColorName(menuTab.color)}
-                    {customColor && ` ${menuTab.color}`}
+                    {tabColorName(shownMenuColor)}
+                    {!TAB_COLOR_PRESETS.includes(shownMenuColor.toLowerCase()) &&
+                      ` ${shownMenuColor}`}
                   </>
                 ) : (
                   "Default"
@@ -884,10 +885,10 @@ export const TabBar: FC<TabBarProps> = ({
             </div>
             <button
               type="button"
-              className={`tab-color-custom${customColor ? " selected" : ""}${
-                pickerOpen ? " expanded" : ""
-              }`}
-              title={customColor ? `Custom (${menuTab.color})` : "Pick a custom color"}
+              className={`tab-color-swatch tab-color-custom${customColor ? " selected" : ""}`}
+              title={
+                customColor ? `Custom (${menuTab.color}): pick any colour` : "Pick a custom colour"
+              }
               aria-label="Custom tab color"
               aria-pressed={customColor}
               aria-expanded={pickerOpen}
@@ -897,26 +898,21 @@ export const TabBar: FC<TabBarProps> = ({
               }}
             >
               <span
-                className="tab-color-dot"
+                className="tab-color-custom-fill"
                 aria-hidden="true"
-                style={dotColor ? { backgroundColor: dotColor } : undefined}
+                style={{ backgroundColor: customFill }}
               />
-              Custom
             </button>
             {pickerOpen && (
               <TabColorPicker
-                initial={customColor && menuTab.color ? menuTab.color : "#89b4fa"}
+                initial={customColor && menuTab.color ? menuTab.color : DEFAULT_CUSTOM_COLOR}
                 draggingRef={pickerDragging}
                 onPreview={setPreviewColor}
-                onCancel={() => {
-                  setPickerOpen(false);
+                onChange={(hex) => {
                   setPreviewColor(null);
-                }}
-                onApply={(hex) => {
-                  rememberTabColor(hex);
                   onSetTabColor?.(menuTab.id, hex);
-                  setMenu(null);
                 }}
+                onDone={() => setMenu(null)}
               />
             )}
           </div>

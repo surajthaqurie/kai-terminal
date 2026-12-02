@@ -1,6 +1,7 @@
-import { FC, useCallback, useEffect, useRef, useState } from "react";
+import { FC, useCallback, useEffect, useState } from "react";
 import { useModalBehavior } from "../hooks/useModalBehavior";
 import { useDraggableDialog } from "../hooks/useDraggableDialog";
+import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import {
   X,
   Plus,
@@ -62,7 +63,7 @@ export const AiCliPanel: FC<AiCliPanelProps> = ({
   useDraggableDialog(dialogRef, "kai.aiCliPanel.placement", isOpen);
   // Close on a click on the backdrop only when the press started there too, so
   // ending a drag or a resize outside the window never closes it.
-  const pressedBackdrop = useRef(false);
+  const backdrop = useBackdropDismiss(onClose);
   const sharedUnread = totalUnread(useUnreadByDevice());
   const sharing = useSharingStatus();
   const [activeTab, setActiveTab] = useState<AiCliTab>(initialTab);
@@ -213,13 +214,7 @@ export const AiCliPanel: FC<AiCliPanelProps> = ({
   return (
     <div
       className="modal-backdrop"
-      onPointerDown={(e) => {
-        pressedBackdrop.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        if (pressedBackdrop.current && e.target === e.currentTarget) onClose();
-        pressedBackdrop.current = false;
-      }}
+      {...backdrop}
       role="dialog"
       aria-modal="true"
       aria-label="AI CLI providers"

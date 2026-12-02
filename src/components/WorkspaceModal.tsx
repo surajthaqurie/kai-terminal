@@ -1,5 +1,7 @@
 import { FC, useState, useEffect } from "react";
 import { ESCAPE_OWNER_ATTR, useModalBehavior } from "../hooks/useModalBehavior";
+import { useDraggableDialog } from "../hooks/useDraggableDialog";
+import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { X, Plus, Trash2, Edit3, Play, Bookmark } from "lucide-react";
 import {
   MAX_TABS_PER_WORKSPACE,
@@ -31,6 +33,9 @@ export const WorkspaceModal: FC<WorkspaceModalProps> = ({
   onLoadWorkspace,
 }) => {
   const dialogRef = useModalBehavior(isOpen, onClose);
+  // Move it by its header, resize it from its corner, double-click to re-centre.
+  useDraggableDialog(dialogRef, "kai.workspaces.placement", isOpen);
+  const backdrop = useBackdropDismiss(onClose);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [newWsName, setNewWsName] = useState("");
   const [saveName, setSaveName] = useState("");
@@ -136,7 +141,7 @@ export const WorkspaceModal: FC<WorkspaceModalProps> = ({
   return (
     <div
       className="modal-backdrop"
-      onClick={onClose}
+      {...backdrop}
       role="dialog"
       aria-modal="true"
       aria-label="Named Workspaces"

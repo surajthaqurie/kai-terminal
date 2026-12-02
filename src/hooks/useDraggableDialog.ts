@@ -10,6 +10,10 @@ interface Placement {
 const NARROW = "(max-width: 600px)";
 /** Gap kept between the dialog and the window's edges. */
 const EDGE_PX = 8;
+/** Length of the glide back to the centre on a header double-click (see `.is-resetting`). */
+const RESET_MS = 240;
+/** Header parts that keep their own pointer behaviour (never start a drag or a reset). */
+const INTERACTIVE = "button, a, input, select, textarea, [contenteditable]";
 
 function readPlacement(key: string): Placement | null {
   try {
@@ -42,7 +46,8 @@ function savePlacement(key: string, p: Placement): void {
  * - Drag the header (not its buttons) to move it; it always stays fully
  *   inside the window (or, if larger, with its header on screen).
  * - Resize from the bottom-right corner (CSS `resize`, see `.is-movable`).
- * - Double-click the header to put it back in the middle at its usual size.
+ * - Double-click the header (anywhere but its buttons and fields) to put it back
+ *   in the middle at its usual size, with a short glide; the spot is forgotten.
  * - Keyboard: focus the header, then Alt+arrows (Alt+Shift for bigger steps).
  *
  * The offset uses the CSS `translate` property, so an opening `transform`
@@ -118,8 +123,9 @@ export function useDraggableDialog(
     if (saved && (x !== saved.x || y !== saved.y)) save();
 
     let start: { px: number; py: number; x: number; y: number; id: number } | null = null;
+    let resetTimer: ReturnType<typeof setTimeout> | undefined;
     const onDown = (e: PointerEvent) => {
-      if (e.button !== 0 || (e.target as HTMLElement).closest("button, a, input, select")) return;
+      if (e.button !== 0 || (e.target as HTMLElement).closest(INTERACTIVE)) return;
       start = { px: e.clientX, py: e.clientY, x, y, id: e.pointerId };
       handle.setPointerCapture(e.pointerId);
       dialog.classList.add("is-dragging");
@@ -138,13 +144,32 @@ export function useDraggableDialog(
       save();
     };
     const onDouble = (e: MouseEvent) => {
-      if ((e.target as HTMLElement).closest("button, a, input, select")) return;
+      if ((e.target as HTMLElement).closest(INTERACTIVE)) return;
+      e.preventDefault();
+      // A double-click also ends any drag the first press started.
+      if (start) {
+        try {
+          handle.releasePointerCapture(start.id);
+        } catch {
+          // Already released.
+        }
+        start = null;
+        dialog.classList.remove("is-dragging");
+      }
+      // Glide home (CSS `.is-resetting`; instant with reduced motion).
+      dialog.classList.add("is-resetting");
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => dialog.classList.remove("is-resetting"), RESET_MS);
       x = 0;
       y = 0;
       dialog.style.width = "";
       dialog.style.height = "";
       place();
       save();
+    };
+    // The second press of a double-click would select the title text: keep it unselected.
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.detail > 1 && !(e.target as HTMLElement).closest(INTERACTIVE)) e.preventDefault();
     };
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.target !== handle) return;
@@ -169,7 +194,8 @@ export function useDraggableDialog(
       typeof ResizeObserver === "undefined"
         ? null
         : new ResizeObserver(() => {
-            if (start) return;
+            // Mid-drag the move handler clamps; mid-reset the size is going back to normal.
+            if (start || dialog.classList.contains("is-resetting")) return;
             clamp();
             place();
             if (dialog.style.width || dialog.style.height) save();
@@ -184,10 +210,14 @@ export function useDraggableDialog(
     handle.addEventListener("pointerup", onUp);
     handle.addEventListener("pointercancel", onUp);
     handle.addEventListener("dblclick", onDouble);
+    handle.addEventListener("mousedown", onMouseDown);
     handle.addEventListener("keydown", onKey);
     window.addEventListener("resize", onWindowResize);
     resized?.observe(dialog);
     return () => {
+      clearTimeout(resetTimer);
+      dialog.classList.remove("is-resetting", "is-dragging");
+      handle.removeEventListener("mousedown", onMouseDown);
       handle.removeEventListener("pointerdown", onDown);
       handle.removeEventListener("pointermove", onMove);
       handle.removeEventListener("pointerup", onUp);

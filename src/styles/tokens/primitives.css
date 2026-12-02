@@ -49,6 +49,11 @@
   --z-pinned: 2100; /* open / pinned music player, above dialogs */
   --z-toast: 2200; /* toasts and popovers above everything */
 
+  /* ——— Large dialogs (Settings, AI CLI providers, Git changes) share one size,
+     so they open in the same place and line up when switching between them. ——— */
+  --dialog-large-w: min(1120px, calc(100vw - 48px));
+  --dialog-large-h: min(720px, calc(100vh - 96px));
+
   /* ——— Terminal ——— */
   --terminal-padding-x: 6px;
   --terminal-padding-y: 4px;

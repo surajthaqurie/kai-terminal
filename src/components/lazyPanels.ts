@@ -28,6 +28,9 @@ export const MusicPanel = lazy(() => importMusicPanel().then((m) => ({ default: 
 export const WorkspaceModal = lazy(() =>
   importWorkspaceModal().then((m) => ({ default: m.WorkspaceModal }))
 );
+export const DependencySetupModal = lazy(() =>
+  import("./DependencySetupModal").then((m) => ({ default: m.DependencySetupModal }))
+);
 export const GitStatusModal = lazy(() =>
   import("./GitStatusModal").then((m) => ({ default: m.GitStatusModal }))
 );

@@ -404,7 +404,15 @@ fn set_windows_process_path(dir: &Path) {
     } else {
         format!("{dir_s};{cur}")
     };
-    std::env::set_var("PATH", next);
+    replace_windows_process_path(&next);
+}
+
+/// Replaces this process's PATH with `value` (Windows only, where the environment
+/// API is thread-safe). Used after re-reading the saved PATH from the registry, so
+/// tools installed since start-up are found and reach shells opened from now on.
+#[cfg(target_os = "windows")]
+pub fn replace_windows_process_path(value: &str) {
+    std::env::set_var("PATH", value);
 }
 
 /// The persistent per-user PATH exactly as stored (`HKCU\Environment\Path`, variable

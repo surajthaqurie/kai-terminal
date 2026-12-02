@@ -33,6 +33,10 @@ vi.mock("../components/DiagnosticsModal", async () => {
   const s = await import("./helpers/appStubs");
   return { DiagnosticsModal: s.makeModalStub("diagnostics", "isOpen") };
 });
+vi.mock("../components/DependencySetupModal", async () => {
+  const s = await import("./helpers/appStubs");
+  return { DependencySetupModal: s.makeModalStub("dependencies", "isOpen") };
+});
 vi.mock("../components/WorkspaceModal", async () => {
   const s = await import("./helpers/appStubs");
   return { WorkspaceModal: s.makeModalStub("workspace", "isOpen") };
@@ -989,6 +993,7 @@ describe("App shell: settings, themes and terminal actions", () => {
       "clear-terminal",
       "ai-cli",
       "diagnostics",
+      "dependencies",
       "keyboard-shortcuts",
       "open-settings",
     ]);
@@ -1201,6 +1206,29 @@ describe("App shell: AI CLI, music and updates", () => {
     expect(tabTitles()).toHaveLength(2);
     expect(registry.panes.get(paneId(1))!.cwd).toBe("/x/y");
     expect(modal("aiCli").isOpen).toBe(false);
+  });
+
+  it("opens the dependency setup, whose Install opens a titled tab that types the command", async () => {
+    await mount();
+    await runAction("dependencies");
+    expect(modal("dependencies").isOpen).toBe(true);
+    const report = {
+      platform: "linux",
+      package_manager: "apt",
+      flatpak: false,
+      items: [],
+      notes: [],
+    };
+    await act(async () =>
+      modal("dependencies").onRunInTerminal("sudo apt-get install -y git", "Install Git", report)
+    );
+    expect(tabTitles()).toEqual(["Terminal 1", "Install Git"]);
+    const pane = registry.panes.get(paneId(1))!;
+    expect(pane.initialCommand).toBe("sudo apt-get install -y git");
+    // A POSIX default shell is kept for the install.
+    expect(pane.selectedShell.id).toBe("bash");
+    // An ordinary new tab types nothing.
+    expect(registry.panes.get(paneId(0))!.initialCommand).toBeUndefined();
   });
 
   it("the music toggle mounts the player, enables it in settings and relays playback state to the footer", async () => {
@@ -1690,7 +1718,7 @@ describe("App shell: footer shell picker", () => {
 });
 
 describe("App shell: closing live work asks first", () => {
-  const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]');
+  const dialog = () => container.querySelector<HTMLElement>('[role="alertdialog"]');
   const dialogButton = (label: string) =>
     [...(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
       (b) => b.textContent === label

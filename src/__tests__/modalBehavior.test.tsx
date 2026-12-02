@@ -192,8 +192,8 @@ describe("SettingsModal", () => {
   it("Escape cancels shortcut recording first and closes the dialog on the next press", async () => {
     const onClose = vi.fn();
     await render(<SettingsModal isOpen onClose={onClose} {...settingsProps} />);
-    const shortcutsTab = [...host.querySelectorAll<HTMLButtonElement>(".modal-tab-btn")].find((b) =>
-      b.textContent?.includes("Shortcuts")
+    const shortcutsTab = [...host.querySelectorAll<HTMLButtonElement>(".settings-nav-btn")].find(
+      (b) => b.textContent?.includes("Shortcuts")
     )!;
     await act(async () => shortcutsTab.click());
 
@@ -211,7 +211,7 @@ describe("SettingsModal", () => {
 
   it("opens on the tab it is asked to, and keeps the usual first tab otherwise", async () => {
     const activeTabLabel = () =>
-      host.querySelector<HTMLButtonElement>(".modal-tab-btn.active")?.textContent ?? "";
+      host.querySelector<HTMLButtonElement>(".settings-nav-btn.active")?.textContent ?? "";
     await render(<SettingsModal isOpen onClose={() => {}} {...settingsProps} />);
     expect(activeTabLabel()).toContain("Appearance");
 
@@ -226,7 +226,7 @@ describe("SettingsModal", () => {
   describe("Shortcuts tab", () => {
     const openShortcuts = async () => {
       await render(<SettingsModal isOpen onClose={() => {}} {...settingsProps} />);
-      const tab = [...host.querySelectorAll<HTMLButtonElement>(".modal-tab-btn")].find((b) =>
+      const tab = [...host.querySelectorAll<HTMLButtonElement>(".settings-nav-btn")].find((b) =>
         b.textContent?.includes("Shortcuts")
       )!;
       await act(async () => tab.click());
@@ -245,10 +245,12 @@ describe("SettingsModal", () => {
 
     it("groups the shortcuts by what they act on", async () => {
       await openShortcuts();
-      const headings = [...host.querySelectorAll(".settings-tab-panel label")].map(
+      const headings = [...host.querySelectorAll(".settings-group-title")].map(
         (l) => l.textContent
       );
-      expect(headings).toEqual(expect.arrayContaining(["Tabs", "Panes", "App", "Music Time"]));
+      expect(headings).toEqual(
+        expect.arrayContaining(["Tabs", "Panes", "App", "Music", "Terminal keys"])
+      );
       expect(input("Split terminal (vertical)").value).toBe("Alt+Shift+=");
     });
 
@@ -293,10 +295,10 @@ describe("SettingsModal", () => {
           "Music: mute / unmute",
         ]);
         // Hides the groups with nothing left in them.
-        const headings = [...host.querySelectorAll(".settings-tab-panel label")].map(
+        const headings = [...host.querySelectorAll(".settings-group-title")].map(
           (l) => l.textContent
         );
-        expect(headings).toContain("Music Time");
+        expect(headings).toContain("Music");
         expect(headings).not.toContain("Tabs");
 
         // Every word is matched on its own, and the fixed "New window" shortcut

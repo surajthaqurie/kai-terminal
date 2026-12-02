@@ -10,25 +10,65 @@ export interface CloseConfirmation {
 }
 
 /**
- * How many of `paneIds` have a command running right now.
+ * Which of `paneIds` have a command running right now, in the order given.
  *
  * `backendIdOf` maps a pane to its live shell session (null while it has none,
- * e.g. a restored tab that was never shown). Several panes can't share a session,
- * but ids are de-duplicated anyway. Any failure counts as "none busy": checking
- * must never be able to stop the user from closing something.
+ * e.g. a restored tab that was never shown). Any failure counts as "none busy":
+ * checking must never be able to stop the user from closing something.
  */
-export async function countBusyPanes(
+export async function findBusyPanes(
   paneIds: readonly string[],
   backendIdOf: (paneId: string) => string | null | undefined,
   busySessions: (ids: string[]) => Promise<string[]> = (ids) => PtyService.busySessions(ids)
-): Promise<number> {
+): Promise<string[]> {
   const ids = liveSessionIds(paneIds, backendIdOf);
-  if (ids.length === 0) return 0;
+  if (ids.length === 0) return [];
+  let busy: Set<string>;
   try {
-    return (await busySessions(ids)).length;
+    busy = new Set(await busySessions(ids));
   } catch {
-    return 0;
+    return [];
   }
+  // Several panes can't share a session, but a pane is reported once per session anyway.
+  const seen = new Set<string>();
+  return paneIds.filter((paneId) => {
+    const id = backendIdOf(paneId);
+    if (!id || !busy.has(id) || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+/** How many of `paneIds` have a command running right now (see {@link findBusyPanes}). */
+export async function countBusyPanes(
+  paneIds: readonly string[],
+  backendIdOf: (paneId: string) => string | null | undefined,
+  busySessions?: (ids: string[]) => Promise<string[]>
+): Promise<number> {
+  return (await findBusyPanes(paneIds, backendIdOf, busySessions)).length;
+}
+
+/** A tab that has running commands a close would end, for the confirmation's list. */
+export interface BusyTab {
+  id: string;
+  title: string;
+  color?: string;
+  /** Running commands in this tab (one per busy pane). */
+  running: number;
+}
+
+/** The tabs behind `busyPaneIds`, in tab order, with how many commands each runs. */
+export function busyTabsOf(
+  tabs: readonly { id: string; title: string; color?: string; panes: readonly { id: string }[] }[],
+  busyPaneIds: readonly string[]
+): BusyTab[] {
+  const busy = new Set(busyPaneIds);
+  const out: BusyTab[] = [];
+  for (const tab of tabs) {
+    const running = tab.panes.filter((p) => busy.has(p.id)).length;
+    if (running > 0) out.push({ id: tab.id, title: tab.title, color: tab.color, running });
+  }
+  return out;
 }
 
 /** Live shell session ids behind `paneIds` (no nulls, no duplicates). */

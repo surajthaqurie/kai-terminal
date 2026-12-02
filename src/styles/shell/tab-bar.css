@@ -503,26 +503,31 @@ body.tab-dragging * {
   color: var(--text-secondary);
 }
 
-/* Custom: its own row with a dotted border, so it never looks like one of the presets. */
-.tab-color-custom {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border: 1.5px dotted var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  cursor: default;
+/* Custom: a small dashed rectangle on its own line below the presets, holding the
+   custom colour (Kai blue until one is picked), so it reads as "pick your own". */
+.tab-color-swatch.tab-color-custom {
+  position: relative;
+  align-self: flex-start;
+  width: 26px;
+  height: 14px;
+  border: 1px dashed var(--text-secondary);
+  border-radius: 4px;
 }
 
-.tab-color-custom:hover,
-.tab-color-custom.expanded,
-.tab-color-custom.selected {
-  border-color: var(--accent-primary);
-  color: var(--text-primary);
+.tab-color-swatch.tab-color-custom:hover {
+  transform: none;
+  border-color: var(--text-primary);
+}
+
+.tab-color-swatch.tab-color-custom.selected,
+.tab-color-swatch.tab-color-custom[aria-expanded="true"] {
+  border-color: var(--text-primary);
+}
+
+.tab-color-custom-fill {
+  position: absolute;
+  inset: 2px;
+  border-radius: 2px;
 }
 
 /* The tab's current colour (or the one being tried); an empty circle when it has none. */
@@ -575,28 +580,12 @@ body.tab-dragging * {
   top: 50%;
 }
 
-.tab-color-recent,
-.tab-color-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .tab-color-hex {
   font-family: var(--font-mono);
 }
 
 .tab-color-hex.invalid {
   border-color: var(--color-danger);
-}
-
-.tab-color-recent {
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-}
-
-.tab-color-actions {
-  justify-content: flex-end;
 }
 
 /* Inline rename field inside a tab. */

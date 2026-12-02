@@ -12,6 +12,51 @@
   box-shadow: var(--shadow-modal);
 }
 
+/* ——— Movable dialogs (hooks/useDraggableDialog.ts) ———
+   Drag the header, resize from the bottom-right corner, double-click the header
+   to glide back to the centre. Shared by every draggable dialog. */
+.is-movable {
+  resize: both;
+}
+
+.settings-modal.is-movable {
+  min-width: min(480px, 96vw);
+  min-height: min(280px, 92vh);
+  max-width: 98vw;
+  max-height: 96vh;
+}
+
+/* The normal arrow, not a grab hand: the header still drags, it just does not
+   advertise it with a hand cursor. */
+.modal-header.is-drag-handle {
+  cursor: default;
+  user-select: none;
+  touch-action: none;
+}
+
+.modal-header.is-drag-handle:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.is-movable.is-dragging,
+.is-movable.is-dragging * {
+  user-select: none;
+}
+
+.is-movable.is-resetting {
+  transition:
+    translate 240ms var(--ease-standard),
+    width 240ms var(--ease-standard),
+    height 240ms var(--ease-standard);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-movable.is-resetting {
+    transition: none;
+  }
+}
+
 .dialog-title {
   font-size: var(--text-md);
   font-weight: var(--weight-semibold);
@@ -38,6 +83,116 @@
   line-height: var(--leading-normal);
   color: var(--text-secondary);
   overflow-wrap: anywhere;
+}
+
+/* <Dialog footer>: actions sit right-aligned. */
+.dialog > .modal-footer {
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+
+/* Keyboard hint at the start of a dialog footer ("Enter save · Esc cancel"). */
+.dialog-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-right: auto;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+/* One labelled field: label, input, then helper text and a character count. */
+.dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.dialog-label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+.dialog-field-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.dialog-help,
+.dialog-count {
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.dialog-count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.dialog-error {
+  color: var(--color-danger);
+}
+
+.dialog-field.is-invalid .text-input,
+.dialog-field.is-invalid .text-input:focus {
+  border-color: var(--color-danger);
+}
+
+/* Close-guard confirmation: the tabs whose running commands would stop. */
+.close-confirm-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 168px;
+  overflow-y: auto;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface-sunken);
+}
+
+.close-confirm-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1-5) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.close-confirm-item + .close-confirm-item {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.close-confirm-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background-color: var(--text-tertiary);
+}
+
+.close-confirm-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.close-confirm-count {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
 }
 
 .dialog-form {

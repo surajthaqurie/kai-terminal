@@ -51,6 +51,7 @@
     "allow-search-youtube-videos-cmd",
     "allow-fetch-youtube-playlist-cmd",
     "allow-get-diagnostics",
+    "allow-check-dependencies-cmd",
     "allow-open-terminal-window",
     "allow-take-window-seed",
     "allow-terminal-window-at",

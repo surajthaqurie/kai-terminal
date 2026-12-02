@@ -14,6 +14,7 @@ import {
   GitCompare,
   Keyboard,
   Music,
+  PackagePlus,
   Play,
   Plus,
   Rows,
@@ -69,6 +70,8 @@ export interface CommandActionContext {
   clearTerminal: () => void;
   openAiCli: () => void;
   openDiagnostics: () => void;
+  /** Opens the dependency setup (Git, Node.js and npm, AI CLIs). */
+  openDependencies: () => void;
   openSettings: () => void;
   /** Opens Settings on the Shortcuts tab. */
   openShortcutSettings: () => void;
@@ -303,6 +306,13 @@ export function buildCommandActions(ctx: CommandActionContext): CommandAction[] 
       category: "Help",
       icon: <Activity size={16} />,
       perform: ctx.openDiagnostics,
+    },
+    {
+      id: "dependencies",
+      label: "Set Up Dependencies (Git, Node.js, AI CLIs)",
+      category: "Help",
+      icon: <PackagePlus size={16} />,
+      perform: ctx.openDependencies,
     },
     {
       id: "keyboard-shortcuts",

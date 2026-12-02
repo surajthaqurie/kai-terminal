@@ -5,11 +5,12 @@
 /* AI CLI Providers modal: one size for every tab, so switching tabs never
    resizes or shifts it. Wide enough for Shared Agent's chat beside its PC
    list; each tab scrolls inside its own body. */
+/* Large dialog size, shared with Settings and Git changes (tokens/primitives.css). */
 .settings-modal.settings-tabs-modal.ai-cli-modal {
-  width: min(1040px, 96vw);
+  width: var(--dialog-large-w);
   max-width: 96vw;
-  height: min(720px, 92vh);
-  min-height: min(720px, 92vh);
+  height: var(--dialog-large-h);
+  min-height: 0;
   max-height: 92vh;
 }
 
@@ -195,31 +196,41 @@
   margin-top: var(--space-2);
 }
 
-/* Movable: drag the header, resize from the corner (hooks/useDraggableDialog.ts). */
+/* Movable (shared rules in primitives/dialog.css); a large dialog keeps a larger minimum. */
 .settings-modal.settings-tabs-modal.ai-cli-modal.is-movable {
   min-width: min(640px, 96vw);
   min-height: min(480px, 92vh);
-  max-width: 98vw;
-  max-height: 96vh;
-  resize: both;
 }
 
-.ai-cli-modal .modal-header.is-drag-handle {
-  cursor: grab;
-  user-select: none;
-  touch-action: none;
+/* =========================================================================
+   Dependency setup (DependencySetupModal)
+   ========================================================================= */
+
+.settings-modal.dependency-setup-modal {
+  width: var(--dialog-large-w);
+  max-width: 96vw;
+  max-height: 92vh;
 }
 
-.ai-cli-modal .modal-header.is-drag-handle:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: -2px;
+.dependency-setup-modal .modal-body {
+  overflow-y: auto;
+  min-height: 0;
 }
 
-.ai-cli-modal.is-dragging,
-.ai-cli-modal.is-dragging * {
-  user-select: none;
+.dependency-section-title {
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
-.ai-cli-modal.is-dragging .modal-header.is-drag-handle {
-  cursor: grabbing;
+/* The exact command an Install button types: selectable, wraps instead of overflowing. */
+.dependency-command {
+  display: block;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  white-space: pre-wrap;
 }

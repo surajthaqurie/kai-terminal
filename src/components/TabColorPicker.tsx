@@ -1,38 +1,15 @@
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { hexToHsv, hsvToHex, normalizeHex, type Hsv } from "../services/colorMath";
-import { Button } from "./ui";
-
-const RECENT_KEY = "kai.tabColor.recent";
-const RECENT_MAX = 6;
-
-/** Custom colours used before, newest first (empty when storage is unavailable). */
-export function loadRecentTabColors(): string[] {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
-    return Array.isArray(raw)
-      ? raw.flatMap((c) => (typeof c === "string" && normalizeHex(c) ? [normalizeHex(c)!] : []))
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-export function rememberTabColor(hex: string): void {
-  try {
-    const next = [hex, ...loadRecentTabColors().filter((c) => c !== hex)].slice(0, RECENT_MAX);
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
-  } catch {
-    // Storage blocked: the recent row just stays empty.
-  }
-}
 
 interface TabColorPickerProps {
   /** Colour the picker starts on. */
   initial: string;
-  /** Every change while choosing, so the tab can show it live. */
+  /** While a drag is in progress: show this colour on the tab without saving it yet. */
   onPreview: (hex: string) => void;
-  onApply: (hex: string) => void;
-  onCancel: () => void;
+  /** A finished change (drag released, arrow key, valid hex typed): apply it to the tab. */
+  onChange: (hex: string) => void;
+  /** Enter in the hex field: the user is done choosing. */
+  onDone: () => void;
   /** Set while a drag is in progress, so a release outside the menu does not close it. */
   draggingRef: { current: boolean };
 }
@@ -42,26 +19,35 @@ const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
 /**
  * Kai's own colour picker, shown inside the tab menu. The system colour dialog it replaces
  * opened in the window's corner on Windows, wherever the input was placed.
+ *
+ * There is no Apply / Cancel: every change applies to the tab at once. A drag
+ * shows the colour live and applies it when the pointer is released.
  */
 export function TabColorPicker({
   initial,
   onPreview,
-  onApply,
-  onCancel,
+  onChange,
+  onDone,
   draggingRef,
 }: TabColorPickerProps) {
   const [hsv, setHsvState] = useState<Hsv>(() => hexToHsv(initial));
   const [text, setText] = useState(() => hsvToHex(hexToHsv(initial)));
-  const [recent] = useState(loadRecentTabColors);
   const hex = hsvToHex(hsv);
+  /** The colour a drag has reached, applied when it ends. */
+  const dragHex = useRef<string | null>(null);
   const svRef = useRef<HTMLDivElement | null>(null);
   const hueRef = useRef<HTMLDivElement | null>(null);
 
-  const setHsv = (next: Hsv, fromText = false) => {
+  const setHsv = (next: Hsv, { fromText = false, dragging = false } = {}) => {
     setHsvState(next);
     const h = hsvToHex(next);
     if (!fromText) setText(h);
-    onPreview(h);
+    if (dragging) {
+      dragHex.current = h;
+      onPreview(h);
+    } else {
+      onChange(h);
+    }
   };
 
   /** Pointer drag on the square or the hue bar: `apply` gets the position as 0..1 fractions. */
@@ -86,6 +72,8 @@ export function TabColorPicker({
     move(e.clientX, e.clientY);
     const onMove = (ev: globalThis.PointerEvent) => move(ev.clientX, ev.clientY);
     const onUp = () => {
+      if (dragHex.current) onChange(dragHex.current);
+      dragHex.current = null;
       el.removeEventListener("pointermove", onMove);
       el.removeEventListener("pointerup", onUp);
       el.removeEventListener("pointercancel", onUp);
@@ -128,7 +116,9 @@ export function TabColorPicker({
         tabIndex={0}
         aria-label="Saturation and brightness"
         aria-valuetext={hex}
-        onPointerDown={(e) => startDrag(e, svRef.current, (x, y) => setHsv([h, x, 1 - y]))}
+        onPointerDown={(e) =>
+          startDrag(e, svRef.current, (x, y) => setHsv([h, x, 1 - y], { dragging: true }))
+        }
         onKeyDown={(e) => nudge(e, "sv")}
       >
         <span
@@ -145,7 +135,9 @@ export function TabColorPicker({
         aria-valuemin={0}
         aria-valuemax={360}
         aria-valuenow={Math.round(h)}
-        onPointerDown={(e) => startDrag(e, hueRef.current, (x) => setHsv([x * 360, s, v]))}
+        onPointerDown={(e) =>
+          startDrag(e, hueRef.current, (x) => setHsv([x * 360, s, v], { dragging: true }))
+        }
         onKeyDown={(e) => nudge(e, "hue")}
       >
         <span
@@ -164,39 +156,15 @@ export function TabColorPicker({
         onChange={(e) => {
           setText(e.target.value);
           const norm = normalizeHex(e.target.value);
-          if (norm) setHsv(hexToHsv(norm), true);
+          if (norm) setHsv(hexToHsv(norm), { fromText: true });
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter" && valid) {
             e.preventDefault();
-            onApply(hex);
+            onDone();
           }
         }}
       />
-      {recent.length > 0 && (
-        <div className="tab-color-recent">
-          <span>Recent</span>
-          {recent.map((c) => (
-            <button
-              key={c}
-              type="button"
-              className={`tab-color-swatch${c === hex ? " selected" : ""}`}
-              style={{ backgroundColor: c }}
-              title={c}
-              aria-label={`Recent colour ${c}`}
-              onClick={() => setHsv(hexToHsv(c))}
-            />
-          ))}
-        </div>
-      )}
-      <div className="tab-color-actions">
-        <Button size="sm" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button size="sm" variant="primary" disabled={!valid} onClick={() => onApply(hex)}>
-          Apply
-        </Button>
-      </div>
     </div>
   );
 }

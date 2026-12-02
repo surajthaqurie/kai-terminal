@@ -644,7 +644,7 @@ export const THEMES = [
   },
   {
     // A complete light theme, not an inverted dark one: tone separates the
-    // layers (sunken < surface < elevated white), and cyan is darkened to
+    // layers (white surfaces on grey chrome, #f6f8fa recessed boxes), and cyan is darkened to
     // cyan-700 so it still reads as Kai's accent at 4.5:1 on white.
     id: "kai-light",
     name: "Kai Light",
@@ -652,15 +652,15 @@ export const THEMES = [
     chevron: "#57606a",
     orange: "#bc4c00",
     chrome: {
-      "bg-canvas": "#eceef2",
+      "bg-canvas": "#f3f4f6",
       "bg-header": "#f3f4f6",
-      "bg-surface": "#fafbfc",
+      "bg-surface": "#ffffff",
       "bg-surface-elevated": "#ffffff",
-      "bg-surface-sunken": "#eef0f3",
-      "bg-overlay": "rgba(31, 35, 40, 0.32)",
-      "border-subtle": "rgba(31, 35, 40, 0.08)",
-      "border-default": "rgba(31, 35, 40, 0.15)",
-      "border-strong": "#b8bec7",
+      "bg-surface-sunken": "#f6f8fa",
+      "bg-overlay": "rgba(31, 35, 40, 0.3)",
+      "border-subtle": "rgba(31, 35, 40, 0.09)",
+      "border-default": "rgba(31, 35, 40, 0.16)",
+      "border-strong": "#afb8c1",
       "border-accent": "rgba(14, 116, 144, 0.5)",
       "text-primary": "#1f2328",
       "text-secondary": "#3d444d",
@@ -679,12 +679,12 @@ export const THEMES = [
       "color-danger-bg": "rgba(207, 34, 46, 0.08)",
       "color-purple": "#7a45d6",
       "color-purple-bg": "rgba(130, 80, 223, 0.08)",
-      "scroll-track": "#eef0f3",
-      "scroll-thumb": "#c9ced6",
-      "scroll-thumb-hover": "#a9b0ba",
+      "scroll-track": "#f6f8fa",
+      "scroll-thumb": "#d0d7de",
+      "scroll-thumb-hover": "#afb8c1",
     },
     terminal: {
-      background: "#fafbfc",
+      background: "#ffffff",
       foreground: "#1f2328",
       cursor: "#0e7490",
       selectionBackground: "#0891b23d",

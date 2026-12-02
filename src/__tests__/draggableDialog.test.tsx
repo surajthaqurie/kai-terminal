@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, useRef } from "react";
 import { createRoot, Root } from "react-dom/client";
 import { useDraggableDialog } from "../hooks/useDraggableDialog";
@@ -116,6 +116,50 @@ describe("useDraggableDialog keeps the dialog on screen", () => {
     Object.assign(window, { innerWidth: 700 });
     await act(async () => window.dispatchEvent(new Event("resize")));
     expect(BASE.left + offset().x + W).toBeLessThanOrEqual(700);
+  });
+
+  it("double-click on the header glides it back to the centre at its usual size and forgets the spot", async () => {
+    vi.useFakeTimers();
+    try {
+      await drag(120, 60);
+      dialog.style.width = "420px";
+      expect(offset()).toEqual({ x: 120, y: 60 });
+      await act(async () => {
+        header.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      });
+      expect(offset()).toEqual({ x: 0, y: 0 });
+      expect(dialog.style.width).toBe("");
+      expect(dialog.classList.contains("is-resetting")).toBe(true);
+      expect(localStorage.getItem(KEY)).toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(dialog.classList.contains("is-resetting")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a double-click on a header button does not reset it", async () => {
+    const button = document.createElement("button");
+    header.appendChild(button);
+    await drag(80, 40);
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+    });
+    expect(offset()).toEqual({ x: 80, y: 40 });
+  });
+
+  it("a press on a header field never starts a drag", async () => {
+    const input = document.createElement("input");
+    header.appendChild(input);
+    await act(async () => {
+      const opts = { bubbles: true, button: 0, pointerId: 2 };
+      input.dispatchEvent(new PointerEvent("pointerdown", { ...opts, clientX: 0, clientY: 0 }));
+      header.dispatchEvent(new PointerEvent("pointermove", { ...opts, clientX: 90, clientY: 90 }));
+      header.dispatchEvent(new PointerEvent("pointerup", { ...opts, clientX: 90, clientY: 90 }));
+    });
+    expect(offset()).toEqual({ x: 0, y: 0 });
   });
 
   it("brings back a placement that was saved off screen, and remembers the fix", async () => {

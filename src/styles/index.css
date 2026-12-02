@@ -51,3 +51,6 @@
 @import "./shell/shell-picker.css";
 @import "./features/music-pip.css";
 @import "./features/shared-agent.css";
+
+/* 7. Light-theme adjustments (Kai Light). Last, so it wins over dark-first defaults. */
+@import "./light.css";

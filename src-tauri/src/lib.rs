@@ -7,6 +7,7 @@ pub mod call_watch;
 pub mod cli_guard;
 pub mod clipboard;
 pub mod close_requests;
+pub mod dependencies;
 pub mod diagnostics;
 pub mod editor_terminal;
 pub mod error;
@@ -769,6 +770,15 @@ async fn detect_installed_editors_cmd() -> Result<Vec<EditorInfo>, String> {
     blocking::run(detect_installed_editors).await
 }
 
+/// What a clean machine still needs (Git, Node.js and npm, the AI CLIs) and the
+/// command that installs each with this machine's package manager. `refresh`
+/// first picks up tools installed since Kai started (the Re-check button).
+#[cfg(feature = "tauri")]
+#[tauri::command(async)]
+async fn check_dependencies_cmd(refresh: bool) -> Result<dependencies::DependencyReport, String> {
+    blocking::run(move || dependencies::check_dependencies(refresh)).await
+}
+
 #[cfg(feature = "tauri")]
 #[tauri::command(async)]
 async fn get_diagnostics(app_handle: AppHandle) -> Result<diagnostics::DiagnosticsReport, String> {
@@ -1127,6 +1137,7 @@ pub fn run() {
             search_youtube_videos_cmd,
             fetch_youtube_playlist_cmd,
             get_diagnostics,
+            check_dependencies_cmd,
             terminal_windows::open_terminal_window,
             terminal_windows::take_window_seed,
             terminal_windows::terminal_window_at,

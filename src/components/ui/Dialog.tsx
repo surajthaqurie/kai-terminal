@@ -13,6 +13,10 @@ interface DialogProps {
   footer?: ReactNode;
   /** Panel class for size variants (e.g. `settings-modal`). */
   className?: string;
+  /** `alertdialog` for a question that interrupts the user (a destructive confirmation). */
+  role?: "dialog" | "alertdialog";
+  /** Id of the element that describes the dialog (its message). */
+  describedBy?: string;
 }
 
 /**
@@ -20,7 +24,16 @@ interface DialogProps {
  * title, with the shared keyboard behaviour (focus in, Tab trap, Escape,
  * focus return) from `useModalBehavior`. Renders nothing while closed.
  */
-export function Dialog({ open, onClose, title, children, footer, className }: DialogProps) {
+export function Dialog({
+  open,
+  onClose,
+  title,
+  children,
+  footer,
+  className,
+  role = "dialog",
+  describedBy,
+}: DialogProps) {
   const dialogRef = useModalBehavior(open, onClose);
   const titleId = useId();
   if (!open) return null;
@@ -29,9 +42,10 @@ export function Dialog({ open, onClose, title, children, footer, className }: Di
       <div
         ref={dialogRef}
         className={className ? `dialog ${className}` : "dialog"}
-        role="dialog"
+        role={role}
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-describedby={describedBy}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">

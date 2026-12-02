@@ -171,6 +171,65 @@ pub struct GitFileChange {
     pub status: String,
     pub staged: bool,
     pub old_path: Option<String>,
+    /// Lines added / removed (`git diff --numstat`). `None` when unknown or for a
+    /// binary file, which has no line counts.
+    #[serde(default)]
+    pub additions: Option<u32>,
+    #[serde(default)]
+    pub deletions: Option<u32>,
+}
+
+/// Line counts per path from `git diff --numstat -z` output. A renamed or copied
+/// entry is keyed by its new path; a binary file (`-\t-`) maps to `(None, None)`.
+fn parse_numstat_z(out: &str) -> std::collections::HashMap<String, (Option<u32>, Option<u32>)> {
+    let mut map = std::collections::HashMap::new();
+    let mut fields = out.split('\0');
+    while let Some(head) = fields.next() {
+        let head = head.trim_start_matches(['\n', '\r']);
+        if head.is_empty() {
+            continue;
+        }
+        let mut cols = head.splitn(3, '\t');
+        let (Some(add), Some(del), Some(path)) = (cols.next(), cols.next(), cols.next()) else {
+            continue;
+        };
+        // Rename / copy: an empty path column, then the old and the new path.
+        let path = if path.is_empty() {
+            let _old = fields.next();
+            match fields.next() {
+                Some(new) => new.to_string(),
+                None => break,
+            }
+        } else {
+            path.to_string()
+        };
+        map.insert(path, (add.parse().ok(), del.parse().ok()));
+    }
+    map
+}
+
+/// Largest untracked file whose lines are counted (bigger ones show no count).
+const UNTRACKED_COUNT_MAX_BYTES: u64 = 1_000_000;
+/// Untracked files counted per refresh, so a huge untracked tree stays fast.
+const UNTRACKED_COUNT_MAX_FILES: usize = 500;
+
+/// Lines in an untracked text file (what its diff would add), or `None` for a binary,
+/// a symlink, a large or an unreadable file.
+fn count_untracked_lines(repo_dir: &str, rel_path: &str) -> Option<u32> {
+    let full = Path::new(repo_dir).join(rel_path);
+    let meta = std::fs::symlink_metadata(&full).ok()?;
+    if !meta.is_file() || meta.len() > UNTRACKED_COUNT_MAX_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&full).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    let mut lines = bytes.iter().filter(|b| **b == b'\n').count();
+    if bytes.last().is_some_and(|b| *b != b'\n') {
+        lines += 1;
+    }
+    u32::try_from(lines).ok()
 }
 
 /// Structured summary of all changes in the git repository (working tree, staged, untracked).
@@ -406,6 +465,8 @@ pub fn get_git_changes(cwd: &str) -> Result<GitChangesSummary, String> {
                 status: "U".to_string(),
                 staged: false,
                 old_path: None,
+                additions: None,
+                deletions: None,
             });
             continue;
         }
@@ -416,6 +477,8 @@ pub fn get_git_changes(cwd: &str) -> Result<GitChangesSummary, String> {
                 status: x.to_string(),
                 staged: true,
                 old_path: old_path.clone(),
+                additions: None,
+                deletions: None,
             });
         }
 
@@ -425,7 +488,42 @@ pub fn get_git_changes(cwd: &str) -> Result<GitChangesSummary, String> {
                 status: y.to_string(),
                 staged: false,
                 old_path,
+                additions: None,
+                deletions: None,
             });
+        }
+    }
+
+    // Line counts for the file list. Best effort: a failed or slow probe only
+    // leaves the counts empty.
+    let numstat = |cached: bool| {
+        let mut args = vec!["-c", "core.quotepath=off", "diff", "--numstat", "-z"];
+        if cached {
+            args.push("--cached");
+        }
+        run_git_bounded(&repo_dir, &args, 1_000_000, true)
+            .map(|out| parse_numstat_z(&out))
+            .unwrap_or_default()
+    };
+    if !staged.is_empty() {
+        let counts = numstat(true);
+        for f in &mut staged {
+            if let Some((a, d)) = counts.get(&f.path) {
+                (f.additions, f.deletions) = (*a, *d);
+            }
+        }
+    }
+    if !working_tree.is_empty() {
+        let counts = numstat(false);
+        for f in &mut working_tree {
+            if let Some((a, d)) = counts.get(&f.path) {
+                (f.additions, f.deletions) = (*a, *d);
+            }
+        }
+    }
+    for f in untracked.iter_mut().take(UNTRACKED_COUNT_MAX_FILES) {
+        if let Some(lines) = count_untracked_lines(&repo_dir, &f.path) {
+            (f.additions, f.deletions) = (Some(lines), Some(0));
         }
     }
 
@@ -525,14 +623,41 @@ fn run_git(cwd: &str, args: &[&str]) -> Option<String> {
 /// Step 9 perf: the PATH scan (stat per directory) ran on EVERY git probe,
 /// so each footer refresh paid it N times for N panes. The result is cached
 /// process-wide — a mid-process git install/uninstall takes effect on the
-/// next app restart. Path validation elsewhere is untouched.
+/// next app restart, or right after [`forget_git_availability`] (the dependency
+/// setup calls it when the user re-checks after installing Git). Path validation
+/// elsewhere is untouched.
 fn git_binary_available() -> bool {
-    static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CACHE.get_or_init(git_binary_available_uncached)
+    use std::sync::atomic::Ordering;
+    match GIT_AVAILABLE.load(Ordering::Relaxed) {
+        GIT_YES => true,
+        GIT_NO => false,
+        _ => {
+            let found = git_binary_available_uncached();
+            GIT_AVAILABLE.store(if found { GIT_YES } else { GIT_NO }, Ordering::Relaxed);
+            found
+        }
+    }
+}
+
+const GIT_UNKNOWN: u8 = 0;
+const GIT_YES: u8 = 1;
+const GIT_NO: u8 = 2;
+static GIT_AVAILABLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(GIT_UNKNOWN);
+
+/// Drops the cached "is git installed" answer, so the next probe looks again.
+pub fn forget_git_availability() {
+    GIT_AVAILABLE.store(GIT_UNKNOWN, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The `PATH` git is looked up on and started with: this process's `PATH` plus the
+/// directories recorded after startup (Unix, see `kai_cli::spawn_path_with_extras`),
+/// such as Homebrew's after the user installed Git through the dependency setup.
+fn git_search_path() -> Option<String> {
+    crate::kai_cli::spawn_path_with_extras().or_else(|| std::env::var("PATH").ok())
 }
 
 fn git_binary_available_uncached() -> bool {
-    if let Ok(path_env) = std::env::var("PATH") {
+    if let Some(path_env) = git_search_path() {
         for dir in std::env::split_paths(&path_env) {
             if dir.as_os_str().is_empty() {
                 continue;
@@ -623,6 +748,10 @@ fn run_git_bounded(
     allow_diff_exit: bool,
 ) -> Option<String> {
     let mut c = Command::new("git");
+    // Directories added after startup (Unix) must reach the lookup of `git` itself too.
+    if let Some(path) = crate::kai_cli::spawn_path_with_extras() {
+        c.env("PATH", path);
+    }
     c.current_dir(cwd)
         .args(git_command_args(args))
         // Background probes must not take `index.lock` just to refresh the
@@ -1279,5 +1408,59 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_parse_numstat_z_counts_text_binary_and_renames() {
+        let out = "3\t1\tsrc/a.ts\0-\t-\tlogo.png\x002\t0\t\0old name.txt\0new name.txt\0";
+        let map = parse_numstat_z(out);
+        assert_eq!(map.get("src/a.ts"), Some(&(Some(3), Some(1))));
+        assert_eq!(map.get("logo.png"), Some(&(None, None)));
+        assert_eq!(map.get("new name.txt"), Some(&(Some(2), Some(0))));
+        assert!(!map.contains_key("old name.txt"));
+        assert!(parse_numstat_z("").is_empty());
+    }
+
+    #[test]
+    fn test_changes_carry_line_counts() {
+        let _env = crate::test_support::lock_test_env();
+        if !git_available() {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("kai-git-counts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        init_repo_with_commit(&base);
+        let dir = base.to_string_lossy().to_string();
+        // A tracked file edited (2 lines added, 1 removed), a new text file and a binary.
+        std::fs::write(base.join("f.txt"), "changed\nmore\nlines\n").unwrap();
+        std::fs::write(base.join("new.txt"), "a\nb\nc").unwrap();
+        std::fs::write(base.join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
+        let changes = get_git_changes(&dir).expect("changes");
+        let edited = changes
+            .working_tree
+            .iter()
+            .find(|f| f.path == "f.txt")
+            .unwrap();
+        assert!(edited.additions.unwrap_or(0) >= 1);
+        assert!(edited.deletions.is_some());
+        let new = changes
+            .untracked
+            .iter()
+            .find(|f| f.path == "new.txt")
+            .unwrap();
+        assert_eq!((new.additions, new.deletions), (Some(3), Some(0)));
+        let bin = changes
+            .untracked
+            .iter()
+            .find(|f| f.path == "bin.dat")
+            .unwrap();
+        assert_eq!((bin.additions, bin.deletions), (None, None));
+
+        // Staged counts come from the index.
+        stage_git_file(&dir, "new.txt").unwrap();
+        let staged = get_git_changes(&dir).expect("staged changes");
+        let s = staged.staged.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!((s.additions, s.deletions), (Some(3), Some(0)));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -165,8 +165,11 @@ describe("AI CLI Providers modal", () => {
   it("keeps one size on every tab, so switching tabs never resizes it", () => {
     const sized =
       /\n\.settings-modal\.settings-tabs-modal\.ai-cli-modal\s*\{[^}]*\}/.exec(rules)?.[0] ?? "";
-    expect(sized).toMatch(/width:\s*min\(1040px, 96vw\)/);
-    expect(sized).toMatch(/height:\s*min\(720px, 92vh\)/);
+    // The shared large-dialog size (also used by Settings and Git changes).
+    expect(sized).toMatch(/width:\s*var\(--dialog-large-w\)/);
+    expect(sized).toMatch(/height:\s*var\(--dialog-large-h\)/);
+    expect(rules).toMatch(/--dialog-large-w:\s*min\(1120px, calc\(100vw - 48px\)\)/);
+    expect(rules).toMatch(/--dialog-large-h:\s*min\(720px, calc\(100vh - 96px\)\)/);
     expect(rules).not.toMatch(/\.is-wide\b/);
     const panel = readFileSync(join(__dirname, "../components/AiCliPanel.tsx"), "utf8");
     expect(panel).toContain('className="settings-modal settings-tabs-modal ai-cli-modal"');

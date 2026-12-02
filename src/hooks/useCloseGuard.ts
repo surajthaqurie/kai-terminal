@@ -1,9 +1,11 @@
 import { useCallback, useRef, useState, type RefObject } from "react";
 import { closeAppWindow } from "../services/appWindow";
 import {
-  countBusyPanes,
+  busyTabsOf,
   describeClose,
+  findBusyPanes,
   liveSessionIds,
+  type BusyTab,
   type CloseConfirmation,
   type CloseKind,
 } from "../services/closeGuard";
@@ -12,6 +14,9 @@ import type { TerminalTab } from "../types/terminal";
 import type { Workspace } from "../services/workspaces";
 
 export interface PendingClose extends CloseConfirmation {
+  kind: CloseKind;
+  /** The tabs whose running commands the close would end (tab order). */
+  stopping: BusyTab[];
   confirm: () => void;
   cancel: () => void;
 }
@@ -59,7 +64,8 @@ export function useCloseGuard({
         return;
       }
       busy.current = true;
-      void countBusyPanes(paneIds, backendIdOf).then((running) => {
+      void findBusyPanes(paneIds, backendIdOf).then((busyPanes) => {
+        const running = busyPanes.length;
         if (running === 0) {
           busy.current = false;
           proceed();
@@ -72,12 +78,14 @@ export function useCloseGuard({
         };
         setPending({
           ...describeClose(kind, running),
+          kind,
+          stopping: busyTabsOf(tabsRef.current, busyPanes),
           confirm: () => finish(true),
           cancel: () => finish(false),
         });
       });
     },
-    [backendIdOf]
+    [backendIdOf, tabsRef]
   );
 
   const requestCloseTab = useCallback(

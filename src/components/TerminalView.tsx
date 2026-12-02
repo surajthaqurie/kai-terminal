@@ -23,6 +23,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import type { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import { canFitPane, createPtySizeSync, serializeLatest, type PtySizeSync } from "./terminalFit";
+import { commandKeystrokes, waitForShellQuiet } from "../services/initialCommand";
 import {
   GPU_REATTACH_DELAYS_MS,
   attachGpuRenderer,
@@ -71,6 +72,7 @@ import { TERMINAL_MODE_RESET_SEQ, scanAgentFinishedTail } from "../services/term
 import {
   STALE_REPLY_WINDOW_MS,
   preparePasteText,
+  stripCopiedPromptChrome,
   shouldAutoResetModes,
   stripStaleTerminalReplies,
   stripStuckInputReports,
@@ -122,6 +124,11 @@ interface TerminalViewProps {
    * and redraw its screen instead of starting a new one. Read once, on mount.
    */
   adopt?: PaneAdoption;
+  /**
+   * Typed into the shell once, when it first starts and its prompt is up (the dependency
+   * setup's Install buttons). Read once, on mount; a Restart never types it again.
+   */
+  initialCommand?: string;
   onSessionStatusChange?: (status: SessionStatus, message?: string) => void;
   /** `undefined` when the shell's exit status could not be determined. */
   onExit?: (exitCode?: number) => void;
@@ -152,6 +159,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       visible = true,
       resetKey = 0,
       adopt,
+      initialCommand,
       onSessionStatusChange,
       onExit,
       onCwdResolved,
@@ -183,6 +191,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     // mid-attach still ends it), the serializer that snapshots the screen, and the
     // writer for output that was held during a move that did not happen.
     const adoptRef = useRef(adopt);
+    // One-shot command for the first shell this pane starts, and when it last printed.
+    const initialCommandRef = useRef(initialCommand);
+    const lastOutputAtRef = useRef(0);
     const pendingAdoptIdRef = useRef<string | null>(null);
     // Bumped when the terminal is torn down, so the image add-on finishing its load afterwards is
     // dropped. Search and Serialize have their own slots that do the same (`createLazyAddonSlot`).
@@ -371,7 +382,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     // under the backend's per-call bound and sends the chunks in order, so the
     // ESC[200~ / ESC[201~ markers wrap the whole paste, not each chunk. A
     // failed chunk stops the rest and rejects once (one message below).
-    const pasteToPty = (text: string) => {
+    const pasteToPty = (raw: string) => {
+      // Copied out of an AI CLI's input box, text carries its rules and `❯` marker.
+      const text = stripCopiedPromptChrome(raw);
       const backendId = backendPtyIdRef.current;
       const term = xtermRef.current;
       if (!text || !backendId || !term) return;
@@ -443,6 +456,22 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       },
       handoffResume: (released: HandoffRelease) => resumeHeldRef.current(released),
     }));
+
+    /** Types the pane's one-shot command into session `id` once its prompt is up. */
+    const typeInitialCommand = (id: string) => {
+      const keys = initialCommandRef.current ? commandKeystrokes(initialCommandRef.current) : null;
+      initialCommandRef.current = undefined;
+      if (!keys) return;
+      void waitForShellQuiet(
+        () => lastOutputAtRef.current,
+        () => backendPtyIdRef.current === id
+      ).then((ready) => {
+        if (!ready) return;
+        PtyService.writeToPty(id, keys).catch(() => {
+          // The shell already ended: nothing to type into.
+        });
+      });
+    };
 
     // ---- Shared by starting a shell and attaching to a moved one ---------------------------
     /** The pane's session is `id`, running at the grid it was started at: make it live. */
@@ -575,6 +604,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         markLive(sessionInfo.id, cols, rows);
         cwdTracker.sessionStarted(sessionInfo.cwd);
         replayHeld(sessionInfo.id);
+        typeInitialCommand(sessionInfo.id);
       } catch (err: unknown) {
         launchFailed(mySeq, err, "[Shell failed to start]");
       } finally {
@@ -966,6 +996,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // `counted`: the backend counted these bytes as sent to this pane (a live event).
       // Output handed over by a window move (`HandoffRelease`) was never sent as events.
       const handleOutput = (payload: { id: string; data: string }, counted = true) => {
+        lastOutputAtRef.current = Date.now();
         output.push(payload.data, counted);
         // Ghost-typing auto-recovery: `kai` Code Mode runs print
         // "[kai] Agent finished" once the agent child settles. The CLI

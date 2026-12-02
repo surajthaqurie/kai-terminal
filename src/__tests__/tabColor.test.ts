@@ -86,12 +86,14 @@ describe("TabBar tab color", () => {
     await React.act(async () => {
       tabEl.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     });
-    const swatches = Array.from(container.querySelectorAll(".tab-color-swatch"));
-    // 1 default swatch + every preset; Custom is its own button below them.
+    const swatches = Array.from(
+      container.querySelectorAll(".tab-color-swatches .tab-color-swatch")
+    );
+    // 1 default swatch + every preset on one line; Custom is its own swatch on the next.
     expect(swatches).toHaveLength(TAB_COLOR_PRESETS.length + 1);
     const custom = container.querySelector(".tab-color-custom");
     expect(custom?.getAttribute("aria-label")).toBe("Custom tab color");
-    expect(custom?.classList.contains("tab-color-swatch")).toBe(false);
+    expect(custom?.closest(".tab-color-swatches")).toBeNull();
 
     // Pick the first preset.
     await React.act(async () => {
@@ -142,17 +144,17 @@ describe("TabBar tab color", () => {
     container.remove();
   });
 
-  it("Custom opens Kai's own picker in the menu, previews live and applies the colour", async () => {
+  it("Custom opens Kai's own picker in the menu and every change applies at once", async () => {
     const React = await import("react");
     const { createRoot } = await import("react-dom/client");
     const { TabBar } = await import("../components/TabBar");
-    localStorage.clear();
 
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
     const calls: Array<{ id: string; color: string | undefined }> = [];
-    const render = (color?: string) =>
+    let color: string | undefined;
+    const render = () =>
       root.render(
         React.createElement(TabBar, {
           tabs: [makeTab("t1", "Terminal 1", color)],
@@ -162,17 +164,20 @@ describe("TabBar tab color", () => {
           onNewTab: () => {},
           onSetTabColor: (id: string, c: string | undefined) => {
             calls.push({ id, color: c });
+            color = c;
+            render();
           },
         })
       );
     await React.act(async () => render());
 
     const tabEl = () => container.querySelector('[data-tab-id="t1"]') as HTMLElement;
+    const custom = () => container.querySelector<HTMLButtonElement>(".tab-color-custom")!;
     const openMenu = async () => {
       await React.act(async () => {
         tabEl().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
       });
-      return container.querySelector<HTMLButtonElement>(".tab-color-custom")!;
+      return custom();
     };
     const typeHex = async (value: string) => {
       const input = container.querySelector<HTMLInputElement>(".tab-color-hex")!;
@@ -185,51 +190,110 @@ describe("TabBar tab color", () => {
 
     // The system colour dialog is gone: Custom opens the picker inside the menu.
     expect(container.querySelector('input[type="color"]')).toBeNull();
-    const custom = await openMenu();
-    expect(custom.textContent).toContain("Custom");
-    await React.act(async () => custom.click());
+    await openMenu();
+    // A swatch of its own, on the line below the presets, showing Kai blue until one is picked.
+    expect(custom().classList.contains("tab-color-swatch")).toBe(true);
+    expect(custom().parentElement!.classList.contains("tab-color-swatches")).toBe(false);
+    expect(
+      custom().querySelector<HTMLElement>(".tab-color-custom-fill")!.style.backgroundColor
+    ).toBe("rgb(137, 180, 250)");
+    await React.act(async () => custom().click());
     expect(container.querySelector(".tab-context-menu")).not.toBeNull();
     expect(container.querySelector(".tab-color-picker")).not.toBeNull();
-    expect(custom.getAttribute("aria-expanded")).toBe("true");
+    expect(custom().getAttribute("aria-expanded")).toBe("true");
 
-    // Typing a colour shows it on the tab right away, without saving it yet.
+    // No Apply / Cancel and no Recent row.
+    expect(container.querySelector(".tab-color-picker button")).toBeNull();
+    expect(container.textContent).not.toContain("Recent");
+
+    // Typing a colour applies it to the tab at once; the menu stays open for more changes.
     await typeHex("123abc");
-    expect(tabEl().style.getPropertyValue("--tab-color")).toBe("#123abc");
-    expect(calls).toEqual([]);
-
-    // Cancel puts the tab back as it was.
-    await React.act(async () =>
-      container.querySelector<HTMLButtonElement>(".tab-color-actions .btn-secondary")!.click()
-    );
-    expect(container.querySelector(".tab-color-picker")).toBeNull();
-    expect(tabEl().classList.contains("has-color")).toBe(false);
-
-    // Apply saves it, closes the menu and remembers it as a recent colour.
-    await React.act(async () => custom.click());
-    await typeHex("#123ABC");
-    await React.act(async () =>
-      container.querySelector<HTMLButtonElement>(".tab-color-actions .btn-primary")!.click()
-    );
     expect(calls).toEqual([{ id: "t1", color: "#123abc" }]);
-    expect(container.querySelector(".tab-context-menu")).toBeNull();
-
-    // A custom colour shows on the Custom button and in the heading, and is offered as recent.
-    await React.act(async () => render("#123abc"));
-    const again = await openMenu();
-    expect(again.getAttribute("aria-pressed")).toBe("true");
-    expect(again.title).toContain("#123abc");
+    expect(tabEl().style.getPropertyValue("--tab-color")).toBe("#123abc");
+    expect(container.querySelector(".tab-color-picker")).not.toBeNull();
+    expect(custom().getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector(".tab-color-current")!.textContent).toContain("#123abc");
-    await React.act(async () => again.click());
-    expect(container.querySelector('[aria-label="Recent colour #123abc"]')).not.toBeNull();
 
-    // Escape closes only the picker; the menu stays open.
-    await typeHex("#ff0000");
+    // An arrow key on the hue bar applies too.
+    const hue = container.querySelector<HTMLElement>(".tab-color-hue")!;
+    await React.act(async () => {
+      hue.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1].color).not.toBe("#123abc");
+
+    // Escape closes only the picker and keeps the applied colour.
     await React.act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(container.querySelector(".tab-color-picker")).toBeNull();
     expect(container.querySelector(".tab-context-menu")).not.toBeNull();
-    expect(tabEl().style.getPropertyValue("--tab-color")).toBe("#123abc");
+    expect(tabEl().style.getPropertyValue("--tab-color")).toBe(calls[1].color);
+
+    // Enter in the hex field means done: the menu closes.
+    await React.act(async () => custom().click());
+    await typeHex("#ff0000");
+    await React.act(async () => {
+      container
+        .querySelector<HTMLInputElement>(".tab-color-hex")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(calls[calls.length - 1].color).toBe("#ff0000");
+    expect(container.querySelector(".tab-context-menu")).toBeNull();
+
+    root.unmount();
+    container.remove();
+  });
+
+  it("a drag on the colour square shows the colour live and applies it on release", async () => {
+    const React = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { TabBar } = await import("../components/TabBar");
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const calls: Array<string | undefined> = [];
+    await React.act(async () =>
+      root.render(
+        React.createElement(TabBar, {
+          tabs: [makeTab("t1", "Terminal 1")],
+          activeTabId: "t1",
+          onSelectTab: () => {},
+          onCloseTab: () => {},
+          onNewTab: () => {},
+          onSetTabColor: (_id: string, c: string | undefined) => calls.push(c),
+        })
+      )
+    );
+    const tabEl = container.querySelector('[data-tab-id="t1"]') as HTMLElement;
+    await React.act(async () => {
+      tabEl.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    await React.act(async () =>
+      container.querySelector<HTMLButtonElement>(".tab-color-custom")!.click()
+    );
+
+    const sv = container.querySelector<HTMLElement>(".tab-color-sv")!;
+    sv.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100 }) as DOMRect;
+    const pointer = (type: string, x: number, y: number) => {
+      const e = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+      Object.defineProperty(e, "pointerId", { value: 1 });
+      return e;
+    };
+    await React.act(async () => {
+      sv.dispatchEvent(pointer("pointerdown", 100, 0));
+      sv.dispatchEvent(pointer("pointermove", 50, 50));
+    });
+    // Live on the tab, not applied yet.
+    expect(calls).toEqual([]);
+    expect(tabEl.style.getPropertyValue("--tab-color")).not.toBe("");
+    const live = tabEl.style.getPropertyValue("--tab-color");
+    await React.act(async () => {
+      sv.dispatchEvent(pointer("pointerup", 50, 50));
+    });
+    expect(calls).toEqual([live]);
 
     root.unmount();
     container.remove();

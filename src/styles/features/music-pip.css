@@ -16,7 +16,8 @@ html.music-pip-window #root {
   color: var(--text-primary);
   border: 1px solid var(--border-default);
   overflow: hidden;
-  cursor: grab;
+  /* The normal arrow: the window still drags, without a grab hand. */
+  cursor: default;
   /* Dim Opacity from the player; full while the pointer is over it. */
   opacity: var(--music-pip-opacity, 1);
   transition: opacity 0.2s ease;
@@ -29,9 +30,6 @@ html.music-pip-window #root {
 /* Just the video while the controls rest: no cursor either. */
 .music-pip:not(.music-pip-chrome):not(.music-pip-idle) {
   cursor: none;
-}
-.music-pip:active {
-  cursor: grabbing;
 }
 .music-pip button,
 .music-pip input {
@@ -90,7 +88,7 @@ html.music-pip-window #root {
   gap: 6px;
   height: 32px;
   padding: 0 6px 0 10px;
-  cursor: grab;
+  cursor: default;
   background: linear-gradient(rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0));
 }
 .music-pip-head-icon {

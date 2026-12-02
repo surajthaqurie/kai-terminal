@@ -1,5 +1,7 @@
 import { FC, useEffect, useState } from "react";
 import { useModalBehavior } from "../hooks/useModalBehavior";
+import { useDraggableDialog } from "../hooks/useDraggableDialog";
+import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { X, Copy } from "lucide-react";
 import { getDiagnostics, DiagnosticsReport } from "../services/diagnosticsService";
 
@@ -7,10 +9,20 @@ interface DiagnosticsModalProps {
   isOpen: boolean;
   onClose: () => void;
   lastError?: string | null;
+  /** Opens the dependency setup (missing Git, Node.js, AI CLIs). */
+  onOpenDependencies?: () => void;
 }
 
-export const DiagnosticsModal: FC<DiagnosticsModalProps> = ({ isOpen, onClose, lastError }) => {
+export const DiagnosticsModal: FC<DiagnosticsModalProps> = ({
+  isOpen,
+  onClose,
+  lastError,
+  onOpenDependencies,
+}) => {
   const dialogRef = useModalBehavior(isOpen, onClose);
+  // Move it by its header, resize it from its corner, double-click to re-centre.
+  useDraggableDialog(dialogRef, "kai.diagnostics.placement", isOpen);
+  const backdrop = useBackdropDismiss(onClose);
   const [report, setReport] = useState<DiagnosticsReport | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -62,7 +74,7 @@ export const DiagnosticsModal: FC<DiagnosticsModalProps> = ({ isOpen, onClose, l
   return (
     <div
       className="modal-backdrop"
-      onClick={onClose}
+      {...backdrop}
       role="dialog"
       aria-modal="true"
       aria-label="Diagnostics and recovery"
@@ -127,6 +139,11 @@ export const DiagnosticsModal: FC<DiagnosticsModalProps> = ({ isOpen, onClose, l
             <button className="btn btn-secondary" onClick={handleDownload}>
               Download (.json)
             </button>
+            {onOpenDependencies && (
+              <button className="btn btn-secondary" onClick={onOpenDependencies}>
+                Check dependencies
+              </button>
+            )}
           </div>
           <button className="btn btn-primary" onClick={onClose}>
             Close

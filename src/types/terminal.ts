@@ -111,6 +111,11 @@ export interface TerminalPane {
    * when the status is unknown. Transient (never saved).
    */
   exited?: { code?: number };
+  /**
+   * A command typed into the shell once, when it first starts (the dependency setup's
+   * Install buttons). Never re-run on Restart. Transient (never saved).
+   */
+  initialCommand?: string;
 }
 
 /**

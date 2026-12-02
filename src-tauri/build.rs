@@ -120,6 +120,7 @@ const APP_COMMANDS: &[&str] = &[
     "search_youtube_videos_cmd",
     "fetch_youtube_playlist_cmd",
     "get_diagnostics",
+    "check_dependencies_cmd",
     "open_terminal_window",
     "take_window_seed",
     "terminal_window_at",

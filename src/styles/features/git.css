@@ -44,24 +44,16 @@
 }
 
 /* =========================================================================
-   VS Code-style Source Control & Diff Review Modal
+   Review changes (GitChangesModal)
+   Same size and placement as the other large dialogs (--dialog-large-*);
+   movable through hooks/useDraggableDialog (shared rules in primitives/dialog.css).
    ========================================================================= */
 
-.git-changes-backdrop {
-  padding: 20px;
-}
-
 .git-changes-modal {
-  /* Windowed by default (not fullscreen): centered dialog the user can
-     resize from any edge/corner via the custom `.git-resize-handle`
-     grips (like a normal terminal window). Fullscreen remains
-     available through the header toggle (`.git-fullscreen`). The size
-     lives in React state and is ignored while fullscreen, so a manual
-     resize can never stick around and break fullscreen. */
-  width: min(1180px, 100%);
-  height: min(820px, 100%);
-  min-width: min(720px, 100%);
-  min-height: 480px;
+  width: var(--dialog-large-w);
+  height: var(--dialog-large-h);
+  max-width: 96vw;
+  max-height: 92vh;
   background-color: var(--bg-surface);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
@@ -69,161 +61,59 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  position: relative;
   color: var(--text-primary);
   animation: scaleIn var(--transition-fast);
-  resize: none;
 }
 
-.git-changes-modal.git-fullscreen {
-  width: 100% !important;
-  height: 100% !important;
-  max-width: none;
-  max-height: none;
-  min-width: 0;
-  min-height: 0;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-  resize: none;
-}
-
-/* Custom resize grips on all four edges + four corners. Transparent by
-   default; accent highlight on hover so the dialog still looks clean. */
-.git-resize-handle {
-  position: absolute;
-  z-index: 5;
-  touch-action: none;
-}
-
-.git-resize-n,
-.git-resize-s {
-  left: 8px;
-  right: 8px;
-  height: 8px;
-  cursor: ns-resize;
-}
-
-.git-resize-n {
-  top: -4px;
-}
-
-.git-resize-s {
-  bottom: -4px;
-}
-
-.git-resize-e,
-.git-resize-w {
-  top: 8px;
-  bottom: 8px;
-  width: 8px;
-  cursor: ew-resize;
-}
-
-.git-resize-e {
-  right: -4px;
-}
-
-.git-resize-w {
-  left: -4px;
-}
-
-.git-resize-ne,
-.git-resize-nw,
-.git-resize-se,
-.git-resize-sw {
-  width: 14px;
-  height: 14px;
-}
-
-.git-resize-ne {
-  top: -7px;
-  right: -7px;
-  cursor: nesw-resize;
-}
-
-.git-resize-sw {
-  bottom: -7px;
-  left: -7px;
-  cursor: nesw-resize;
-}
-
-.git-resize-nw {
-  top: -7px;
-  left: -7px;
-  cursor: nwse-resize;
-}
-
-.git-resize-se {
-  bottom: -7px;
-  right: -7px;
-  cursor: nwse-resize;
-}
-
-.git-changes-divider {
-  flex: 0 0 6px;
-  cursor: col-resize;
-  background: transparent;
-  position: relative;
-}
-
-.git-changes-divider::after {
-  content: "";
-  position: absolute;
-  inset: 0 2px;
-  background: var(--border-subtle);
-  border-radius: 2px;
-}
-
-.git-changes-divider:hover::after {
-  background: var(--accent-primary);
+.git-changes-modal.is-movable {
+  min-width: min(640px, 96vw);
+  min-height: min(420px, 92vh);
+  max-width: 98vw;
+  max-height: 96vh;
 }
 
 .git-changes-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 16px;
-  background-color: var(--bg-header);
-  border-bottom: 1px solid var(--border-subtle);
+  gap: var(--space-2);
   flex: 0 0 auto;
 }
 
-.git-changes-title-group {
+.git-changes-titles {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.git-changes-title-group .title-icon {
-  color: var(--accent-primary);
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .git-changes-title {
-  margin: 0;
   font-size: var(--text-md);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
 
-.git-branch-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.git-changes-subtitle {
   font-size: var(--text-xs);
-  background-color: var(--accent-subtle);
-  border: 1px solid var(--border-accent);
-  color: var(--accent-primary);
-  border-radius: var(--radius-xs);
-  padding: 1px 7px;
-  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.git-changes-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.git-branch {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+
+.git-add {
+  color: var(--color-success);
+}
+
+.git-del {
+  color: var(--color-danger);
+}
+
+.git-zero {
+  color: var(--text-tertiary);
 }
 
 .git-action-banner {
@@ -243,274 +133,281 @@
   border-bottom: 1px solid var(--color-danger);
   color: var(--color-danger);
   font-size: var(--text-sm);
-  padding: 6px 16px;
+  padding: 4px 8px 4px 16px;
 }
 
+.git-error-banner > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Small square icon button (row actions, group actions, dismiss). */
+.git-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: default;
+  transition-property: background-color, color;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-standard);
+}
+
+.git-icon-btn:hover:not(:disabled) {
+  background-color: var(--state-hover);
+  color: var(--text-primary);
+}
+
+.git-icon-btn.danger:hover:not(:disabled) {
+  color: var(--color-danger);
+}
+
+.git-icon-btn:disabled {
+  opacity: var(--state-disabled-opacity);
+}
+
+.git-icon-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: -1px;
+}
+
+/* ——— Layout ——— */
 .git-changes-content {
   display: flex;
   flex: 1 1 0%;
   min-height: 0;
   overflow: hidden;
+  border-top: 1px solid var(--border-subtle);
 }
 
-/* Left Sidebar (VS Code Source Control Tree) */
 .git-changes-sidebar {
-  width: 320px;
-  min-width: 250px;
-  max-width: 400px;
-  border-right: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface-sunken);
+  flex: 0 0 320px;
+  /* Never wider than half the dialog, however far the divider was dragged. */
+  max-width: 50%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  background-color: var(--bg-surface-sunken);
   overflow: hidden;
 }
 
-.sidebar-filter-row {
-  display: flex;
-  align-items: center;
-  padding: 8px 10px;
-  gap: 8px;
+.git-changes-divider {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  position: relative;
+  outline: none;
+  touch-action: none;
+}
+
+.git-changes-divider::after {
+  content: "";
+  position: absolute;
+  inset: 0 2px;
+  background: var(--border-subtle);
+  border-radius: 2px;
+}
+
+.git-changes-divider:hover::after,
+.git-changes-divider:focus-visible::after {
+  background: var(--accent-primary);
+}
+
+.git-filter {
+  position: relative;
+  padding: var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.sidebar-filter-input {
-  flex: 1;
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  color: var(--text-primary);
+.git-filter-icon {
+  position: absolute;
+  left: calc(var(--space-2) + 9px);
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.git-filter-input {
+  width: 100%;
+  padding-left: 28px;
+}
+
+.git-file-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: var(--space-1) 0 var(--space-2);
+}
+
+.git-list-note {
+  padding: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.git-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-2) var(--space-2) var(--space-1) var(--space-3);
   font-size: var(--text-xs);
-  padding: 5px 8px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+.git-group-count {
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.git-group-head .git-icon-btn {
+  margin-left: auto;
+}
+
+/* One changed file. The slot on the right has a fixed width and holds the line
+   counts, or the actions while the row is hovered / focused, so the file name
+   never moves or re-wraps. */
+.git-file-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 3px var(--space-2) 3px var(--space-3);
+  font-size: var(--text-sm);
+  cursor: default;
   outline: none;
 }
 
-.sidebar-filter-input:focus {
-  border-color: var(--accent-primary);
+.git-file-row:hover {
+  background-color: var(--state-hover);
 }
 
-.total-changes-count {
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-  white-space: nowrap;
+.git-file-row.selected {
+  background-color: var(--accent-subtle);
+  box-shadow: inset 2px 0 0 var(--accent-primary);
 }
 
-.changes-tree-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 6px 0;
+.git-file-row:focus-visible {
+  box-shadow: inset 0 0 0 var(--focus-ring-width) var(--focus-ring-color);
 }
 
-.changes-section {
-  margin-bottom: 12px;
-}
-
-.section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 5px 12px;
+.git-st {
+  flex: none;
+  width: 16px;
+  text-align: center;
+  font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: 700;
-  letter-spacing: 0.5px;
-  color: var(--text-tertiary);
-  text-transform: uppercase;
+  color: var(--text-secondary);
 }
 
-.section-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.shortcut-filter {
-  width: 100%;
-  margin-top: 12px;
-}
-
-.section-action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  background: transparent;
-  border: none;
-  color: var(--text-tertiary);
-  cursor: default;
-  font-size: var(--text-xs);
-  padding: 2px 6px;
-  border-radius: var(--radius-xs);
-  /* Explicit properties: never animate layout. */
-  transition-property: background-color, border-color, color, box-shadow, opacity, transform;
-  transition-duration: var(--duration-fast);
-  transition-timing-function: var(--ease-standard);
-}
-
-.section-action-btn:hover {
-  background-color: var(--bg-surface-elevated);
-  color: var(--text-primary);
-}
-
-.file-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 12px;
-  cursor: default;
-  border-left: 2px solid transparent;
-  transition:
-    background-color var(--transition-fast),
-    border-color var(--transition-fast);
-}
-
-.file-row:hover {
-  background-color: var(--bg-surface);
-}
-
-.file-row.selected {
-  background-color: var(--bg-surface-elevated);
-  border-left-color: var(--accent-primary);
-}
-
-.file-icon-wrap {
-  display: flex;
-  align-items: center;
-  flex: 0 0 auto;
-}
-
-.file-status-icon.modified {
+.git-st-M {
   color: var(--color-warning);
 }
-.file-status-icon.added {
+
+.git-st-A,
+.git-st-U,
+.git-st-C {
   color: var(--color-success);
 }
-.file-status-icon.deleted {
+
+.git-st-D {
   color: var(--color-danger);
 }
 
-.file-name {
-  font-size: var(--text-sm);
-  color: var(--text-primary);
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.git-st-R {
+  color: var(--color-info);
+}
+
+.git-file-name {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  overflow: hidden;
+  white-space: nowrap;
 }
 
-.file-dir {
+.git-file-base {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+}
+
+.git-file-dir {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--text-xs);
   color: var(--text-tertiary);
-  font-family: var(--font-mono);
-  font-weight: 400;
 }
 
-.file-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
-  border-radius: var(--radius-xs);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  font-family: var(--font-mono);
-  line-height: 1;
-  text-align: center;
-  user-select: none;
-  flex: 0 0 auto;
+.git-file-slot {
+  flex: 0 0 64px;
+  position: relative;
+  height: 22px;
 }
 
-.file-badge.badge-modified {
-  color: var(--color-warning);
-  background-color: var(--color-warning-bg);
-}
-
-.file-badge.badge-added {
-  color: var(--color-success);
-  background-color: var(--color-success-bg);
-}
-
-.file-badge.badge-deleted {
-  color: var(--color-danger);
-  background-color: var(--color-danger-bg);
-}
-
-.file-badge.badge-renamed {
-  color: var(--accent-primary);
-  background-color: var(--accent-subtle);
-}
-
-.file-badge.badge-untracked {
-  color: var(--color-purple);
-  background-color: var(--color-purple-bg);
-}
-
-.file-row-actions {
+.git-file-stat,
+.git-file-actions {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.git-file-stat {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.git-file-actions {
   gap: 2px;
-  opacity: 0;
-  flex: 0 0 auto;
-  transition: opacity var(--transition-fast);
+  visibility: hidden;
 }
 
-.file-row:hover .file-row-actions,
-.file-row.selected .file-row-actions,
-.file-row:focus-within .file-row-actions {
-  opacity: 1;
+.git-file-row:hover .git-file-actions,
+.git-file-row:focus-within .git-file-actions {
+  visibility: visible;
 }
 
-/* Touch / pen devices have no hover: always show the per-file
-   Stage / Discard actions so they stay reachable on every OS. */
+.git-file-row:hover .git-file-stat,
+.git-file-row:focus-within .git-file-stat {
+  visibility: hidden;
+}
+
+/* Touch screens have no hover: keep the actions visible on the selected row. */
 @media (hover: none) {
-  .file-row-actions {
-    opacity: 1;
+  .git-file-row.selected .git-file-actions {
+    visibility: visible;
+  }
+
+  .git-file-row.selected .git-file-stat {
+    visibility: hidden;
   }
 }
 
-.file-action-btn {
-  background: transparent;
-  border: none;
-  color: var(--text-tertiary);
-  padding: 3px;
-  border-radius: var(--radius-xs);
-  cursor: default;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  /* Explicit properties: never animate layout. */
-  transition-property: background-color, border-color, color, box-shadow, opacity, transform;
-  transition-duration: var(--duration-fast);
-  transition-timing-function: var(--ease-standard);
-}
-
-.file-action-btn:hover {
-  background-color: var(--bg-surface-elevated);
-  color: var(--text-primary);
-}
-
-.file-action-btn.danger-hover:hover {
-  color: var(--color-danger);
-}
-
-.changes-clean-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 36px 20px;
-  text-align: center;
-  color: var(--text-tertiary);
-  gap: 8px;
-}
-
-.clean-icon {
-  color: var(--color-success);
-}
-
-/* Right Diff Viewer Panel */
+/* ——— Diff pane ——— */
 .git-diff-viewer {
   flex: 1 1 0%;
   display: flex;
@@ -520,140 +417,134 @@
   background-color: var(--bg-surface);
 }
 
-.diff-container {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  overflow: hidden;
-}
-
-.diff-toolbar {
+.git-diff-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 8px 14px;
-  background-color: var(--bg-header);
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border-subtle);
-  /* Single toolbar space: Unified/Split toggle and Stage/Discard stay on
-     one row on every OS and window size — narrow windows scroll this row
-     horizontally instead of wrapping the actions onto a second line. */
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  gap: 12px;
+  background-color: var(--bg-header);
   flex: 0 0 auto;
-}
-
-.diff-file-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
+  /* One row on every window size: a narrow window scrolls the bar sideways. */
+  overflow-x: auto;
 }
 
-.diff-file-path {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--text-primary);
-  white-space: nowrap;
+.git-diff-path {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  min-width: 0;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  /* Long paths keep the file name visible: the ellipsis eats the folder. */
+  direction: rtl;
+  text-align: left;
 }
 
-.diff-stage-tag {
+.git-diff-dir {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.git-diff-tag {
+  flex: none;
   font-size: var(--text-xs);
   padding: 1px 6px;
   border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
   background-color: var(--bg-surface-elevated);
   color: var(--text-secondary);
-  border: 1px solid var(--border-subtle);
 }
 
-.diff-stats-badge {
+.git-seg {
+  flex: none;
   display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: var(--text-xs);
-  font-family: var(--font-mono);
-  font-weight: 700;
-}
-
-.diff-add-stat {
-  color: var(--color-success);
-}
-.diff-del-stat {
-  color: var(--color-danger);
-}
-
-.diff-view-controls {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-  flex-shrink: 0;
-}
-
-.mode-toggle-group {
-  display: inline-flex;
-  background-color: var(--bg-surface-sunken);
+  padding: 1px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
-  padding: 1px;
+  background-color: var(--bg-surface-sunken);
 }
 
-.mode-toggle-group .toggle-btn {
+.git-seg button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  background: transparent;
+  padding: 3px 8px;
   border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
   color: var(--text-secondary);
   font-size: var(--text-xs);
-  padding: 3px 8px;
-  border-radius: var(--radius-xs);
   cursor: default;
-  /* Explicit properties: never animate layout. */
-  transition-property: background-color, border-color, color, box-shadow, opacity, transform;
+  transition-property: background-color, color;
   transition-duration: var(--duration-fast);
   transition-timing-function: var(--ease-standard);
 }
 
-.mode-toggle-group .toggle-btn.active {
+.git-seg button:hover:not([aria-pressed="true"]) {
+  color: var(--text-primary);
+}
+
+.git-seg button[aria-pressed="true"] {
   background-color: var(--accent-primary);
   color: var(--text-inverse);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
 }
 
+.git-seg button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: -1px;
+}
+
+.git-diff-bar .btn {
+  flex: none;
+}
+
+.git-btn-danger:hover:not(:disabled) {
+  color: var(--color-danger);
+}
+
+/* Inline "are you sure" above the diff of the file it is about. */
 .discard-confirm-box {
-  background-color: var(--color-danger-bg);
-  border-bottom: 1px solid var(--color-danger);
-  padding: 10px 16px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-danger);
+  background-color: var(--color-danger-bg);
+  flex: 0 0 auto;
 }
 
-.discard-confirm-box p {
-  margin: 0;
-  font-size: var(--text-sm);
+.discard-confirm-icon {
+  flex: none;
   color: var(--color-danger);
-  font-weight: 500;
 }
 
-.discard-confirm-actions {
+.discard-confirm-text {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  column-gap: var(--space-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.discard-confirm-text strong {
+  color: var(--text-primary);
+}
+
+.discard-confirm-text span {
+  color: var(--text-secondary);
 }
 
 /* Diff Editor Content */
 .diff-editor-body {
   flex: 1 1 0%;
-  overflow-y: auto;
-  overflow-x: auto;
+  overflow: auto;
   background-color: var(--bg-surface-sunken);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -665,33 +556,102 @@
   box-shadow: inset 0 0 0 2px var(--accent-ring);
 }
 
-.diff-loading,
-.diff-empty-state,
-.diff-unselected-state {
+/* Empty, loading, error and clean states (centred in the body or the diff pane). */
+.git-state {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: var(--space-2);
   height: 100%;
-  padding: 30px;
+  padding: 32px var(--space-4);
   text-align: center;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.git-state strong {
+  font-size: var(--text-md);
+  color: var(--text-primary);
+}
+
+.git-state-detail {
+  max-width: 46ch;
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.git-state-detail code {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+
+.git-state-icon {
   color: var(--text-tertiary);
 }
 
-.diff-unselected-state .muted-icon {
-  color: var(--border-strong);
-  margin-bottom: 12px;
+.git-state-icon.danger {
+  color: var(--color-danger);
 }
 
-.diff-unselected-state h4,
-.diff-empty-state h4 {
-  margin: 0 0 6px 0;
-  color: var(--text-primary);
-  font-size: var(--text-md);
+.git-state-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-success-bg);
+  color: var(--color-success);
 }
 
-.diff-empty-state p {
-  user-select: text;
+.git-state .btn {
+  margin-top: var(--space-1);
+}
+
+.git-diff-loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+}
+
+.git-loading-line {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+  font-family: var(--font-sans);
+  color: var(--text-secondary);
+}
+
+.git-skeleton {
+  display: block;
+  height: 12px;
+  border-radius: var(--radius-xs);
+  background-color: var(--bg-surface-elevated);
+  animation: git-skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes git-skeleton-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .git-skeleton {
+    animation: none;
+  }
+}
+
+/* Settings > Shortcuts filter field. */
+.shortcut-filter {
+  width: 100%;
+  margin-top: 12px;
 }
 
 /* Unified Diff Rendering */

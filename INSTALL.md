@@ -133,6 +133,37 @@ Manifests for non-Debian formats are located in the `packaging/` folder. Snap an
 
 ---
 
+## First Launch on a Clean Computer
+
+The installers include everything the app itself needs. Some features also use
+tools from your own system:
+
+| Tool | Used for |
+| --- | --- |
+| **Git** | Branch status in the footer, Review Changes and other Git features |
+| **Node.js 18+ and npm** | Installing and running the AI coding CLIs |
+| **AI CLIs** (optional) | Claude Code, Codex, Gemini CLI, opencode, GitHub Copilot CLI |
+
+If Git or Node.js is missing, Kai opens **Set Up Dependencies** a few seconds
+after it starts. You can also open it any time from the command palette
+(`Ctrl+Shift+P` → "Set Up Dependencies") or from Diagnostics → "Check dependencies".
+
+Each missing tool has an **Install** button. It opens a new terminal tab and
+types the install command, so you can see it run and answer any password or
+permission prompt. Kai picks the package manager for your OS:
+
+| OS | Package manager (first one found) |
+| --- | --- |
+| Windows | winget → Scoop → Chocolatey |
+| macOS | Homebrew (Git without Homebrew: Apple's Command Line Tools, `xcode-select --install`) |
+| Linux | apt → dnf → yum → pacman → zypper → apk (Flatpak: the host's) |
+
+When the install finishes, press **Re-check**, then open a new tab to use the
+tool. You don't need to restart Kai. If no package manager is found, each tool
+links to its official download page.
+
+---
+
 ## Building from Source
 
 ### 1. Requirements

@@ -1207,10 +1207,11 @@ pub fn validate_external_url(url: &str) -> Result<(), TerminalError> {
     if !(url == EXTERNAL_URL_FALLBACK
         || is_allowed_github_repo_url(url)
         || is_allowed_youtube_url(url)
-        || is_allowed_azure_devops_url(url))
+        || is_allowed_azure_devops_url(url)
+        || crate::dependencies::is_download_page(url))
     {
         return Err(TerminalError::IoError(
-            "Refusing to open a URL outside the Kai Terminal releases page, a YouTube link or the Azure DevOps token page."
+            "Refusing to open a URL outside the Kai Terminal releases page, a YouTube link, the Azure DevOps token page or a dependency's download page."
                 .to_string(),
         ));
     }

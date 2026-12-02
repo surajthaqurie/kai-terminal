@@ -15,6 +15,7 @@ import { buildCommandActions } from "./components/commandActions";
 import {
   AiCliPanel,
   CommandPalette,
+  DependencySetupModal,
   DiagnosticsModal,
   GitChangesModal,
   GitStatusModal,
@@ -47,6 +48,12 @@ import { useTeamsUnread } from "./hooks/useTeamsUnread";
 import { useTerminalConfig } from "./hooks/useTerminalConfig";
 import { shouldRestoreTerminalFocus, useWindowRefit } from "./hooks/useWindowRefit";
 import { resolvePaneShell } from "./services/paneShell";
+import {
+  checkDependencies,
+  pickInstallShell,
+  shouldRemindAtStartup,
+  type DependencyReport,
+} from "./services/dependencyService";
 import { SettingsService } from "./services/settingsService";
 import { resolveEffectiveProjectDir } from "./services/projectService";
 import { isMacPlatform, musicShortcutHints, platformLabel } from "./services/shortcuts";
@@ -92,6 +99,7 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
   const [isAiCliOpen, setIsAiCliOpen] = useState(false);
   const [aiCliTab, setAiCliTab] = useState<AiCliTab>("providers");
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
+  const [isDependenciesOpen, setIsDependenciesOpen] = useState(false);
   const [isWorkspaceOpen, setIsWorkspaceOpen] = useState(false);
   // AI providers panel is scoped to a specific pane's directory, so each
   // split gets its own agent setup context instead of sharing one global.
@@ -194,6 +202,43 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     },
     [tabsNewTab, focusActiveTerminalSoon]
   );
+
+  /**
+   * Dependency setup's Install buttons: a new tab, in a shell the install command is
+   * written for, that types the command once its prompt is up. The user watches it run
+   * and answers any sudo/UAC/package-manager prompt themselves.
+   */
+  const runInstallInNewTab = useCallback(
+    (command: string, title: string, report: DependencyReport) => {
+      const shellPath = pickInstallShell(report.platform, config.shells, config.selectedShell);
+      tabsNewTab({ command, title, ...(shellPath ? { shellPath } : {}) });
+      focusActiveTerminalSoon();
+    },
+    [config.shells, config.selectedShell, tabsNewTab, focusActiveTerminalSoon]
+  );
+
+  // First launches on a clean machine: once, a few seconds after start-up (never competing
+  // with the first shell), offer the setup if Git or Node.js is missing. Closing it keeps
+  // it from coming back until something else goes missing. The main window only.
+  useEffect(() => {
+    if (secondary) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      checkDependencies(false)
+        .then((report) => {
+          if (!cancelled && report && shouldRemindAtStartup(report)) {
+            setIsDependenciesOpen(true);
+          }
+        })
+        .catch(() => {
+          // The check is a convenience; the palette command still opens the setup.
+        });
+    }, 4000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [secondary]);
 
   /** A split makes the new pane active, so type-ahead must land in it, not the pane it came from. */
   const splitPaneAndFocus = useCallback(
@@ -493,6 +538,7 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     clearTerminal: () => getActiveTerminal()?.clear(),
     openAiCli,
     openDiagnostics: () => setIsDiagnosticsOpen(true),
+    openDependencies: () => setIsDependenciesOpen(true),
     openSettings,
     openShortcutSettings,
   });
@@ -612,6 +658,7 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
             isCommandPaletteOpen ||
             isAiCliOpen ||
             isDiagnosticsOpen ||
+            isDependenciesOpen ||
             isWorkspaceOpen ? (
               <div className="modal-backdrop" aria-label="Loading panel" role="status">
                 <div className="command-palette-modal" style={{ padding: 16 }}>
@@ -685,7 +732,19 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
             isOpen={isDiagnosticsOpen}
             onClose={() => setIsDiagnosticsOpen(false)}
             lastError={lastError}
+            onOpenDependencies={() => {
+              setIsDiagnosticsOpen(false);
+              setIsDependenciesOpen(true);
+            }}
           />
+
+          {isDependenciesOpen && (
+            <DependencySetupModal
+              isOpen={isDependenciesOpen}
+              onClose={() => setIsDependenciesOpen(false)}
+              onRunInTerminal={runInstallInNewTab}
+            />
+          )}
 
           {!secondary && (
             <MusicHost
