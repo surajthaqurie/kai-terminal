@@ -5,6 +5,7 @@ import { act } from "react";
 import { useTabs } from "../hooks/useTabs";
 import { useSessionPersistence } from "../hooks/useSessionPersistence";
 import { LAYOUT_KEY } from "../services/tabFactory";
+import { noteTerminalInput } from "../services/userActivity";
 import type { Workspace } from "../services/workspaces";
 
 vi.mock("../services/appWindow", () => ({
@@ -98,6 +99,22 @@ describe("previous-session offer", () => {
     await mount();
     await act(async () => api.persistence.dismissRestore());
     expect(api.persistence.pendingRestore).toBeNull();
+    expect(titles()).toEqual(["Terminal 1"]);
+    await layoutSaved();
+    expect(saved()?.map((t) => t.title)).toEqual(["Terminal 1"]);
+  });
+
+  it("running a command withdraws the offer and saves the work in the starter tab", async () => {
+    await mount();
+    // Typing alone, arrow keys and terminal replies keep the offer open.
+    await act(async () => noteTerminalInput("l"));
+    await act(async () => noteTerminalInput("\x1b[A"));
+    await act(async () => noteTerminalInput("\x1b[12;1R"));
+    expect(api.persistence.pendingRestore).toHaveLength(2);
+
+    await act(async () => noteTerminalInput("\r"));
+    expect(api.persistence.pendingRestore).toBeNull();
+    expect(api.persistence.offerTabCount).toBe(0);
     expect(titles()).toEqual(["Terminal 1"]);
     await layoutSaved();
     expect(saved()?.map((t) => t.title)).toEqual(["Terminal 1"]);

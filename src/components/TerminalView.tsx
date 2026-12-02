@@ -66,6 +66,7 @@ import { guardLinkClicks, isOpenLinkClick, openTerminalLink } from "../services/
 import { CODE_MODE_OSC, parseCodeModeSignal } from "../core/codeModeSignal";
 import { TEAMS_OSC, parseTeamsSignal } from "../core/teamsSignal";
 import { createPaneCwdTracker, type PaneCwdTracker } from "../services/paneCwdTracker";
+import { noteTerminalInput } from "../services/userActivity";
 import { TERMINAL_MODE_RESET_SEQ, scanAgentFinishedTail } from "../services/terminalModes";
 import {
   STALE_REPLY_WINDOW_MS,
@@ -849,6 +850,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         // Enter submits the line (the cwd may now really change), so it must
         // not hold the footer path back as "still typing".
         cwdTracker.keyTyped(data);
+        noteTerminalInput(data);
         const backendId = backendPtyIdRef.current;
         if (backendId) {
           // Ghost-typing filter: when a fullscreen TUI dies without

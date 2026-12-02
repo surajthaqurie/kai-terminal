@@ -16,6 +16,7 @@ import {
 } from "../services/tabFactory";
 import { sanitizeWorkspaceForRestore, type Workspace } from "../services/workspaces";
 import { onIndividualWindowClose } from "../services/appWindow";
+import { onCommandSubmitted } from "../services/userActivity";
 import { openTerminalWindow } from "../services/terminalWindows";
 import {
   clearPreviousWindows,
@@ -233,6 +234,15 @@ export function useSessionPersistence({
     setPendingRestore(null);
     settleWindows();
   }, [settleWindows]);
+
+  // The offer is only for a user who has not started anything yet. Once a command is
+  // run, it counts as "Start fresh": the banner goes and the new work is saved (while
+  // the offer waited, work in the starter tab was held back and lost at the next launch).
+  const offerOpen = pendingRestore !== null || pendingWindows.length > 0;
+  useEffect(() => {
+    if (!enabled || !offerOpen) return;
+    return onCommandSubmitted(dismissRestore);
+  }, [enabled, offerOpen, dismissRestore]);
 
   const restoreWorkspace = useCallback(
     (ws: Workspace) => {
