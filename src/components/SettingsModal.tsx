@@ -933,8 +933,8 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                   <span>Open Kai Terminal at startup</span>
                 </label>
                 <p className="muted-text">
-                  Registers launch-at-login with the OS (Windows Run key, Linux XDG Autostart, macOS
-                  LaunchAgent). Applies when you save settings.
+                  Registers launch-at-login with the OS (Windows sign-in task, Linux XDG Autostart,
+                  macOS LaunchAgent). Applies when you save settings.
                 </p>
               </div>
 

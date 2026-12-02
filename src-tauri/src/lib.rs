@@ -1018,6 +1018,10 @@ pub fn run() {
                 // thread: a Windows file lock can block the immediate
                 // post-install delete, so the next start finishes the job.
                 let _ = crate::updater::cleanup_stale_update_downloads(24 * 60 * 60);
+                // Keep the sign-in entry early and pointing at this app:
+                // old Windows `Run` installs move to the logon task, and
+                // Linux/macOS entries with a stale path are rewritten.
+                autostart::refresh_autostart();
             });
             Ok(())
         })

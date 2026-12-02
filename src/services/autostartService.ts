@@ -5,7 +5,7 @@ const MOCK_KEY = "kai_autostart_enabled_mock";
 
 /**
  * Cross-platform "launch at startup" client.
- * In Tauri it delegates to the Rust backend (Windows Run key, Linux XDG
+ * In Tauri it delegates to the Rust backend (Windows sign-in task, Linux XDG
  * Autostart .desktop, macOS LaunchAgent). In browser/mock mode it persists
  * to localStorage so settings UI stays testable.
  */
