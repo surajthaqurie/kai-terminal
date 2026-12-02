@@ -149,26 +149,6 @@ html[data-theme="kai-light"] #root {
   user-select: text;
 }
 
-.mt-2 {
-  margin-top: var(--space-2);
-}
-
-.mt-3 {
-  margin-top: var(--space-3);
-}
-
-.mt-4 {
-  margin-top: var(--space-4);
-}
-
-.align-end {
-  align-self: flex-end;
-}
-
-.justify-start {
-  justify-content: flex-start;
-}
-
 /* A field group set apart from the one above it. */
 .section-divider {
   border-top: 1px solid var(--border-default);
