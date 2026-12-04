@@ -9,7 +9,8 @@
     "prebuild": "node scripts/sync-changesets.mjs && node scripts/sync-docs.mjs",
     "build": "next build",
     "start": "next start",
-    "preview": "next start"
+    "preview": "next start",
+    "screenshots": "node scripts/screenshots/take-screenshots.cjs"
   },
   "dependencies": {
     "lucide-react": "^0.460.0",

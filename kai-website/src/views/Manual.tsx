@@ -43,7 +43,7 @@ function firstSnippet(body: string): string | null {
 function parseManual(md: string): RefGroup[] {
   const body = stripH1(md);
   const lines = body.split('\n');
-  // Split top-level ## groups. Content before the first ## becomes "Core".
+  // Split top-level ## groups. Content before the first ## becomes "Overview".
   const chunks: { head: string | null; text: string }[] = [];
   let cur: string[] = [];
   let curHead: string | null = null;
@@ -62,8 +62,8 @@ function parseManual(md: string): RefGroup[] {
   return chunks
     .filter((c) => c.text)
     .map((c) => {
-      const title = c.head ?? 'Core';
-      const id = slugify(title) || 'core';
+      const title = c.head ?? 'Overview';
+      const id = slugify(title) || 'overview';
       // Split ### commands inside the group.
       const parts: string[][] = [[]];
       for (const line of c.text.split('\n')) {
@@ -162,7 +162,7 @@ export function ManualPage() {
       <PageHero
         badge={<><BookOpen size={14} /> CLI Reference</>}
         title="Commands"
-        sub="Every Kai command, grouped by workflow. Commands run inside Kai Terminal — except open and close, which launch or quit the app."
+        sub="Every Kai command, grouped by task. Most commands work in any terminal; running an AI tool, kai stop and kai graph need a Kai Terminal tab."
       />
 
       <section className="t-section" style={{ paddingTop: '1.5rem' }}>
@@ -173,7 +173,7 @@ export function ManualPage() {
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search commands — try “graph”, “agent”, “session”…"
+              placeholder="Search commands, for example “graph”, “azure” or “teams”"
               aria-label="Search commands"
               className="t-ref-search-input"
             />

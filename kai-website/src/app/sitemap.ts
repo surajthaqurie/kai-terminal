@@ -11,6 +11,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { path: '/guide', priority: 0.8, changeFrequency: 'weekly' as const },
     { path: '/commands', priority: 0.8, changeFrequency: 'weekly' as const },
     { path: '/mcp', priority: 0.7, changeFrequency: 'monthly' as const },
+    { path: '/gallery', priority: 0.6, changeFrequency: 'monthly' as const },
     { path: '/changelog', priority: 0.7, changeFrequency: 'weekly' as const },
     { path: '/docs', priority: 0.6, changeFrequency: 'weekly' as const },
     { path: '/faq', priority: 0.6, changeFrequency: 'monthly' as const },

@@ -26,7 +26,7 @@ export function Compare() {
     <Section id="compare">
       <SectionHead
         title="Why Kai?"
-        sub="A fast terminal that also works with the AI tools you already use."
+        sub="A fast, everyday terminal that also works with the AI tools you already use."
       />
       <div className="t-compare">
         <div className="t-panel t-table-wrap">
@@ -50,10 +50,10 @@ export function Compare() {
         <div className="t-panel">
           <div className="t-probe-head"><span>How it's built</span><span className="t-pill">Rust core</span></div>
           <ul className="t-check-list" style={{ marginTop: '1.25rem' }}>
-            <li><span><strong>Real system terminals</strong> — uses the OS terminal layer directly (ConPTY on Windows), no Electron in between.</span></li>
-            <li><span><strong>Splits that don't restart anything</strong> — resizing panes never kills or restarts your running programs.</span></li>
-            <li><span><strong>Keeps a map of your code</strong> — tracks functions, classes, and imports, and refreshes the map after each AI session.</span></li>
-            <li><span><strong>Tidy git history</strong> — a small git hook removes AI co-author lines from commit messages, and leaves your other hooks alone.</span></li>
+            <li><span><strong>Real system terminals:</strong> uses your operating system&rsquo;s own terminal layer, with no Electron in between.</span></li>
+            <li><span><strong>Splits that keep running:</strong> resizing a pane never stops or restarts your programs.</span></li>
+            <li><span><strong>A map of your code:</strong> tracks functions, classes and imports, and refreshes after each AI session.</span></li>
+            <li><span><strong>Tidy git history:</strong> a small git hook removes AI co-author lines from commit messages and leaves your other hooks alone.</span></li>
           </ul>
           <p className="t-micro" style={{ marginTop: '1.25rem' }}>Same app on macOS, Linux, and Windows. Free and MIT licensed.</p>
         </div>

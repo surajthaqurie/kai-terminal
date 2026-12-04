@@ -8,14 +8,15 @@ const COLS: Array<{ head: string; links: Array<[string, string, boolean?]> }> = 
     links: [
       ['/', 'Home'],
       ['/download', 'Download'],
+      ['/gallery', 'Gallery'],
       ['/changelog', 'Changelog'],
     ],
   },
   {
     head: 'Guides',
     links: [
-      ['/guide', 'Getting started'],
-      ['/commands', 'Commands manual'],
+      ['/guide', 'Get started'],
+      ['/commands', 'Commands'],
       ['/mcp', 'MCP reference'],
       ['/docs', 'Documentation'],
       ['/faq', 'FAQ'],
@@ -42,7 +43,7 @@ export function Footer() {
             <span className="t-version">MIT</span>
           </div>
           <p className="t-foot-clone">$ git clone {REPO_URL}.git</p>
-          <p style={{ color: 'var(--text-tertiary)', fontSize: '.8rem', marginTop: '0.5rem', lineHeight: 1.6 }}>MIT licensed. Start at the <Link to="/guide" style={{ color: 'var(--accent-cyan-fg)' }}>setup guide</Link> or pick a file on the <Link to="/download" style={{ color: 'var(--accent-cyan-fg)' }}>download page</Link>.</p>
+          <p style={{ color: 'var(--text-tertiary)', fontSize: '.8rem', marginTop: '0.5rem', lineHeight: 1.6 }}>MIT licensed. Start with the <Link to="/guide" style={{ color: 'var(--accent-cyan-fg)' }}>getting started guide</Link> or pick a file on the <Link to="/download" style={{ color: 'var(--accent-cyan-fg)' }}>download page</Link>.</p>
         </div>
         {COLS.map((col) => (
           <nav key={col.head} aria-label={col.head}>

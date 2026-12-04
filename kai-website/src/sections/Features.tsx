@@ -6,7 +6,7 @@ export function Features() {
     <Section id="features">
       <SectionHead
         title="What Kai does"
-        sub="Terminal first. Local CLI second. No account."
+        sub="A complete terminal, with extras for AI coding. No account needed."
       />
       <div className="t-grid-3">
         {FEATURES.map((f) => (

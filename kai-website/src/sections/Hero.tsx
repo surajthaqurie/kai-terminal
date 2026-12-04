@@ -58,7 +58,7 @@ export function Hero({ tag: serverTag, short: serverShort, version, rel: serverR
     <section className="t-hero">
       <div className="t-hero-inner">
         <div className="t-enter" style={{ animationDelay: '0ms' }}>
-          <Badge>{tag} · MIT · Tauri 2 + Rust</Badge>
+          <Badge>{tag} · Free and open source</Badge>
         </div>
 
         <h1 className="t-hero-title t-enter" style={{ animationDelay: '70ms' }}>
@@ -67,14 +67,14 @@ export function Hero({ tag: serverTag, short: serverShort, version, rel: serverR
         </h1>
 
         <p className="t-hero-sub t-enter" style={{ animationDelay: '140ms' }}>
-          Kai is a terminal for macOS, Linux, and Windows, with tabs, split
-          panes, and a built-in way to run AI coding tools on your own code.
-          Free and MIT licensed — no account, no tracking.
+          A fast, free terminal for Windows, macOS and Linux. Kai runs the AI
+          coding tools you already use, such as Claude Code, Cursor and Codex,
+          and gives them a map of your project. No account, no tracking.
         </p>
 
         {/* Interactive preview terminal on top */}
         <p className="t-hint t-enter t-terminal-hint" style={{ animationDelay: '200ms' }}>
-          <span>Try it — click a chip or type</span> <code>help</code> <span>and press Enter.</span>
+          <span>Try it: click a command, or type</span> <code>help</code> <span>and press Enter.</span>
         </p>
 
         <div className="t-enter" style={{ animationDelay: '260ms' }}>
@@ -98,13 +98,13 @@ export function Hero({ tag: serverTag, short: serverShort, version, rel: serverR
             <Code2 size={18} /> GitHub
           </Button>
           <Button href="/guide" variant="secondary">
-            Setup guide <ArrowRight size={16} />
+            Get started <ArrowRight size={16} />
           </Button>
         </div>
 
         {/* Direct downloads quick chips for the detected OS */}
         <div className="t-hero-dl-row t-enter" style={{ animationDelay: '360ms' }}>
-          <span className="t-hero-dl-label">Direct downloads:</span>
+          <span className="t-hero-dl-label">Other files:</span>
           <a
             href={primaryDownload.url}
             className="t-dl-chip t-dl-chip--active"
@@ -127,13 +127,13 @@ export function Hero({ tag: serverTag, short: serverShort, version, rel: serverR
           )}
           <span className="t-dl-sep">·</span>
           <Link to="/download" className="t-dl-link">
-            All platforms (macOS, Linux, Windows) →
+            All downloads →
           </Link>
         </div>
 
         {rel && rel.assets.length === 0 && (
           <p className="t-hero-reassure t-enter" style={{ animationDelay: '400ms' }}>
-            <span>Installers for {tag} aren't published yet — the download page shows how to build from source.</span>
+            <span>Installers for {tag} are not published yet. The download page shows how to build Kai from source.</span>
           </p>
         )}
       </div>

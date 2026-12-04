@@ -26,12 +26,13 @@ export function ThemeToggle() {
 }
 
 const NAV = [
-  ['/guide', 'Guide'],
+  ['/guide', 'Get started'],
+  ['/download', 'Download'],
   ['/commands', 'Commands'],
   ['/mcp', 'MCP'],
-  ['/download', 'Download'],
-  ['/changelog', 'Changelog'],
+  ['/gallery', 'Gallery'],
   ['/faq', 'FAQ'],
+  ['/changelog', 'Changelog'],
 ] as const;
 
 export function SiteHeader({ version }: { version: string }) {

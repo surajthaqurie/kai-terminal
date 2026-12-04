@@ -30,19 +30,19 @@ const COMMANDS = [
   {
     id: 'connect',
     title: 'Connect an agent',
-    body: 'Auto-wire Kai MCP into an agent’s configuration. Your repository code is never modified.',
+    body: 'Add Kai to an AI tool’s settings. Kai keeps a backup of the previous settings and never changes your code.',
     code: 'kai mcp claude          # Wire Claude Code (~/.claude.json)\nkai mcp cursor          # Wire Cursor (.cursor/mcp.json)\nkai mcp all             # Wire every detected agent',
   },
   {
     id: 'status',
     title: 'Check status',
-    body: 'Show the local MCP server status, available tools, and per-agent connection state.',
+    body: 'See which AI tools are installed, which are connected to Kai, and which tools Kai offers them.',
     code: 'kai mcp list            # Or: kai list mcp, kai list -m, kai list --mcp',
   },
   {
     id: 'disconnect',
     title: 'Disconnect an agent',
-    body: 'Remove Kai MCP from an agent. Repository code, caches, and project maps are preserved.',
+    body: 'Remove Kai from an AI tool’s settings. Your code and code maps stay as they are.',
     code: 'kai remove -m claude    # Or: kai remove --mcp claude, kai mcp remove claude',
   },
 ];
@@ -94,10 +94,22 @@ export function McpPage() {
       <PageHero
         badge={<><Terminal size={14} /> MCP</>}
         title="MCP reference"
-        sub="Kai runs a local MCP server over stdio, so connected coding tools can read your project map — privately, on your machine."
+        sub="How Kai shares a map of your code with your AI tools, and the tools it gives them. Everything runs on your computer."
       />
       <section className="t-section" style={{ paddingTop: '1rem' }}>
         <Container narrow>
+          <div className="t-manual-card">
+            <h2 className="t-doc-h2">What is MCP?</h2>
+            <p className="t-doc-p">
+              MCP (Model Context Protocol) is the standard way AI coding tools ask other programs for information.
+              Kai includes a small MCP server that answers questions about your project, such as where a function is
+              defined or which files import it. Your AI tool starts it by itself when it needs it.
+            </p>
+            <p className="t-doc-p">
+              You usually do not need any of the commands below: <code>kai claude .</code> (or your tool&rsquo;s name) sets
+              everything up the first time. Use them to connect, check or disconnect a tool yourself.
+            </p>
+          </div>
           {COMMANDS.map((c) => (
             <div key={c.id} id={`mcp-${c.id}`} className="t-manual-card">
               <h2 className="t-doc-h2">{c.title}</h2>
@@ -113,7 +125,7 @@ export function McpPage() {
 
           <div className="t-manual-card">
             <h2 className="t-doc-h2">Tools</h2>
-            <p className="t-doc-p">{tools.length} local tools your agent can call. Everything runs on-device.</p>
+            <p className="t-doc-p">The {tools.length} tools your AI tool can call. They only read your code map, and nothing leaves your computer.</p>
             <div className="t-manual-table-wrap">
               <table className="t-manual-table">
                 <thead><tr><th>Tool</th><th>Does</th></tr></thead>

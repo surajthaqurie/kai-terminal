@@ -9,20 +9,20 @@ export function AiCli() {
           <Badge tone="purple"><Bot size={14} /> For AI coding tools</Badge>
           <h2 className="t-section-title" style={{ textAlign: 'left' }}>Your code, ready for AI tools</h2>
           <p style={{ color: 'var(--text-secondary)', fontSize: '1.02rem', lineHeight: 1.65, marginBottom: '1rem' }}>
-            Kai reads your project and hands the AI tool the parts it needs — files, functions, and how they connect. It all happens on your machine.
+            Kai reads your project and gives your AI tool the parts it needs: files, functions and how they connect. It all happens on your computer.
           </p>
           <p style={{ color: 'var(--text-tertiary)', fontSize: '0.88rem', lineHeight: 1.6, marginBottom: '1.5rem' }}>
-            Kai fills in each tool's settings for you, and keeps a backup of what was there before.
+            Kai sets up each tool for you and keeps a backup of its previous settings.
           </p>
           <ul className="t-check-list">
-            <li><CheckCircle2 size={18} color="var(--accent-purple-fg)" /><span><strong>10 tools supported</strong> — Claude Code, Cursor, Codex, Gemini, OpenCode, Aider, Windsurf, Cline, GitHub Copilot, and Antigravity.</span></li>
-            <li><CheckCircle2 size={18} color="var(--accent-purple-fg)" /><span><strong>Local code intelligence</strong> — builds an AST map of functions, types, and dependencies, and auto-syncs when the agent exits.</span></li>
-            <li><CheckCircle2 size={18} color="var(--accent-purple-fg)" /><span><strong>Private &amp; self-contained</strong> — index stored in <code>~/.kai/</code>; auto-strips AI co-author trailers in git commits.</span></li>
+            <li><CheckCircle2 size={18} color="var(--accent-purple-fg)" /><span><strong>10 tools supported:</strong> Claude Code, Cursor, Codex, Gemini, OpenCode, Aider, Windsurf, Cline, GitHub Copilot and Antigravity.</span></li>
+            <li><CheckCircle2 size={18} color="var(--accent-purple-fg)" /><span><strong>Understands your code:</strong> maps functions, types and imports, and refreshes the map when your AI tool finishes.</span></li>
+            <li><CheckCircle2 size={18} color="var(--accent-purple-fg)" /><span><strong>Stays on your computer:</strong> the map lives in <code>~/.kai/</code>, never in your repository. Kai also removes AI &ldquo;Co-authored-by&rdquo; lines from your commits.</span></li>
           </ul>
         </div>
 
         <div className="t-panel t-probe">
-          <div className="t-probe-head"><span>$ kai claude .</span><span className="t-pill">auto MCP &amp; sync</span></div>
+          <div className="t-probe-head"><span>$ kai claude .</span><span className="t-pill">auto setup &amp; sync</span></div>
           <pre className="t-code t-code--sm"><code>{`[kai] MCP configuration auto-wired for claude.
 [kai] Indexing project for Code Mode run...
 [kai] Running Code Mode task in "web-app": claude

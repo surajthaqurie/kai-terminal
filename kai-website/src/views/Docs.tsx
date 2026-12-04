@@ -37,15 +37,15 @@ export function DocsIndexPage() {
             <h2 style={{ fontSize: '1.25rem', fontWeight: 800, marginBottom: '0.5rem' }}>Docs live in the reference pages</h2>
             <p className="t-section-sub" style={{ marginBottom: '1.5rem' }}>Right now every synced doc has its own home — more guides will appear here as they are added.</p>
             <div className="t-cta-actions" style={{ justifyContent: 'center' }}>
-              <Link to="/commands" className="t-btn t-btn--primary t-btn--sm">Commands manual</Link>
+              <Link to="/commands" className="t-btn t-btn--primary t-btn--sm">Commands</Link>
               <Link to="/mcp" className="t-btn t-btn--secondary t-btn--sm">MCP reference</Link>
-              <Link to="/guide" className="t-btn t-btn--secondary t-btn--sm">Setup guide</Link>
+              <Link to="/guide" className="t-btn t-btn--secondary t-btn--sm">Get started</Link>
             </div>
           </div>
           )}
           <div className="t-guide-callout" style={{ marginTop: '2rem' }}>
             <BookOpen size={18} />
-            <span>Looking for the command reference? See the <Link to="/commands">User Manual</Link>.</span>
+            <span>Looking for a command? See the <Link to="/commands">command reference</Link>.</span>
           </div>
         </Container>
       </section>

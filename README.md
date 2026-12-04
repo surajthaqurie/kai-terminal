@@ -6,7 +6,7 @@
 
 <p align="center">
   One terminal. Every platform.<br>
-  A fast desktop terminal for Windows, Linux and macOS, with a local CLI that gives your AI coding tools project context.
+  A fast, free terminal for Windows, macOS and Linux that runs your AI coding tools with a map of your project.
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 <p align="center">
   <a href="https://github.com/surajthaqurie/kai-terminal/releases/latest">Download</a> ·
   <a href="https://kai-terminal.vercel.app/">Website</a> ·
-  <a href="https://kai-terminal.vercel.app/guide">Setup guide</a> ·
+  <a href="https://kai-terminal.vercel.app/guide">Get started</a> ·
   <a href="USER_MANUAL.md">User manual</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -29,6 +29,7 @@
 ## Contents
 
 - [Overview](#overview)
+- [Features](#features)
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [Kai CLI](#kai-cli)
@@ -44,13 +45,21 @@
 
 ## Overview
 
-Kai is a desktop terminal built on **Tauri 2**, **Rust** (`portable-pty`) and a WebGL-accelerated renderer (`xterm.js`). It ships with a companion CLI that indexes your projects locally and serves compact, budgeted context to AI coding tools over the Model Context Protocol (MCP).
+Kai is a desktop terminal for Windows, macOS and Linux. It works like any modern terminal, with tabs, split panes, search and themes, and it adds one thing most terminals do not: it helps your AI coding tools understand your project.
 
-- **Cross-platform:** Windows 10/11, macOS 12+ and Linux (x64 and ARM64), one consistent experience.
-- **AI-ready:** `kai <agent>` wires your AI CLI to Kai MCP, builds a symbol and import graph, and runs the agent in your project.
-- **Local and private:** indexes live in `~/.kai/`, source files are never modified or executed, and there is no account and no telemetry.
-- **Integrated workflow:** Azure DevOps work items, pull requests and builds for your agents; Microsoft Teams chat in a tab; encrypted agent sharing between your own PCs.
-- **Themeable:** a design system with a theme registry, bundled Inter and JetBrains Mono fonts, and remappable shortcuts.
+When you run an AI tool through Kai (for example `kai claude .`), Kai builds a map of your code (files, functions, classes and imports) and shares it with the tool over the [Model Context Protocol](MCP.md) (MCP). The tool finds the right code faster, and the map is updated when the tool finishes. Everything happens on your computer.
+
+Kai is free and open source under the MIT license. There is no account and no telemetry.
+
+## Features
+
+- **Fast and lightweight.** A native app built with Tauri 2 and Rust (`portable-pty`), with GPU rendering through `xterm.js`. About 30 MB of memory with one tab.
+- **Works with your AI tools.** Claude Code, Cursor, Codex, Gemini CLI, GitHub Copilot, Windsurf, Cline, OpenCode, Aider and Antigravity. Kai detects them and connects them for you.
+- **Private by default.** Code maps live in `~/.kai/`, outside your repository. Source files are never changed or executed, and secret files such as `.env` are skipped.
+- **Azure DevOps for your AI tools.** One command lets your AI tools read work items, pull requests and builds, read-only unless you choose otherwise.
+- **Microsoft Teams in a tab.** Read and answer your chats and channels without leaving the terminal.
+- **Shared Agent.** Use the Claude Code or OpenCode on another of your PCs, end-to-end encrypted.
+- **Yours to adjust.** Nine themes, remappable shortcuts, bundled Inter and JetBrains Mono fonts, and a music player that stays on top.
 
 ## Installation
 
@@ -68,61 +77,61 @@ Download the installer for your system from the [latest release](https://github.
 | Linux x64 (any distro)    | `kai_0.2.3_amd64.AppImage`                                                        | `chmod +x kai_*.AppImage && ./kai_*.AppImage`      |
 | Linux ARM64               | `kai_0.2.3_arm64.deb` · `kai-0.2.3-1.aarch64.rpm` · `kai_0.2.3_aarch64.AppImage` | Same as above, ARM build                           |
 
-See [INSTALL.md](INSTALL.md) for details and troubleshooting. Kai checks for updates itself (**Settings → Updates**).
+See [INSTALL.md](INSTALL.md) for details and troubleshooting. On macOS, if Kai is reported as "damaged", the app is not signed yet; INSTALL.md has the one-line fix. Kai checks for updates itself (**Settings → Updates**).
 
 ## Quick start
 
-1. Install and open Kai Terminal.
-2. Check your setup: `kai health` (or `kai doctor` for PATH and desktop diagnostics).
-3. Start an AI tool in your project:
+1. **Install Kai** from the [latest release](https://github.com/surajthaqurie/kai-terminal/releases/latest).
+2. **Open your project.** Start Kai from your apps menu, or run `kai open` in any terminal to open Kai on the current folder.
+3. **Check your setup** (optional): `kai health`, or `kai doctor` for more detail.
+4. **Run your AI tool** in a Kai tab:
 
    ```bash
-   cd your-project
-   kai claude .        # or: kai opencode . · kai cursor . · kai codex .
+   kai claude .        # or: kai cursor . · kai codex . · kai opencode .
    ```
 
-   Kai wires the MCP configuration if needed, enters Code Mode, builds the project graph, runs the agent, and syncs graph changes when it exits.
+   The first time, Kai connects the tool to its MCP server. It then builds the code map, starts the tool, and updates the map when the tool exits. Run `kai stop` to return to a plain terminal.
 
-4. From any other terminal, `kai open [path]` launches or focuses the desktop app.
+The [getting started guide](https://kai-terminal.vercel.app/guide) walks through the same steps.
 
 ## Kai CLI
 
-The CLI indexes projects into `~/.kai/` (outside your repository) and is read-only on your sources. Project intelligence and agent commands run inside Kai Terminal (`KAI_TERMINAL=1`); the commands in the first block work from any terminal. Full syntax is in [USER_MANUAL.md](USER_MANUAL.md).
+The `kai` command is installed with the app. It stores its data in `~/.kai/`, outside your repository, and never changes your source files. Most commands work in any terminal; the second group needs a Kai Terminal tab. Every command is explained in the [User Manual](USER_MANUAL.md).
 
 **Any terminal**
 
 ```bash
-kai open [path]                    # launch or focus Kai Terminal (defaults to current dir)
-kai health                         # system readiness
-kai doctor                         # environment, PATH and desktop diagnostics
-kai list [-a|-m|-i|-s|-c]          # tools (-a), MCP (-m), projects (-i), sessions (-s), config (-c)
-kai integration [list|azure|teams] # inspect or connect integrations
+kai open [path]                    # open Kai Terminal on a folder (default: current folder)
+kai health                         # quick readiness check
+kai doctor                         # detailed diagnostics: version, PATH, desktop app
+kai setup <agent|all>              # connect AI tools to Kai (also: kai mcp <agent>)
+kai list [-a|-m|-i|-s|-c]          # AI tools (-a), MCP (-m), projects (-i), sessions (-s), config (-c)
+kai integration [list|azure|teams] # see or set up integrations
 kai azure [list|active|remove]     # Azure DevOps projects for this folder
-kai remove [-m|-a|-i|-s]           # un-wire tools, or delete index/session data
+kai teams                          # Microsoft Teams chat in this tab
+kai remove [-m|-i|-s] ...          # disconnect a tool, or delete a code map or session data
 kai remove --name <id>             # remove an integration account everywhere
-kai close                          # close active Kai Terminal instances
+kai close                          # quit Kai Terminal
 ```
 
 **Inside Kai Terminal**
 
 ```bash
-kai <agent> [path]         # run an AI tool: wire MCP, enter Code Mode, build and sync the graph
-kai agent add <agent|all>  # wire tools to Kai MCP (aliases: kai setup, kai mcp)
-kai agent remove <agent>   # un-wire a tool
-kai graph init .           # build the symbol index and import graph
-kai graph update .         # force a rebuild
-kai graph status .         # index status and symbol counts
-kai graph prune            # drop maps of deleted folders and sub-folders
-kai teams                  # Microsoft Teams chat in this tab
-kai stop                   # leave Code Mode
-kai lsp                    # probe installed language servers
-kai metrics                # local performance and token diagnostics
-kai bench .                # measure query speed on this machine
+kai <agent> [path]         # run an AI tool with Kai connected (e.g. kai claude .)
+kai stop                   # leave Code Mode, back to a plain terminal
+kai agent add <agent|all>  # connect AI tools (same as kai setup)
+kai agent remove <agent>   # disconnect an AI tool
+kai graph init .           # build the code map
+kai graph update .         # rebuild the code map
+kai graph status .         # code map size, symbol counts and freshness
+kai graph prune            # remove maps of deleted folders
+kai lsp                    # check installed language servers
+kai metrics                # local timing and token statistics
 ```
 
 ### Supported agents
 
-All ten agents share one registry (`src/core/agents.ts`). Detection is dynamic: `kai list` probes your `PATH` and known config files at runtime.
+The name to type for each tool (`claude`, `cursor`, `agy` and so on) is listed in the [User Manual](USER_MANUAL.md#ai-coding-tools). All ten tools share one registry (`src/core/agents.ts`), and `kai list` checks your `PATH` and known settings files each time it runs.
 
 | Agent             | Config file                                                   | Entry                                         |
 | ----------------- | ------------------------------------------------------------- | --------------------------------------------- |
@@ -137,11 +146,11 @@ All ten agents share one registry (`src/core/agents.ts`). Detection is dynamic: 
 | Aider             | `~/.config/aider/mcp.json`                                    | `mcpServers["kai-terminal"]` stdio            |
 | Antigravity (agy) | `~/.gemini/antigravity-cli/settings.json`                     | `mcpServers["kai-terminal"]` stdio            |
 
-The desktop app also lists installed CLIs without running them, shows each one's wiring state, and offers one-click **Auto-wire Kai MCP**.
+The desktop app lists the same tools under **AI Providers**, shows whether each one is connected, and connects one with **Auto-wire Kai MCP**.
 
 ## MCP server
 
-Kai serves project context over stdio MCP. All tools are read-only on project sources.
+Kai's MCP server is started by your AI tool when it needs it, and talks to it over stdio. These tools only read your project; none of them change your files or use the network.
 
 | Tool                   | Purpose                                                                                                   |
 | ---------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -162,7 +171,7 @@ Reference: [MCP.md](MCP.md).
 
 ## Integrations
 
-Integrations are opt-in and are the only features that contact an outside service, using only the sign-in you provide.
+Integrations are off until you set them up. They are the only features that contact an outside service, and they use only the sign-in you provide.
 
 ### Azure DevOps
 

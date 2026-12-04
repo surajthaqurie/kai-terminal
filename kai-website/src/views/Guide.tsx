@@ -1,11 +1,62 @@
 import { BookOpen, ArrowRight } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { PageHero } from '../components/PageHero';
 import { Container, Reveal, Badge } from '../components/ui';
 import { SHORTCUTS } from '../data/site';
 import { CopyBtn } from '../components/CopyBtn';
 import { CtaBanner } from '../components/CtaBanner';
 import { Link } from '../router';
+
+function Command({ code, note }: { code: string; note?: string }) {
+  return (
+    <div className="t-panel" style={{ padding: '0.85rem 1.25rem', marginBottom: '0.75rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem' }}>
+        <code style={{ fontSize: '0.86rem', color: 'var(--accent-cyan-fg)' }}>{code}</code>
+        <span style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          {note ? <span style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)' }}>{note}</span> : null}
+          <CopyBtn text={code} />
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function StepCard({ step, tone, title, children }: { step: string; tone: 'cyan' | 'purple' | 'green' | 'neutral'; title: string; children: ReactNode }) {
+  return (
+    <Reveal>
+      <div className="t-manual-card">
+        <div className="t-manual-card-header">
+          <div>
+            <Badge tone={tone}>{step}</Badge>
+            <h2 style={{ fontSize: '1.35rem', fontWeight: 800 }}>{title}</h2>
+          </div>
+        </div>
+        {children}
+      </div>
+    </Reveal>
+  );
+}
+
+const text = { color: 'var(--text-secondary)', lineHeight: 1.65, marginBottom: '1rem' } as const;
+const small = { fontSize: '0.84rem', color: 'var(--text-tertiary)', margin: '0.5rem 0 0' } as const;
+
+const OPTIONAL = [
+  {
+    title: 'Azure DevOps',
+    body: 'Let your AI tools read work items, pull requests and builds. Run it inside your project folder.',
+    code: 'kai integration azure',
+  },
+  {
+    title: 'Microsoft Teams',
+    body: 'Sign in once, then read and answer your chats in any tab.',
+    code: 'kai integration teams',
+  },
+  {
+    title: 'Shared Agent',
+    body: 'Use the Claude Code or OpenCode on another PC. Open AI Providers (robot icon) → Shared Agent.',
+    code: null,
+  },
+];
 
 export function GuidePage() {
   const isMac = useMemo(() => {
@@ -23,128 +74,120 @@ export function GuidePage() {
   return (
     <>
       <PageHero
-        badge={<><BookOpen size={14} /> Guide</>}
-        title="Getting started with Kai"
-        sub="Install Kai, start your first session, and connect your AI coding tools."
+        badge={<><BookOpen size={14} /> Get started</>}
+        title="Get started with Kai"
+        sub="Install Kai, open your project and run your AI coding tool. It takes about five minutes."
       />
 
       <section className="t-section" style={{ paddingTop: '1rem', paddingBottom: '3.5rem' }}>
         <Container narrow>
-          {/* Quick Step 1: Installation */}
-          <Reveal>
-            <div className="t-manual-card">
-              <div className="t-manual-card-header">
-                <div>
-                  <Badge tone="cyan">Step 01</Badge>
-                  <h2 style={{ fontSize: '1.35rem', fontWeight: 800 }}>Install Kai Terminal</h2>
-                </div>
-              </div>
-              <p style={{ color: 'var(--text-secondary)', lineHeight: 1.65, marginBottom: '1.25rem' }}>
-                Kai is distributed as a standalone, native desktop application for macOS, Linux, and Windows. No account registration or cloud sign-up is required.
-              </p>
+          <StepCard step="Step 1" tone="cyan" title="Install Kai">
+            <p style={{ ...text, marginBottom: '1.25rem' }}>
+              Kai is a desktop app for Windows, macOS and Linux. It is free, and you do not need an account.
+            </p>
 
-              <div className="t-grid-3" style={{ gap: '1rem', marginBottom: '1.5rem' }}>
-                <div className="t-card" style={{ padding: '1.25rem' }}>
-                  <h3 style={{ fontSize: '1rem', marginBottom: '0.4rem' }}>macOS</h3>
-                  <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', margin: 0 }}>
-                    Apple Silicon (M1–M4) disk image (<code>.dmg</code>). Drag into Applications.
-                  </p>
-                </div>
-                <div className="t-card" style={{ padding: '1.25rem' }}>
-                  <h3 style={{ fontSize: '1rem', marginBottom: '0.4rem' }}>Linux</h3>
-                  <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', margin: 0 }}>
-                    Debian/Ubuntu package (<code>.deb</code>) or portable <code>.AppImage</code> for x86_64 and ARM64.
-                  </p>
-                </div>
-                <div className="t-card" style={{ padding: '1.25rem' }}>
-                  <h3 style={{ fontSize: '1rem', marginBottom: '0.4rem' }}>Windows</h3>
-                  <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', margin: 0 }}>
-                    Standard Windows installer (<code>.exe</code>) or system package (<code>.msi</code>).
-                  </p>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
-                <span style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
-                  Ready to download the binary for your operating system?
-                </span>
-                <Link to="/download" className="t-btn t-btn--primary t-btn--sm">
-                  View Downloads <ArrowRight size={14} />
-                </Link>
-              </div>
-            </div>
-          </Reveal>
-
-          {/* Quick Step 2: First Launch */}
-          <Reveal>
-            <div className="t-manual-card">
-              <div className="t-manual-card-header">
-                <div>
-                  <Badge tone="purple">Step 02</Badge>
-                  <h2 style={{ fontSize: '1.35rem', fontWeight: 800 }}>Launch Kai Terminal</h2>
-                </div>
-              </div>
-              <p style={{ color: 'var(--text-secondary)', lineHeight: 1.65, marginBottom: '1rem' }}>
-                From any shell, run <code>kai open</code> to launch Kai. It opens on your current folder.
-              </p>
-
-              <div className="t-panel" style={{ padding: '0.85rem 1.25rem', marginBottom: '0.75rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <code style={{ fontSize: '0.86rem', color: 'var(--accent-cyan-fg)' }}>kai open</code>
-                  <CopyBtn text="kai open" />
-                </div>
-              </div>
-
-              <p style={{ fontSize: '0.84rem', color: 'var(--text-tertiary)', margin: '0.5rem 0 0' }}>
-                To open a specific folder instead, add the path: <code>kai open /path/to/project</code>.
-              </p>
-            </div>
-          </Reveal>
-
-          {/* Quick Step 3: Run AI tool */}
-          <Reveal>
-            <div className="t-manual-card">
-              <div className="t-manual-card-header">
-                <div>
-                  <Badge tone="green">Step 03</Badge>
-                  <h2 style={{ fontSize: '1.35rem', fontWeight: 800 }}>Run Your AI Coding Tool</h2>
-                </div>
-              </div>
-              <p style={{ color: 'var(--text-secondary)', lineHeight: 1.65, marginBottom: '1rem' }}>
-                Inside Kai, start your coding tool. Kai connects it to your code and updates the map when it finishes.
-              </p>
-
-              <div className="t-panel" style={{ padding: '0.85rem 1.25rem', marginBottom: '0.75rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <code style={{ fontSize: '0.86rem', color: 'var(--accent-cyan-fg)' }}>kai claude .</code>
-                  <CopyBtn text="kai claude ." />
-                </div>
-              </div>
-
-              <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid var(--border-subtle)' }}>
-                <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', marginBottom: '0.75rem' }}>
-                  <strong>Supported agents:</strong> <code>claude</code>, <code>cursor</code>, <code>codex</code>, <code>gemini</code>, <code>opencode</code>, <code>aider</code>, <code>windsurf</code>, <code>cline</code>, <code>copilot</code>, and <code>agy</code>.
+            <div className="t-grid-3" style={{ gap: '1rem', marginBottom: '1.5rem' }}>
+              <div className="t-card" style={{ padding: '1.25rem' }}>
+                <h3 style={{ fontSize: '1rem', marginBottom: '0.4rem' }}>Windows</h3>
+                <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', margin: 0 }}>
+                  Run the <code>.exe</code> setup. Use the <code>.msi</code> for company or silent installs.
                 </p>
-                <p style={{ fontSize: '0.84rem', color: 'var(--text-tertiary)', margin: 0 }}>
-                  You can also run <code>kai setup all</code> inside Kai Terminal to configure all detected agents at once.
+              </div>
+              <div className="t-card" style={{ padding: '1.25rem' }}>
+                <h3 style={{ fontSize: '1rem', marginBottom: '0.4rem' }}>macOS</h3>
+                <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', margin: 0 }}>
+                  Open the <code>.dmg</code> and drag Kai to Applications. Apple silicon and Intel builds.
+                </p>
+              </div>
+              <div className="t-card" style={{ padding: '1.25rem' }}>
+                <h3 style={{ fontSize: '1rem', marginBottom: '0.4rem' }}>Linux</h3>
+                <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', margin: 0 }}>
+                  <code>.deb</code> for Ubuntu and Debian, <code>.rpm</code> for Fedora, or the portable <code>.AppImage</code>.
                 </p>
               </div>
             </div>
-          </Reveal>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
+              <span style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
+                Not sure which file to pick? Each file on the download page says who it is for.
+              </span>
+              <Link to="/download" className="t-btn t-btn--primary t-btn--sm">
+                Go to downloads <ArrowRight size={14} />
+              </Link>
+            </div>
+            <p style={small}>
+              On a Mac, if macOS says Kai &ldquo;is damaged&rdquo;, see the <Link to="/faq">FAQ</Link>: the app is not signed yet, and the fix takes one command.
+            </p>
+          </StepCard>
+
+          <StepCard step="Step 2" tone="purple" title="Open your project">
+            <p style={text}>
+              Start Kai from your apps menu. Or, in any terminal, go to your project folder and type:
+            </p>
+            <Command code="kai open" note="opens Kai on this folder" />
+            <p style={small}>
+              To open another folder, add its path: <code>kai open /path/to/project</code>. To check that everything is
+              installed correctly, run <code>kai health</code> (or <code>kai doctor</code> for more detail).
+            </p>
+          </StepCard>
+
+          <StepCard step="Step 3" tone="green" title="Run your AI coding tool">
+            <p style={text}>
+              In a Kai tab, type <code>kai</code> followed by your tool&rsquo;s name. The dot means &ldquo;this folder&rdquo;.
+            </p>
+            <Command code="kai claude ." note="Claude Code" />
+            <p style={{ ...text, marginTop: '1rem' }}>
+              The first time, Kai connects the tool to your code. Then it maps your project, starts the tool and, when
+              you close it, updates the map with what changed. Type <code>kai stop</code> to go back to a plain terminal.
+            </p>
+
+            <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid var(--border-subtle)' }}>
+              <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', marginBottom: '0.75rem' }}>
+                <strong>Tool names:</strong> <code>claude</code>, <code>cursor</code>, <code>codex</code>, <code>gemini</code>,{' '}
+                <code>opencode</code>, <code>aider</code>, <code>windsurf</code>, <code>cline</code>, <code>copilot</code> and <code>agy</code> (Antigravity).
+              </p>
+              <p style={{ fontSize: '0.84rem', color: 'var(--text-tertiary)', margin: 0 }}>
+                Want to connect every installed tool at once? Run <code>kai setup all</code>. See which tools Kai found with <code>kai list</code>.
+              </p>
+            </div>
+          </StepCard>
+
+          <StepCard step="Optional" tone="neutral" title="Connect your work">
+            <p style={text}>
+              These are off until you turn them on. Each one uses only the sign-in you give it, and the sign-in is kept
+              in your computer&rsquo;s secure storage.
+            </p>
+            <div className="t-grid-3" style={{ gap: '1rem' }}>
+              {OPTIONAL.map((o) => (
+                <div key={o.title} className="t-card" style={{ padding: '1.25rem' }}>
+                  <h3 style={{ fontSize: '1rem', marginBottom: '0.4rem' }}>{o.title}</h3>
+                  <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', margin: 0 }}>{o.body}</p>
+                  {o.code ? (
+                    <code style={{ display: 'inline-block', marginTop: '0.75rem', fontSize: '0.8rem', color: 'var(--accent-cyan-fg)' }}>{o.code}</code>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+            <p style={small}>
+              Details for each are in the <Link to="/commands">command reference</Link>.
+            </p>
+          </StepCard>
         </Container>
       </section>
 
-      {/* Keyboard Shortcuts Section */}
       <section className="t-section t-section-alt" id="shortcuts">
         <Container narrow>
           <Reveal>
             <div className="t-section-head">
-              <Badge tone="neutral">Productivity</Badge>
-              <h2 className="t-section-title">Essential Shortcuts</h2>
-              <p className="t-section-sub">Kai uses Windows Terminal-style defaults: Ctrl+Shift for tabs and app panels, Alt+Shift for panes, and nothing that needs Ctrl+Alt (AltGr on Windows). Change any of them in Settings → Shortcuts, except Ctrl/Shift+Insert, Shift+PageUp/PageDown and Ctrl+Shift+G. Upgrading? Shortcuts you never changed move to these defaults; ones you set yourself stay as they are.</p>
+              <Badge tone="neutral">Shortcuts</Badge>
+              <h2 className="t-section-title">Keyboard shortcuts</h2>
+              <p className="t-section-sub">
+                {isMac ? 'Shown for macOS. ' : 'On macOS, use Cmd for Ctrl and Option for Alt. '}
+                Plain Ctrl+C and Ctrl+V always go to your shell. You can change any shortcut in Settings → Shortcuts.
+              </p>
             </div>
             <div className="t-panel">
-              <div className="t-probe-head"><span>Terminal Shortcuts</span><span className="t-pill">Ctrl / Cmd (⌘) · Alt / Option (⌥)</span></div>
+              <div className="t-probe-head"><span>Terminal shortcuts</span><span className="t-pill">Ctrl / Cmd (⌘) · Alt / Option (⌥)</span></div>
               <ul className="t-keys">
                 {SHORTCUTS.map((s) => (
                   <li key={s.label}>

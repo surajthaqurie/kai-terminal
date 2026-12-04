@@ -7,32 +7,32 @@ const STEPS = [
     icon: Download,
     step: 'Step 1',
     title: 'Install Kai',
-    body: 'Download the installer for your OS (macOS .dmg, Linux .deb/.AppImage, or Windows .exe/.msi) from GitHub Releases. Free & MIT licensed.',
-    code: 'macOS .dmg / Linux .deb / Windows .exe',
+    body: 'Download the installer for your computer and run it. It is free, and you do not need an account.',
+    code: 'Windows .exe · macOS .dmg · Linux .deb',
   },
   {
     icon: FolderOpen,
     step: 'Step 2',
-    title: 'Open Kai Terminal',
-    body: 'From any shell, run kai open to launch the Kai Terminal desktop app. You can optionally specify a project folder or just run kai open in your current directory.',
+    title: 'Open your project',
+    body: 'Start Kai from your apps menu, or type kai open in any terminal to open Kai on the folder you are in.',
     code: 'kai open',
   },
   {
     icon: Bot,
     step: 'Step 3',
-    title: 'Launch any AI agent',
-    body: 'Inside Kai Terminal, launch your tool with kai claude . (Claude Code shown — replace claude with your tool\u2019s command). Kai auto-wires MCP, runs the agent, strips co-authors, and auto-syncs the code graph on exit.',
+    title: 'Start your AI tool',
+    body: 'In a Kai tab, type kai and your tool\u2019s name, for example kai claude for Claude Code. Kai connects the tool to your code, runs it, and updates the code map when you finish.',
     code: 'kai claude .',
   },
 ];
 
-/* Grounded workflow: Install → Index → Use. No promises, just the commands. */
+/* Grounded workflow: Install → Open → Run. No promises, just the commands. */
 export function Workflow() {
   return (
     <Section id="how-it-works">
       <SectionHead
         title="How it works"
-        sub="Three steps, all on your machine."
+        sub="Three steps. Everything runs on your computer."
       />
       <div className="t-grid-3">
         {STEPS.map((s) => (
@@ -60,7 +60,7 @@ export function Workflow() {
         ))}
       </div>
       <p className="t-micro" style={{ textAlign: 'center', marginTop: '1.5rem' }}>
-        Every command is listed in the <Link to="/commands" style={{ color: 'var(--accent-cyan-fg)' }}>User Manual</Link>.
+        New to Kai? The <Link to="/guide" style={{ color: 'var(--accent-cyan-fg)' }}>getting started guide</Link> walks you through it. Every command is in the <Link to="/commands" style={{ color: 'var(--accent-cyan-fg)' }}>command reference</Link>.
       </p>
     </Section>
   );

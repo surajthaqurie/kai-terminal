@@ -14,8 +14,8 @@ const contentDir = join(websiteDir, 'content');
 const REPO = 'surajthaqurie/kai-terminal';
 
 const DOCS = [
-  { slug: 'manual', file: 'USER_MANUAL.md', title: 'Commands', desc: 'Kai is a desktop terminal with a built-in CLI for running AI coding tools on your code. Commands outside Kai launch or quit the app. Everything else runs inside Kai.' },
-  { slug: 'mcp', file: 'MCP.md', title: 'MCP', desc: 'Local MCP server: agent wiring and tool reference.' },
+  { slug: 'manual', file: 'USER_MANUAL.md', title: 'Commands', desc: 'Every Kai command, what it does and how to use it.' },
+  { slug: 'mcp', file: 'MCP.md', title: 'MCP', desc: 'How Kai shares your code map with AI tools, and the tools it offers them.' },
 ];
 
 let existingDocs = [];
