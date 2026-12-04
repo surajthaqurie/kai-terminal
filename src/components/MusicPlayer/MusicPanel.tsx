@@ -36,6 +36,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallPause } from "../../hooks/useCallPause";
+import { useDraggableDialog, type DraggableDialogOptions } from "../../hooks/useDraggableDialog";
 import { hasOpenModal } from "../../hooks/useModalBehavior";
 import {
   PIP_EVENTS,
@@ -110,6 +111,12 @@ const PIP_HANDOFF_MAX_MS = 8000;
 const PREVIOUS_RESTART_SECONDS = 3;
 /** Next shows its "working" state only when finding the song takes longer than this. */
 const NEXT_BUSY_DELAY_MS = 250;
+/**
+ * The player moves by its header like the other dialogs, but keeps its own
+ * resize grips and size, and can go back flush into its docked corner (the
+ * right edge, just above the 30px status bar).
+ */
+const PANEL_DRAG: DraggableDialogOptions = { ownSize: true, margin: { right: 0, bottom: 30 } };
 
 /**
  * Music Time drawer (272px): one search box, the YouTube video, and four
@@ -1588,6 +1595,8 @@ export const MusicPanel: FC<MusicPanelProps> = ({
   }, [open, isPinned, onClose, showDimPopover, drawerOpen]);
 
   const drawerRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useDraggableDialog(panelRef, "kai.music.placement", open, PANEL_DRAG);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -1910,6 +1919,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
       aria-hidden={!open}
     >
       <div
+        ref={panelRef}
         className={`music-modal-dialog music-panel ${isExpanded ? "expanded" : ""} ${
           activeResizeEdge ? `resizing-${activeResizeEdge} is-resizing` : ""
         } ${isDimmed ? "is-dimmed" : ""} ${showDimPopover ? "popover-open" : ""}`}

@@ -97,6 +97,12 @@
   user-select: none !important;
 }
 
+/* While the player is being moved, the video must not swallow the pointer. */
+.music-modal-dialog.is-dragging iframe,
+.music-modal-dialog.is-resizing iframe {
+  pointer-events: none;
+}
+
 .music-modal-backdrop.open .music-modal-dialog {
   transform: translateX(0);
 }

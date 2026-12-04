@@ -8,7 +8,7 @@ interface Placement {
 }
 
 const NARROW = "(max-width: 600px)";
-/** Gap kept between the dialog and the window's edges. */
+/** Default gap kept between the dialog and the window's edges. */
 const EDGE_PX = 8;
 /** Length of the glide back to the centre on a header double-click (see `.is-resetting`). */
 const RESET_MS = 240;
@@ -39,6 +39,28 @@ function savePlacement(key: string, p: Placement): void {
   }
 }
 
+export interface DraggableDialogOptions {
+  /**
+   * The dialog sizes itself (its own resize grips, a width/height React sets):
+   * no CSS corner resize is added, and no size is stored or reset.
+   */
+  ownSize?: boolean;
+  /** Room (px) kept free at each window edge; 8 where not given. */
+  margin?: { top?: number; right?: number; bottom?: number; left?: number };
+}
+
+/** The translation part of the dialog's current `transform` (an opening slide, say). */
+function transformShift(el: HTMLElement): { tx: number; ty: number } {
+  try {
+    const t = getComputedStyle(el).transform;
+    if (!t || t === "none" || typeof DOMMatrixReadOnly === "undefined") return { tx: 0, ty: 0 };
+    const m = new DOMMatrixReadOnly(t);
+    return { tx: m.m41, ty: m.m42 };
+  } catch {
+    return { tx: 0, ty: 0 };
+  }
+}
+
 /**
  * Lets a dialog be moved by its header and resized from its corner, and
  * remembers where it was left.
@@ -52,28 +74,41 @@ function savePlacement(key: string, p: Placement): void {
  *
  * The offset uses the CSS `translate` property, so an opening `transform`
  * animation still plays. Nothing moves on narrow (phone-width) windows.
+ *
+ * With `ownSize` (the music player) the dialog keeps its own resize grips:
+ * only its spot is stored, and a double-click only moves it back.
  */
 export function useDraggableDialog(
   dialogRef: RefObject<HTMLElement | null>,
   storageKey: string,
   /** False while the dialog is not rendered (closed). */
-  enabled = true
+  enabled = true,
+  options: DraggableDialogOptions = {}
 ): void {
+  const ownSize = options.ownSize ?? false;
+  const mTop = options.margin?.top ?? EDGE_PX;
+  const mRight = options.margin?.right ?? EDGE_PX;
+  const mBottom = options.margin?.bottom ?? EDGE_PX;
+  const mLeft = options.margin?.left ?? EDGE_PX;
   useEffect(() => {
     if (!enabled) return;
     const dialog = dialogRef.current;
     const handle = dialog?.querySelector<HTMLElement>(".modal-header");
     if (!dialog || !handle) return;
+    // A dialog that stays mounted while closed may still carry its last offset:
+    // measure from its resting spot.
+    dialog.style.translate = "";
     const narrow = window.matchMedia?.(NARROW);
     if (narrow?.matches) return;
 
     const saved = readPlacement(storageKey);
     let x = saved?.x ?? 0;
     let y = saved?.y ?? 0;
-    if (saved?.width) dialog.style.width = saved.width;
-    if (saved?.height) dialog.style.height = saved.height;
+    if (!ownSize && saved?.width) dialog.style.width = saved.width;
+    if (!ownSize && saved?.height) dialog.style.height = saved.height;
 
     dialog.classList.add("is-movable");
+    dialog.classList.toggle("is-self-sized", ownSize);
     handle.classList.add("is-drag-handle");
     handle.tabIndex = 0;
     handle.title = "Drag to move · double-click to reset";
@@ -101,20 +136,28 @@ export function useDraggableDialog(
       // the rect around its centre for a moment.
       const w = dialog.offsetWidth || r.width;
       const h = dialog.offsetHeight || r.height;
-      // Where it sits with no offset (the rect still shows the offset on screen).
-      const left = r.left - (w - r.width) / 2 - shownX;
-      const top = r.top - (h - r.height) / 2 - shownY;
-      const fit = (v: number, start: number, size: number, room: number) =>
-        Math.max(Math.min(v, room - EDGE_PX - size - start), EDGE_PX - start);
-      x = fit(x, left, w, innerWidth);
-      y = fit(y, top, h, innerHeight);
+      // Where it sits with no offset (the rect still shows the offset, and any
+      // opening slide, on screen).
+      const { tx, ty } = transformShift(dialog);
+      const left = r.left - (w - r.width) / 2 - shownX - tx;
+      const top = r.top - (h - r.height) / 2 - shownY - ty;
+      const fit = (
+        v: number,
+        start: number,
+        size: number,
+        room: number,
+        before: number,
+        after: number
+      ) => Math.max(Math.min(v, room - after - size - start), before - start);
+      x = fit(x, left, w, innerWidth, mLeft, mRight);
+      y = fit(y, top, h, innerHeight, mTop, mBottom);
     };
     const save = () =>
       savePlacement(storageKey, {
         x,
         y,
-        width: dialog.style.width || undefined,
-        height: dialog.style.height || undefined,
+        width: (!ownSize && dialog.style.width) || undefined,
+        height: (!ownSize && dialog.style.height) || undefined,
       });
     // A placement saved off screen (smaller window, other monitor, older
     // version) is pulled back in and the fixed spot remembered.
@@ -162,8 +205,10 @@ export function useDraggableDialog(
       resetTimer = setTimeout(() => dialog.classList.remove("is-resetting"), RESET_MS);
       x = 0;
       y = 0;
-      dialog.style.width = "";
-      dialog.style.height = "";
+      if (!ownSize) {
+        dialog.style.width = "";
+        dialog.style.height = "";
+      }
       place();
       save();
     };
@@ -196,9 +241,13 @@ export function useDraggableDialog(
         : new ResizeObserver(() => {
             // Mid-drag the move handler clamps; mid-reset the size is going back to normal.
             if (start || dialog.classList.contains("is-resetting")) return;
+            const before = { x, y };
             clamp();
             place();
-            if (dialog.style.width || dialog.style.height) save();
+            if (
+              ownSize ? x !== before.x || y !== before.y : dialog.style.width || dialog.style.height
+            )
+              save();
           });
     const onWindowResize = () => {
       clamp();
@@ -227,5 +276,5 @@ export function useDraggableDialog(
       window.removeEventListener("resize", onWindowResize);
       resized?.disconnect();
     };
-  }, [dialogRef, storageKey, enabled]);
+  }, [dialogRef, storageKey, enabled, ownSize, mTop, mRight, mBottom, mLeft]);
 }

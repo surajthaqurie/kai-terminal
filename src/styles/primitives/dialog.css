@@ -19,6 +19,11 @@
   resize: both;
 }
 
+/* Sizes itself (its own grips): moves, but gets no corner resize. */
+.is-movable.is-self-sized {
+  resize: none;
+}
+
 .settings-modal.is-movable {
   min-width: min(480px, 96vw);
   min-height: min(280px, 92vh);

@@ -89,11 +89,11 @@ describe("TabBar tab color", () => {
     const swatches = Array.from(
       container.querySelectorAll(".tab-color-swatches .tab-color-swatch")
     );
-    // 1 default swatch + every preset on one line; Custom is its own swatch on the next.
-    expect(swatches).toHaveLength(TAB_COLOR_PRESETS.length + 1);
+    // 1 default swatch + every preset + Custom, all on one line, Custom last.
+    expect(swatches).toHaveLength(TAB_COLOR_PRESETS.length + 2);
     const custom = container.querySelector(".tab-color-custom");
     expect(custom?.getAttribute("aria-label")).toBe("Custom tab color");
-    expect(custom?.closest(".tab-color-swatches")).toBeNull();
+    expect(swatches[swatches.length - 1]).toBe(custom);
 
     // Pick the first preset.
     await React.act(async () => {
@@ -191,9 +191,9 @@ describe("TabBar tab color", () => {
     // The system colour dialog is gone: Custom opens the picker inside the menu.
     expect(container.querySelector('input[type="color"]')).toBeNull();
     await openMenu();
-    // A swatch of its own, on the line below the presets, showing Kai blue until one is picked.
+    // The last swatch on the presets line, showing Kai blue until one is picked.
     expect(custom().classList.contains("tab-color-swatch")).toBe(true);
-    expect(custom().parentElement!.classList.contains("tab-color-swatches")).toBe(false);
+    expect(custom().parentElement!.classList.contains("tab-color-swatches")).toBe(true);
     expect(
       custom().querySelector<HTMLElement>(".tab-color-custom-fill")!.style.backgroundColor
     ).toBe("rgb(137, 180, 250)");

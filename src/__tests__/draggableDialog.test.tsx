@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, useRef } from "react";
 import { createRoot, Root } from "react-dom/client";
-import { useDraggableDialog } from "../hooks/useDraggableDialog";
+import { useDraggableDialog, type DraggableDialogOptions } from "../hooks/useDraggableDialog";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -12,9 +12,11 @@ const W = 600;
 const H = 400;
 const BASE = { left: 200, top: 200 };
 
+let dialogOptions: DraggableDialogOptions = {};
+
 function Dialog() {
   const ref = useRef<HTMLDivElement | null>(null);
-  useDraggableDialog(ref, KEY);
+  useDraggableDialog(ref, KEY, true, dialogOptions);
   return (
     <div ref={ref} className="dialog">
       <div className="modal-header">Title</div>
@@ -83,6 +85,7 @@ beforeEach(async () => {
     };
   }
   localStorage.clear();
+  dialogOptions = {};
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -169,5 +172,41 @@ describe("useDraggableDialog keeps the dialog on screen", () => {
     await mount();
     expect(BASE.left + offset().x + W).toBeLessThanOrEqual(1000);
     expect(JSON.parse(localStorage.getItem(KEY)!).x).toBe(offset().x);
+  });
+});
+
+describe("useDraggableDialog with a self-sized dialog (the music player)", () => {
+  const remount = async (options: DraggableDialogOptions) => {
+    await act(async () => root.unmount());
+    dialogOptions = options;
+    root = createRoot(host);
+    await mount();
+  };
+
+  it("gets no corner resize, and a double-click moves it back without touching its size", async () => {
+    vi.useFakeTimers();
+    try {
+      await remount({ ownSize: true });
+      expect(dialog.classList.contains("is-self-sized")).toBe(true);
+      dialog.style.width = "320px";
+      await drag(-100, -50);
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ x: -100, y: -50 });
+      await act(async () => {
+        header.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      });
+      expect(offset()).toEqual({ x: 0, y: 0 });
+      expect(dialog.style.width).toBe("320px");
+      expect(localStorage.getItem(KEY)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the given margins: flush on the right, clear of a bottom bar", async () => {
+    await remount({ ownSize: true, margin: { right: 0, bottom: 30 } });
+    await drag(5000, 5000);
+    const { x, y } = offset();
+    expect(BASE.left + x + W).toBe(1000);
+    expect(BASE.top + y + H).toBe(800 - 30);
   });
 });

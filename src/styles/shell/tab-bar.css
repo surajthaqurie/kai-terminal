@@ -459,15 +459,17 @@ body.tab-dragging * {
   letter-spacing: 0.5px;
 }
 
+/* Default, the presets and Custom on one line: 10 swatches in the menu's 218px row. */
 .tab-color-swatches {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 4px;
 }
 
 .tab-color-swatch {
-  width: 20px;
-  height: 20px;
+  flex: none;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   border: 1px solid var(--border-strong);
   background: transparent;
@@ -503,19 +505,14 @@ body.tab-dragging * {
   color: var(--text-secondary);
 }
 
-/* Custom: a small dashed rectangle on its own line below the presets, holding the
-   custom colour (Kai blue until one is picked), so it reads as "pick your own". */
+/* Custom: the last swatch on the presets line, a dotted ring holding the custom colour
+   (Kai blue until one is picked), so it reads as "pick your own". */
 .tab-color-swatch.tab-color-custom {
   position: relative;
-  align-self: flex-start;
-  width: 26px;
-  height: 14px;
-  border: 1px dashed var(--text-secondary);
-  border-radius: 4px;
+  border: 1.5px dotted var(--text-secondary);
 }
 
 .tab-color-swatch.tab-color-custom:hover {
-  transform: none;
   border-color: var(--text-primary);
 }
 
@@ -527,7 +524,7 @@ body.tab-dragging * {
 .tab-color-custom-fill {
   position: absolute;
   inset: 2px;
-  border-radius: 2px;
+  border-radius: 50%;
 }
 
 /* The tab's current colour (or the one being tried); an empty circle when it has none. */

@@ -882,27 +882,29 @@ export const TabBar: FC<TabBarProps> = ({
                   }}
                 />
               ))}
+              <button
+                type="button"
+                className={`tab-color-swatch tab-color-custom${customColor ? " selected" : ""}`}
+                title={
+                  customColor
+                    ? `Custom (${menuTab.color}): pick any colour`
+                    : "Pick a custom colour"
+                }
+                aria-label="Custom tab color"
+                aria-pressed={customColor}
+                aria-expanded={pickerOpen}
+                onClick={() => {
+                  setPreviewColor(null);
+                  setPickerOpen((open) => !open);
+                }}
+              >
+                <span
+                  className="tab-color-custom-fill"
+                  aria-hidden="true"
+                  style={{ backgroundColor: customFill }}
+                />
+              </button>
             </div>
-            <button
-              type="button"
-              className={`tab-color-swatch tab-color-custom${customColor ? " selected" : ""}`}
-              title={
-                customColor ? `Custom (${menuTab.color}): pick any colour` : "Pick a custom colour"
-              }
-              aria-label="Custom tab color"
-              aria-pressed={customColor}
-              aria-expanded={pickerOpen}
-              onClick={() => {
-                setPreviewColor(null);
-                setPickerOpen((open) => !open);
-              }}
-            >
-              <span
-                className="tab-color-custom-fill"
-                aria-hidden="true"
-                style={{ backgroundColor: customFill }}
-              />
-            </button>
             {pickerOpen && (
               <TabColorPicker
                 initial={customColor && menuTab.color ? menuTab.color : DEFAULT_CUSTOM_COLOR}
