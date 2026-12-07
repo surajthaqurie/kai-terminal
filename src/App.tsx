@@ -47,7 +47,8 @@ import { useTabs } from "./hooks/useTabs";
 import { useTeamsUnread } from "./hooks/useTeamsUnread";
 import { useTerminalConfig } from "./hooks/useTerminalConfig";
 import { shouldRestoreTerminalFocus, useWindowRefit } from "./hooks/useWindowRefit";
-import { resolvePaneShell } from "./services/paneShell";
+import { resolvePaneShell, shellLabel } from "./services/paneShell";
+import { findBusyPanes } from "./services/closeGuard";
 import {
   checkDependencies,
   pickInstallShell,
@@ -125,6 +126,7 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     splitPane: tabsSplitPane,
     closeActivePane: tabsCloseActivePane,
     setPaneShell: tabsSetPaneShell,
+    openShellBeside: tabsOpenShellBeside,
   } = tabsState;
   const {
     tabs,
@@ -391,15 +393,60 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     [activePane?.shellPath, config.shells, config.selectedShell, userSettings.skipShellProfile]
   );
 
-  /** Footer picker: restart the focused terminal in the chosen shell. */
+  /**
+   * Footer picker: from now on, commands in this terminal run in the chosen shell,
+   * and nothing that is running gets stopped.
+   * - Idle at its prompt: the terminal switches shell in place (same pane, same
+   *   folder, its output stays on screen).
+   * - A command is running (a build, a dev server, ssh, an agent): that terminal
+   *   is left alone and the chosen shell opens beside it, in the same folder.
+   */
+  const shellSwitchPendingRef = useRef(false);
   const changeActiveShell = useCallback(
     (shell: ShellProfile) => {
-      if (!activeTabId || !activePaneId) return;
-      exitMarkRestarted(activeTabId);
-      tabsSetPaneShell(activeTabId, activePaneId, shell.path);
-      focusActiveTerminalSoon();
+      const tabId = activeTabId;
+      const paneId = activePaneId;
+      if (!tabId || !paneId || shellSwitchPendingRef.current) return;
+      const switchInPlace = () => {
+        exitMarkRestarted(tabId);
+        tabsSetPaneShell(tabId, paneId, shell.path);
+        focusActiveTerminalSoon();
+      };
+      const sessionId = terminalRefs.current[paneId]?.handoffSessionId() ?? null;
+      if (!sessionId) {
+        switchInPlace(); // no live shell yet (still starting, or failed): nothing to keep
+        return;
+      }
+      shellSwitchPendingRef.current = true;
+      void findBusyPanes([paneId], () => sessionId)
+        .then((busy) => {
+          if (busy.length === 0) {
+            switchInPlace();
+            return;
+          }
+          const opened = tabsOpenShellBeside(tabId, paneId, shell.path);
+          if (!opened) return;
+          focusActiveTerminalSoon();
+          notify(
+            "info",
+            `A command is still running in this terminal, so ${shellLabel(shell)} opened in a ${
+              opened === "split" ? "new pane beside it" : "new tab"
+            }. Nothing was stopped.`
+          );
+        })
+        .finally(() => {
+          shellSwitchPendingRef.current = false;
+        });
     },
-    [activeTabId, activePaneId, exitMarkRestarted, tabsSetPaneShell, focusActiveTerminalSoon]
+    [
+      activeTabId,
+      activePaneId,
+      exitMarkRestarted,
+      tabsSetPaneShell,
+      tabsOpenShellBeside,
+      focusActiveTerminalSoon,
+      notify,
+    ]
   );
 
   const handleSessionExit = useCallback(

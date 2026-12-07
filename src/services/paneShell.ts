@@ -1,6 +1,11 @@
 import type { ShellProfile } from "../types/terminal";
 import { withSkipProfileArgs } from "./shellArgs";
 
+/** Footer label for a shell: its name, minus the marker a custom path adds. */
+export function shellLabel(shell: ShellProfile): string {
+  return shell.name.replace(/ \(custom\)$/, "") + (shell.is_wsl ? " (WSL)" : "");
+}
+
 /** Same binary regardless of slash style or Windows letter case. */
 export function sameShellPath(a: string | undefined, b: string | undefined): boolean {
   if (!a || !b) return false;

@@ -20,7 +20,6 @@ vi.mock("../services/projectService", () => ({
 }));
 
 import { GitChangesModal } from "../components/GitChangesModal";
-import { ShellPicker } from "../components/ShellPicker";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -79,27 +78,5 @@ describe("Escape while the terminal has focus", () => {
 
     await pressEscapeInTerminal();
     expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("dismisses the Shell Picker restart prompt", async () => {
-    const shells = [
-      { id: "a", name: "Bash", path: "/bin/bash", is_default: true },
-      { id: "b", name: "Zsh", path: "/bin/zsh", is_default: false },
-    ] as never;
-    await render(
-      <ShellPicker shells={shells} current={(shells as never[])[0]} onChange={() => {}} />
-    );
-    await act(async () => {
-      (host.querySelector(".shell-chip") as HTMLElement).click();
-    });
-    const zsh = [
-      ...document.querySelectorAll<HTMLElement>("[role='menuitemradio'], [role='menuitem']"),
-    ].find((el) => (el.textContent ?? "").includes("Zsh"));
-    expect(zsh).toBeTruthy();
-    await act(async () => zsh!.click());
-    expect(host.querySelector("[role='alertdialog']")).not.toBeNull();
-
-    await pressEscapeInTerminal();
-    expect(host.querySelector("[role='alertdialog']")).toBeNull();
   });
 });

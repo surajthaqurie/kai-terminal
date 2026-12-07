@@ -14,7 +14,9 @@ html.music-pip-window #root {
   inset: 0;
   background: #000;
   color: var(--text-primary);
-  border: 1px solid var(--border-default);
+  /* No outline: the window is see-through, so rounding the player itself gives
+     it soft corners like other Windows 11 windows instead of a hard edge. */
+  border-radius: var(--radius-md);
   overflow: hidden;
   /* The normal arrow: the window still drags, without a grab hand. */
   cursor: default;

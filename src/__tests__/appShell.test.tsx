@@ -1617,17 +1617,18 @@ describe("App shell: footer shell picker", () => {
     await act(async () => chip().click());
     const item = menuItems().find((i) => i.textContent?.includes(name))!;
     await act(async () => item.click());
-  };
-  const answer = async (label: "Restart" | "Cancel") => {
-    const btn = [...dialog()!.querySelectorAll<HTMLElement>("button")].find(
-      (b) => b.textContent === label
-    )!;
-    await act(async () => btn.click());
     await flush();
   };
   const focusPane = async (id: string) => {
     await act(async () => registry.panes.get(id)!.onFocus());
     await flush();
+  };
+  /** Give a pane a live shell; `running` marks a command running in it. */
+  const liveShell = (pane: string, running: boolean) => {
+    registry.liveSessions.set(pane, `backend-${pane}`);
+    return vi
+      .spyOn(PtyService, "busySessions")
+      .mockResolvedValue(running ? [`backend-${pane}`] : []);
   };
 
   it("is the first footer item, ahead of the mode pill, and names the current shell", async () => {
@@ -1639,43 +1640,48 @@ describe("App shell: footer shell picker", () => {
     expect(menuItems().map((i) => i.getAttribute("aria-checked"))).toEqual(["true", "false"]);
   });
 
-  it("asks before restarting, and Cancel leaves the terminal untouched", async () => {
-    await mount();
-    const id = paneId(0);
-    await pick("Zsh");
-    expect(dialog()!.textContent).toContain("Restart this terminal in Zsh (Mock)?");
-    await answer("Cancel");
-    expect(dialog()).toBeNull();
-    expect(registry.panes.get(id)!.selectedShell.id).toBe("bash");
-    expect(registry.panes.get(id)!.resetKey ?? 0).toBe(0);
-  });
-
-  it("Escape dismisses the question", async () => {
-    await mount();
-    await pick("Zsh");
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(dialog()).toBeNull();
-  });
-
-  it("choosing the shell already running does not ask", async () => {
-    await mount();
-    await pick("Bash");
-    expect(dialog()).toBeNull();
-  });
-
-  it("Restart re-spawns that terminal in the chosen shell and keeps its folder", async () => {
+  it("switches an idle terminal in place, with no question, and keeps its folder", async () => {
     await mount();
     const id = paneId(0);
     await resolveCwd(id, "/work/proj");
+    const busy = liveShell(id, false);
     await pick("Zsh");
-    await answer("Restart");
+    expect(dialog()).toBeNull();
+    expect(busy).toHaveBeenCalledWith([`backend-${id}`]);
     const props = registry.panes.get(id)!;
     expect(props.selectedShell.id).toBe("zsh");
     expect(props.resetKey).toBe(1);
     expect(props.cwd).toBe("/work/proj");
+    expect(terminalsIn(0)).toEqual([id]);
     expect(chip().textContent).toContain("Zsh (Mock)");
+  });
+
+  it("never stops a running command: the shell opens beside it, in the same folder", async () => {
+    await mount();
+    const id = paneId(0);
+    await resolveCwd(id, "/work/proj");
+    liveShell(id, true);
+    await pick("Zsh");
+    expect(dialog()).toBeNull();
+    // The busy terminal is untouched: same shell, never re-spawned.
+    expect(registry.panes.get(id)!.selectedShell.id).toBe("bash");
+    expect(registry.panes.get(id)!.resetKey ?? 0).toBe(0);
+    // The chosen shell runs in a new pane beside it, which takes the focus.
+    const ids = terminalsIn(0);
+    expect(ids).toHaveLength(2);
+    const beside = registry.panes.get(ids[1])!;
+    expect(beside.selectedShell.id).toBe("zsh");
+    expect(beside.cwd).toBe("/work/proj");
+    expect(chip().textContent).toContain("Zsh (Mock)");
+    expect(container.querySelector(".toast-info")?.textContent).toContain("Nothing was stopped");
+  });
+
+  it("choosing the shell already running does nothing", async () => {
+    await mount();
+    const id = paneId(0);
+    await pick("Bash");
+    expect(dialog()).toBeNull();
+    expect(registry.panes.get(id)!.resetKey ?? 0).toBe(0);
   });
 
   it("each terminal keeps its own shell and the footer follows the focused one", async () => {
@@ -1684,7 +1690,6 @@ describe("App shell: footer shell picker", () => {
     const [first, second] = terminalsIn(0);
     await focusPane(second);
     await pick("Zsh");
-    await answer("Restart");
     expect(registry.panes.get(second)!.selectedShell.id).toBe("zsh");
     expect(registry.panes.get(first)!.selectedShell.id).toBe("bash");
     expect(registry.panes.get(first)!.resetKey ?? 0).toBe(0);
@@ -1696,7 +1701,6 @@ describe("App shell: footer shell picker", () => {
   it("a split opens in the shell of the terminal it was split from", async () => {
     await mount();
     await pick("Zsh");
-    await answer("Restart");
     await splitVerticalKey();
     const ids = terminalsIn(0);
     expect(ids).toHaveLength(2);
@@ -1706,7 +1710,6 @@ describe("App shell: footer shell picker", () => {
   it("the chosen shell is saved with the session", async () => {
     await mount();
     await pick("Zsh");
-    await answer("Restart");
     await layoutSaved();
     const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "[]") as Array<{
       shellPath?: string;

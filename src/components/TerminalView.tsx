@@ -33,6 +33,7 @@ import {
 import { ptyService, PtyService } from "../services/ptyService";
 import { boundedSnapshot } from "../services/handoffSnapshot";
 import { replayHandoff, spawnPaneShell } from "../services/paneSpawn";
+import { sameShellPath, shellLabel } from "../services/paneShell";
 import {
   claimPtyId,
   createEarlyPtyEvents,
@@ -186,6 +187,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     // hit SessionNotFound and output is dropped / leaks across tabs.
     const backendPtyIdRef = useRef<string | null>(null);
     const initSeqRef = useRef<number>(0);
+    // Shell binary of the last spawn: a respawn in a DIFFERENT shell is a shell switch
+    // from the footer, which keeps the output on screen instead of clearing it.
+    const spawnedShellPathRef = useRef<string | undefined>(undefined);
     // Moving a tab between windows (see services/tabHandoff): the shell to attach
     // to on mount, the session this pane is attaching to (so closing the pane
     // mid-attach still ends it), the serializer that snapshots the screen, and the
@@ -542,7 +546,19 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // A fresh shell cannot still be running the previous shell's agent.
       onCodeModeChangeRef.current?.(null);
       onTeamsUnreadChangeRef.current?.(0);
-      term.clear();
+      const nextShell = overrideShell ?? shellRef.current;
+      const previousShellPath = spawnedShellPathRef.current;
+      if (
+        previousShellPath &&
+        nextShell?.path &&
+        !sameShellPath(previousShellPath, nextShell.path)
+      ) {
+        // Shell switched (the pane was idle at its prompt): what it showed stays
+        // readable above a divider, and the new shell's prompt comes up below it.
+        term.write(`\r\n\x1b[2m── ${shellLabel(nextShell)} ──\x1b[0m\r\n`);
+      } else {
+        term.clear();
+      }
       onStatusRef.current?.("connecting");
       // Fresh PTY, fresh input modes: the xterm instance is REUSED across
       // respawns (Retry banner, crash recovery), so a previous TUI's stuck
@@ -601,6 +617,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           notice: (text) => term.writeln(`\x1b[33m${text}\x1b[0m\r\n`),
         });
         if (!sessionInfo) return;
+        spawnedShellPathRef.current = effShell?.path ?? selectedShell?.path;
         markLive(sessionInfo.id, cols, rows);
         cwdTracker.sessionStarted(sessionInfo.cwd);
         replayHeld(sessionInfo.id);

@@ -79,7 +79,7 @@ interface StatusBarProps {
   /** Detected shells and the focused terminal's shell (the footer shell picker). */
   shells?: ShellProfile[];
   currentShell?: ShellProfile;
-  /** Restart the focused terminal in another shell. */
+  /** Run the focused terminal's next commands in another shell, never stopping running work. */
   onChangeShell?: (shell: ShellProfile) => void;
   /** Re-probe git for the active pane + re-sync Code Mode (footer refresh button). */
   onRefreshGit?: () => void;

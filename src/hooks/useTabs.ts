@@ -373,6 +373,46 @@ export function useTabs({ effectiveShellPath, setLastError, initialSeed }: TabsO
     );
   }, []);
 
+  /**
+   * Opens `shellPath` next to a terminal WITHOUT touching it (it is still running a
+   * command, so restarting it would kill that work): a side-by-side split of that
+   * pane in the same folder, stacked when too narrow, or a new tab in that folder
+   * when its tab has no room left. The new terminal becomes the active one.
+   * Returns where it opened, or null when the pane no longer exists.
+   */
+  const openShellBeside = useCallback(
+    (tabId: string, paneId: string, shellPath: string): "split" | "tab" | null => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      const fromPane = tab?.panes.find((p) => p.id === paneId);
+      if (!tab || !fromPane) return null;
+      const cwd = resolveEffectiveProjectDir(fromPane.cwd, tab.cwd) || undefined;
+      const from = { ...tab, activePaneId: paneId };
+      const direction = (["vertical", "horizontal"] as const).find((d) => !splitRefusal(from, d));
+      if (!direction) {
+        newTab({ cwd, shellPath });
+        return "tab";
+      }
+      setPaneNotice(null);
+      applyTabsUpdate(tabsRef, setTabs, (prev) =>
+        prev.map((t) => {
+          if (t.id !== tabId || !t.panes.some((p) => p.id === paneId)) return t;
+          const next = splitTab({ ...t, activePaneId: paneId }, t.id, direction, (id) => ({
+            id,
+            shellPath,
+            cwd,
+            status: "connecting",
+            parentId: paneId,
+          }));
+          return { ...t, ...next, ...deriveTabStatus(next.panes) };
+        })
+      );
+      activeTabIdRef.current = tabId;
+      setActiveTabId(tabId);
+      return "split";
+    },
+    [newTab, tabsRef, activeTabIdRef]
+  );
+
   /** Drag-to-resize: per-split ratio stored inside each tab's layout tree. */
   const resizeSplit = useCallback((tabId: string, splitId: string, ratio: number) => {
     setTabs((prev) =>
@@ -431,6 +471,7 @@ export function useTabs({ effectiveShellPath, setLastError, initialSeed }: TabsO
     focusPane,
     setPaneStatus,
     setPaneShell,
+    openShellBeside,
     resizeSplit,
   };
 }
