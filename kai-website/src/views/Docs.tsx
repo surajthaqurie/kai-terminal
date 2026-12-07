@@ -8,6 +8,7 @@ import { DOCS, getDoc } from '../data/docs';
 
 /* /docs — index of every synced repo markdown. /docs/:slug renders the md. */
 export function DocsIndexPage() {
+  const guides = DOCS.filter((d) => d.slug !== 'manual' && d.slug !== 'mcp');
   return (
     <>
       <PageHero
@@ -16,10 +17,10 @@ export function DocsIndexPage() {
         sub="Guides and references for working with Kai."
       />
       <section className="t-section">
-        <Container>
-          {DOCS.filter((d) => d.slug !== 'manual' && d.slug !== 'mcp').length > 0 ? (
+        <Container narrow={guides.length === 0}>
+          {guides.length > 0 ? (
           <div className="t-grid-3">
-            {DOCS.filter((d) => d.slug !== 'manual' && d.slug !== 'mcp').map((d) => (
+            {guides.map((d) => (
               <Link key={d.slug} to={`/docs/${d.slug}`} style={{ textDecoration: 'none' }}>
                 <Card hover>
                   <span className="t-tag">{d.file}</span>
@@ -43,13 +44,13 @@ export function DocsIndexPage() {
             </div>
           </div>
           )}
-          <div className="t-guide-callout" style={{ marginTop: '2rem' }}>
+          <div className="t-guide-callout" style={{ margin: '2rem 0 0' }}>
             <BookOpen size={18} />
             <span>Looking for a command? See the <Link to="/commands">command reference</Link>.</span>
           </div>
         </Container>
       </section>
-      <CtaBanner />
+      <CtaBanner narrow={guides.length === 0} />
     </>
   );
 }
@@ -91,7 +92,7 @@ export function DocDetailPage({ slug }: { slug: string }) {
           <Link to="/docs" className="t-btn t-btn--secondary t-btn--sm">All docs</Link>
         </div>
       </PageHero>
-      <section className="t-section" style={{ paddingTop: '1rem' }}>
+      <section className="t-section">
         <Container>
           <DocView doc={doc} />
         </Container>

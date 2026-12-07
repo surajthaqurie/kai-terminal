@@ -14,7 +14,7 @@ export function ChangelogPage() {
         sub="Release notes. Newest first."
       />
       <Changelog limit={20} showHead={false} />
-      <CtaBanner />
+      <CtaBanner narrow />
     </>
   );
 }

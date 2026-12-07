@@ -79,7 +79,7 @@ export function GuidePage() {
         sub="Install Kai, open your project and run your AI coding tool. It takes about five minutes."
       />
 
-      <section className="t-section" style={{ paddingTop: '1rem', paddingBottom: '3.5rem' }}>
+      <section className="t-section">
         <Container narrow>
           <StepCard step="Step 1" tone="cyan" title="Install Kai">
             <p style={{ ...text, marginBottom: '1.25rem' }}>
@@ -203,7 +203,7 @@ export function GuidePage() {
         </Container>
       </section>
 
-      <CtaBanner />
+      <CtaBanner narrow />
     </>
   );
 }

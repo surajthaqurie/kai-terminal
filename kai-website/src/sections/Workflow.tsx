@@ -8,7 +8,7 @@ const STEPS = [
     step: 'Step 1',
     title: 'Install Kai',
     body: 'Download the installer for your computer and run it. It is free, and you do not need an account.',
-    code: 'Windows .exe · macOS .dmg · Linux .deb',
+    code: '.exe · .dmg · .deb · .AppImage',
   },
   {
     icon: FolderOpen,

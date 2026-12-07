@@ -1,4 +1,5 @@
 import { BrandMark } from '../components/BrandMark';
+import { CopyBtn } from '../components/CopyBtn';
 import { Link } from '../router';
 import { LATEST_RELEASE_URL, REPO_URL } from '../data/site';
 
@@ -42,7 +43,10 @@ export function Footer() {
             <span style={{ fontSize: '1.1rem', fontWeight: 800 }}>kai</span>
             <span className="t-version">MIT</span>
           </div>
-          <p className="t-foot-clone">$ git clone {REPO_URL}.git</p>
+          <div className="t-foot-clone">
+            <code>git clone {REPO_URL}.git</code>
+            <CopyBtn text={`git clone ${REPO_URL}.git`} />
+          </div>
           <p style={{ color: 'var(--text-tertiary)', fontSize: '.8rem', marginTop: '0.5rem', lineHeight: 1.6 }}>MIT licensed. Start with the <Link to="/guide" style={{ color: 'var(--accent-cyan-fg)' }}>getting started guide</Link> or pick a file on the <Link to="/download" style={{ color: 'var(--accent-cyan-fg)' }}>download page</Link>.</p>
         </div>
         {COLS.map((col) => (

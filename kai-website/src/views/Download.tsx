@@ -20,7 +20,7 @@ export function DownloadPage({ rel }: { rel: SerializableRelease }) {
       </PageHero>
       <Downloads rel={rel} showHead={false} />
       <section className="t-section t-section-alt">
-        <Container narrow>
+        <Container>
           <Reveal>
             <h2 className="t-section-title" style={{ fontSize: '1.5rem' }}>Requirements</h2>
             <div className="t-panel" style={{ marginTop: '1.25rem' }}>
@@ -35,7 +35,7 @@ export function DownloadPage({ rel }: { rel: SerializableRelease }) {
           </Reveal>
         </Container>
       </section>
-      <section className="t-section" style={{ paddingTop: '1rem' }}>
+      <section className="t-section t-section-cta">
         <Container>
           <div className="t-cta">
             <div>

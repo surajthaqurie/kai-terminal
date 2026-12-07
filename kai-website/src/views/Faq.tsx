@@ -12,7 +12,7 @@ export function FaqPage() {
         sub="What Kai is, how to install it, and which file to pick."
       />
       <Faq showHead={false} />
-      <CtaBanner />
+      <CtaBanner narrow />
     </>
   );
 }

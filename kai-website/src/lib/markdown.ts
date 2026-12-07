@@ -60,7 +60,8 @@ export function renderInline(src: string): string {
     return `<a href="${href}"${ext}>${text}</a>`;
   });
   // Inline code (already escaped, so backticks survived)
-  out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  // Long commands get a class so phones may wrap them at spaces (never mid-word).
+  out = out.replace(/`([^`\n]+)`/g, (_m, c: string) => (c.length > 32 ? `<code class="t-code-long">${c}</code>` : `<code>${c}</code>`));
   // Bold + italic
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/(^|\W)\*([^*\n]+)\*/g, '$1<em>$2</em>');

@@ -31,19 +31,19 @@ const COMMANDS = [
     id: 'connect',
     title: 'Connect an agent',
     body: 'Add Kai to an AI tool’s settings. Kai keeps a backup of the previous settings and never changes your code.',
-    code: 'kai mcp claude          # Wire Claude Code (~/.claude.json)\nkai mcp cursor          # Wire Cursor (.cursor/mcp.json)\nkai mcp all             # Wire every detected agent',
+    code: '# Claude Code (~/.claude.json)\nkai mcp claude\n\n# Cursor (.cursor/mcp.json)\nkai mcp cursor\n\n# Every AI tool Kai finds\nkai mcp all',
   },
   {
     id: 'status',
     title: 'Check status',
     body: 'See which AI tools are installed, which are connected to Kai, and which tools Kai offers them.',
-    code: 'kai mcp list            # Or: kai list mcp, kai list -m, kai list --mcp',
+    code: 'kai mcp list\n\n# Same thing, shorter\nkai list -m',
   },
   {
     id: 'disconnect',
     title: 'Disconnect an agent',
     body: 'Remove Kai from an AI tool’s settings. Your code and code maps stay as they are.',
-    code: 'kai remove -m claude    # Or: kai remove --mcp claude, kai mcp remove claude',
+    code: 'kai remove -m claude\n\n# Same thing, longer\nkai mcp remove claude',
   },
 ];
 
@@ -67,7 +67,9 @@ function CodeBlock({ code }: { code: string }) {
           {done ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <pre><code>{code}</code></pre>
+      <pre><code>{code.split('\n').map((line, i) => (
+        <span key={i} className={line.startsWith('#') ? 't-doc-code-line t-doc-code-comment' : 't-doc-code-line'}>{line || ' '}</span>
+      ))}</code></pre>
     </div>
   );
 }
@@ -96,7 +98,7 @@ export function McpPage() {
         title="MCP reference"
         sub="How Kai shares a map of your code with your AI tools, and the tools it gives them. Everything runs on your computer."
       />
-      <section className="t-section" style={{ paddingTop: '1rem' }}>
+      <section className="t-section">
         <Container narrow>
           <div className="t-manual-card">
             <h2 className="t-doc-h2">What is MCP?</h2>
@@ -127,7 +129,7 @@ export function McpPage() {
             <h2 className="t-doc-h2">Tools</h2>
             <p className="t-doc-p">The {tools.length} tools your AI tool can call. They only read your code map, and nothing leaves your computer.</p>
             <div className="t-manual-table-wrap">
-              <table className="t-manual-table">
+              <table className="t-manual-table t-mcp-table">
                 <thead><tr><th>Tool</th><th>Does</th></tr></thead>
                 <tbody>
                   {tools.map((t) => (
@@ -142,7 +144,7 @@ export function McpPage() {
           </div>
         </Container>
       </section>
-      <CtaBanner />
+      <CtaBanner narrow />
     </>
   );
 }

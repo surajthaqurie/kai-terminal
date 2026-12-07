@@ -24,7 +24,7 @@ export function Faq({ showHead = true }: { showHead?: boolean }) {
   const [activeFaq, setActiveFaq] = useState<number | null>(0);
   return (
     <Section id="faq" alt>
-      <div className="t-container-narrow" style={{ padding: 0 }}>
+      <div className="t-measure">
         {showHead && (
         <div style={{ textAlign: 'center', marginBottom: '2.5rem' }}>
           <Badge tone="neutral"><HelpCircle size={14} /> FAQ</Badge>

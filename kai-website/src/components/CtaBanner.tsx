@@ -1,11 +1,12 @@
 import { ArrowRight, Download, ScrollText } from 'lucide-react';
 import { Link } from '../router';
 
-/* Conversion banner reused at the bottom of Home / Guide / FAQ. */
-export function CtaBanner() {
+/* Conversion banner reused at the bottom of every page. `narrow` lines it up
+   with pages whose content uses the narrow reading width. */
+export function CtaBanner({ narrow }: { narrow?: boolean }) {
   return (
-    <section className="t-section" style={{ paddingTop: '1rem' }}>
-      <div className="t-container">
+    <section className="t-section t-section-cta">
+      <div className={narrow ? 't-container-narrow' : 't-container'}>
         <div className="t-cta">
           <div>
             <h2>Download Kai</h2>

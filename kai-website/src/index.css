@@ -40,11 +40,36 @@ a { color: inherit; }
 section[id] { scroll-margin-top: 72px; }
 .t-container { max-width: 1150px; margin: 0 auto; padding: 0 1.5rem; }
 .t-container-narrow { max-width: 900px; margin: 0 auto; padding: 0 1.5rem; }
+/* The narrow reading width (900px less the container padding), for blocks that
+   sit inside a wide container but must line up with narrow pages. */
+.t-measure { max-width: 852px; margin: 0 auto; }
+
+/* Page rhythm: every sub-page reads hero → body → download banner with the same
+   gaps, whatever the body is. */
+.t-page-hero + .t-section { padding: 1.5rem 0 4.5rem; }
+.t-page-hero + .t-section-alt { padding-top: 3.5rem; margin-top: 1.5rem; }
+.t-section.t-section-cta { padding: 0 0 5rem; }
+.t-section-alt + .t-section.t-section-cta { padding-top: 4.5rem; }
+@media (max-width: 900px) {
+  .t-page-hero + .t-section { padding: 1rem 0 3.5rem; }
+  .t-page-hero + .t-section-alt { padding-top: 2.5rem; margin-top: 1rem; }
+  .t-section.t-section-cta { padding-bottom: 3.5rem; }
+  .t-section-alt + .t-section.t-section-cta { padding-top: 3.5rem; }
+}
 
 /* Proper wrapping everywhere: never orphan a single word, never overflow a URL. */
 h1, h2, h3 { text-wrap: balance; overflow-wrap: break-word; }
 p, li, dd { overflow-wrap: break-word; }
-code, kbd, samp, pre { overflow-wrap: anywhere; word-break: break-word; }
+/* Commands stay on one line: inline code never breaks inside a word or between
+   its words, and code blocks scroll sideways instead of wrapping. Only long
+   inline commands (.t-code-long, set by the markdown renderer) may wrap, and
+   only at spaces on phones. */
+code, kbd, samp { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
+pre { white-space: pre; overflow-wrap: normal; word-break: normal; overflow-x: auto; }
+pre code { white-space: inherit; }
+@media (max-width: 640px) {
+  .t-code-long { white-space: normal; overflow-wrap: break-word; }
+}
 
 .t-section { padding: 5.5rem 0; }
 .t-section-alt {
@@ -189,6 +214,13 @@ code, kbd, samp, pre { overflow-wrap: anywhere; word-break: break-word; }
 .t-theme-toggle:active svg { transform: scale(0.82) rotate(20deg); }
 
 .t-menu-btn { display: none; }
+/* Phones: keep logo, theme, GitHub, download and menu inside the screen. */
+@media (max-width: 480px) {
+  .t-header-inner { padding: 0.85rem 1rem; gap: 0.5rem; }
+  .t-header-actions { gap: 0.4rem; }
+  .t-brand { gap: 0.5rem; }
+  .t-star-n { display: none; }
+}
 
 /* ——— Hero ——— */
 .t-hero { position: relative; padding: 5.5rem 1.5rem 4rem; overflow: hidden; }
@@ -455,7 +487,7 @@ code, kbd, samp, pre { overflow-wrap: anywhere; word-break: break-word; }
   font-family: var(--font-mono); font-size: 0.85rem;
   min-width: 0;
 }
-.t-mono-row code { min-width: 0; overflow-wrap: anywhere; }
+.t-mono-row code { min-width: 0; }
 
 /* ——— Download buttons inside cards ——— */
 .t-dl {
@@ -670,10 +702,11 @@ code, kbd, samp, pre { overflow-wrap: anywhere; word-break: break-word; }
 .t-install-code {
   margin: 0; padding: 1rem 1.1rem;
   font-family: var(--font-mono); font-size: 0.86rem; line-height: 1.75;
-  white-space: pre-wrap; overflow-x: auto; color: var(--text-primary);
+  white-space: pre; overflow-x: auto; color: var(--text-primary);
 }
 .t-code-comment { color: var(--text-tertiary); }
-.t-code-line { display: block; overflow-wrap: anywhere; }
+.t-code-line { display: block; }
+.t-code-line.t-code-comment { white-space: pre-wrap; }
 .t-code-prompt { color: var(--accent-green-fg); font-weight: 700; margin-right: 0.65rem; user-select: none; }
 .t-install-note { padding: 0.8rem 1.1rem 1rem; font-size: 0.8rem; color: var(--text-secondary); border-top: 1px solid var(--border-subtle); margin-top: 0.4rem; }
 .t-copy {
@@ -758,7 +791,7 @@ code, kbd, samp, pre { overflow-wrap: anywhere; word-break: break-word; }
 }
 .t-micro { font-size: .78rem; color: var(--text-tertiary); margin-top: .9rem; }
 /* ——— Changelog ——— */
-.t-log { max-width: 860px; margin: 0 auto; }
+.t-log { max-width: 852px; margin: 0 auto; }
 .t-log-list { list-style: none; margin: 0 0 1.25rem; padding: 0; display: flex; flex-direction: column; gap: 0.9rem; }
 .t-log-row {
   display: flex; align-items: flex-start; gap: 1rem;
@@ -965,10 +998,20 @@ html.js.io-ok .t-reveal.is-visible, .t-reveal.is-visible { opacity: 1; transform
 }
 .t-guide-callout svg { flex-shrink: 0; margin-top: 0.15rem; color: var(--accent-cyan-fg); }
 .t-guide-callout code { font-family: var(--font-mono); font-size: 0.82em; background: var(--btn-secondary-bg); border: 1px solid var(--border-subtle); padding: 0.05rem 0.4rem; border-radius: 6px; }
+.t-foot-grid > * { min-width: 0; }
 .t-foot-clone {
-  color: var(--text-secondary); font-family: var(--font-mono); font-size: 0.82rem;
-  overflow-wrap: anywhere; word-break: break-all; line-height: 1.6;
+  display: flex; align-items: center; gap: 0.5rem; max-width: 100%;
+  padding: 0.35rem 0.35rem 0.35rem 0.75rem; border-radius: 10px;
+  background: var(--bg-surface); border: 1px solid var(--border-subtle);
 }
+.t-foot-clone code {
+  flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, #000 85%, transparent); mask-image: linear-gradient(to right, #000 85%, transparent);
+  color: var(--text-secondary); font-family: var(--font-mono); font-size: 0.78rem; line-height: 1.6;
+}
+.t-foot-clone code::-webkit-scrollbar { display: none; }
+.t-foot-clone .t-copy { width: 28px; height: 28px; }
+@media (max-width: 900px) { .t-foot-grid > :first-child { grid-column: 1 / -1; } }
 .t-terminal-hint {
   display: flex;
   align-items: center;
@@ -1117,6 +1160,14 @@ html.js.io-ok .t-reveal.is-visible, .t-reveal.is-visible { opacity: 1; transform
 .t-manual-table tr:last-child td {
   border-bottom: none;
 }
+.t-mcp-table td:first-child { white-space: nowrap; width: 1%; }
+@media (max-width: 640px) {
+  .t-mcp-table thead { display: none; }
+  .t-mcp-table tr { display: block; padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle); }
+  .t-mcp-table tr:last-child { border-bottom: none; }
+  .t-mcp-table td { display: block; padding: 0; border: none; }
+  .t-mcp-table td:first-child { width: auto; margin-bottom: 0.4rem; }
+}
 .t-manual-table tr:hover td {
   background-color: var(--bg-raised);
 }
@@ -1253,6 +1304,8 @@ h1:hover .t-doc-anchor, h2:hover .t-doc-anchor, h3:hover .t-doc-anchor { opacity
 .t-doc-copy { font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; background: #202833; color: #e5e7eb; border: 1px solid #2a3642; border-radius: 7px; padding: 0.25rem 0.6rem; cursor: pointer; }
 .t-doc-copy:hover { background: #252e39; border-color: #40505f; }
 .t-doc-code pre { margin: 0; padding: 1rem 1.1rem; overflow-x: auto; font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.65; color: #e5e7eb; }
+.t-doc-code-line { display: block; }
+.t-doc-code-comment { color: #8b949e; }
 .t-doc-table-wrap { margin: 1.25rem 0; }
 .t-doc-section img { max-width: 100%; border-radius: 10px; border: 1px solid var(--border-default); margin: 1rem 0; }
 @media (max-width: 900px) {
@@ -1300,7 +1353,7 @@ h1:hover .t-doc-anchor, h2:hover .t-doc-anchor, h3:hover .t-doc-anchor { opacity
 .t-ref-card-top { display: flex; align-items: center; justify-content: space-between; gap: 0.9rem; padding: 0.9rem 1.15rem; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); flex-wrap: wrap; }
 .t-ref-cmd { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
 .t-ref-cmd-icon { width: 30px; height: 30px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-cyan-bg); border: 1px solid var(--accent-cyan-border); color: var(--accent-cyan-fg); flex-shrink: 0; }
-.t-ref-cmd code { font-family: var(--font-mono); font-size: 0.95rem; font-weight: 700; color: var(--text-primary); overflow-wrap: anywhere; }
+.t-ref-cmd code { font-family: var(--font-mono); font-size: 0.95rem; font-weight: 700; color: var(--text-primary); min-width: 0; overflow-x: auto; scrollbar-width: thin; }
 .t-ref-copy { display: inline-flex; align-items: center; gap: 0.35rem; font-family: var(--font-mono); font-size: 0.74rem; font-weight: 700; padding: 0.4rem 0.7rem; border-radius: 8px; background: var(--btn-secondary-bg); border: 1px solid var(--btn-secondary-border); color: var(--text-secondary); cursor: pointer; flex-shrink: 0; }
 .t-ref-copy:hover { color: var(--text-primary); border-color: var(--border-strong); transform: translateY(-1px); }
 .t-ref-card-content { padding: 1.15rem 1.25rem 1.3rem; }
