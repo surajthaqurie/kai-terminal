@@ -99,7 +99,16 @@ export interface TerminalViewRef extends HandoffTerminal {
    * blank until the next tab switch — the "reopen shows blank" bug.
    */
   refit: () => void;
+  /**
+   * The running session and its screen, captured synchronously for a page reload (REL2-04:
+   * `pagehide` cannot wait). The screen is empty until the serializer has loaded (shortly
+   * after the shell starts); the session id is enough to reattach. Null without a session.
+   */
+  reloadCapture: (maxChars: number) => PaneCapture | null;
 }
+
+/** How long after a shell starts its screen serializer is loaded, for a reload to use. */
+const SERIALIZER_PRELOAD_MS = 3000;
 
 interface TerminalViewProps {
   sessionId: string;
@@ -209,6 +218,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       () => xtermRef.current
     );
     const serializeSlot = serializeSlotRef.current;
+    const serializerPreloadRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     // Find-in-terminal: the bar, the match count and the lazily loaded search add-on.
     const terminalSearch = useTerminalSearch(() => xtermRef.current, settings.theme);
 
@@ -459,6 +469,30 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         onTeamsUnreadChangeRef.current?.(0);
       },
       handoffResume: (released: HandoffRelease) => resumeHeldRef.current(released),
+      reloadCapture: (maxChars: number): PaneCapture | null => {
+        const term = xtermRef.current;
+        const id = backendPtyIdRef.current;
+        if (!term || !id) return null;
+        let snapshot = "";
+        try {
+          // Hand what is buffered to xterm; what xterm has not parsed yet cannot be serialized.
+          flushPendingRef.current();
+          const serializer = serializeSlot.current();
+          if (serializer) {
+            snapshot = boundedSnapshot(
+              (rows) => serializer.serialize({ scrollback: rows }),
+              term.options.scrollback ?? 1000,
+              maxChars
+            );
+            // Even the visible screen alone is over budget: save none rather than a cut
+            // (half an escape sequence would draw garbage). The session still reattaches.
+            if (snapshot.length > maxChars) snapshot = "";
+          }
+        } catch {
+          snapshot = "";
+        }
+        return { ptyId: id, snapshot, cols: term.cols, rows: term.rows };
+      },
     }));
 
     /** Types the pane's one-shot command into session `id` once its prompt is up. */
@@ -495,6 +529,14 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       }
       setLaunchError(null);
       onStatusRef.current?.("connected");
+      // A reload can save this screen only synchronously (REL2-04), so the serializer is
+      // loaded soon after the shell starts instead of on first use.
+      if (!serializeSlot.current() && serializerPreloadRef.current === null) {
+        serializerPreloadRef.current = setTimeout(() => {
+          serializerPreloadRef.current = null;
+          void serializeSlot.ensure();
+        }, SERIALIZER_PRELOAD_MS);
+      }
     };
     /**
      * The session's events that arrived before the pane knew its id (its first prompt, or its
@@ -1230,6 +1272,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         listenersCancelled = true;
         flushPendingRef.current = () => {};
         if (initialTimer) clearTimeout(initialTimer);
+        if (serializerPreloadRef.current) {
+          clearTimeout(serializerPreloadRef.current);
+          serializerPreloadRef.current = null;
+        }
         output.dispose();
         term.textarea?.removeEventListener("focus", onTextareaFocus);
         container.removeEventListener("paste", onNativePaste, true);

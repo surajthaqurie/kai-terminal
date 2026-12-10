@@ -1,12 +1,14 @@
 {
   "$schema": "https://schema.tauri.app/config/capability/2",
   "identifier": "shared-chat",
-  "description": "Least-privilege scope for the popped-out Shared Agent chat window",
-  "windows": ["shared-chat"],
+  "description": "Least-privilege scope for the popped-out Shared Agent chat window. It cannot emit events or stop the service, and the backend accepts only its chat operations (window_policy.rs, SEC2-08).",
+  "windows": [
+    "shared-chat"
+  ],
   "permissions": [
-    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "allow-shared-agent-request-cmd",
-    "allow-shared-agent-stop-cmd",
     "allow-close-shared-chat-window"
   ]
 }

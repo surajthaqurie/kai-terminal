@@ -8,8 +8,8 @@ This guide explains how to install pre-built packages of Kai Terminal or build t
 
 | Operating System | Minimum Version | Package Formats | Build Status |
 | :--- | :--- | :--- | :--- |
-| **Linux (x86_64)** | Ubuntu 22.04 LTS (glibc >= 2.35) | `.deb`, `.AppImage`, `.rpm` | Verified native build (`.deb`, `.AppImage`); `.rpm` was left out of the v0.2.0 upload list and first ships in v0.2.2 |
-| **Linux (ARM64)** | Ubuntu 24.04 LTS | `.deb`, `.AppImage`, `.rpm` | Verified native build (`.deb`, `.AppImage`); `.rpm` as above |
+| **Linux (x86_64)** | Ubuntu 22.04 LTS (glibc >= 2.35) | `.deb`, `.AppImage`, `.rpm` | Verified native build. Install, launch and uninstall checked on the 0.2.3 release files: `.deb` on Ubuntu 22.04, `.rpm` on Fedora 45 (clean containers). From the next release every format is checked this way before publishing |
+| **Linux (ARM64)** | Ubuntu 24.04 LTS | `.deb`, `.AppImage`, `.rpm` | Verified native build; installers smoke-tested before publishing from the next release |
 | **Windows** | Windows 10 (build 17763 / 1809+) or Windows 11 | `.exe` (NSIS), `.msi` | Verified native build |
 | **Windows (ARM64)** | Windows 11 ARM64 | `.exe` (NSIS) | Verified native build (`windows-11-arm` runner; shipped in v0.2.0) |
 | **macOS (Apple Silicon)** | macOS 12 (Monterey) or later | `.dmg` | Verified native build |
@@ -92,6 +92,7 @@ See [USER_MANUAL.md](USER_MANUAL.md) for full syntax and command reference.
    sudo dnf install ./kai-0.2.3-1.x86_64.rpm
    ```
    *(On openSUSE: `sudo zypper install ./kai-0.2.3-1.x86_64.rpm`)*
+   `dnf` installs the two libraries the package needs (GTK 3 and WebKitGTK 4.1) from the distribution. Tested on Fedora 45; openSUSE has not been tested.
 
 #### Other Linux Packaging
 Manifests for non-Debian formats are located in the `packaging/` folder. Snap and Flatpak repackage the Tauri-built `.deb`; their header comments give the build steps:

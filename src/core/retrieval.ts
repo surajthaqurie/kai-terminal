@@ -9,17 +9,16 @@ import type {
   ContextOmission,
 } from "./types";
 import { estimateTokens, truncateToTokenBudget, type TokenizerFunction } from "./tokenCounter";
-import { isWithinProjectBoundary } from "./registry";
 import { extractSearchTokens } from "./classifier";
 import { dependencyTargets } from "./importResolver";
+import { isBinaryFile } from "./indexer";
 import {
-  hasRealPrivateKey,
-  hasRealSecretMatch,
-  isBinaryFile,
-  isPlaceholderSecret,
+  classifyRelPath,
   isSensitiveContent,
-  isSensitiveFile,
-} from "./indexer";
+  isSensitiveFileName,
+  readVerifiedFile,
+  relativeWithinRoot,
+} from "./securityPolicy";
 import {
   getReverseImports,
   getSymbolNameTable,
@@ -171,42 +170,14 @@ const KIND_WEIGHT: Record<IndexedSymbol["kind"], number> = {
 };
 
 /**
- * Checks if a relative path looks like a credential or secret file.
+ * Checks if a relative path looks like a credential or secret file: its name is on the
+ * shared policy's list, or it lies inside a credential / VCS directory (`.ssh`, `.git`).
  */
 export function isPotentialSecretPath(relPath: string): boolean {
   const normalized = relPath.replace(/\\/g, "/");
-  const fileName = normalized.split("/").pop() || "";
-  const lowerName = fileName.toLowerCase();
-
-  if (lowerName === ".env" || lowerName.startsWith(".env.")) return true;
-  if (lowerName === "id_rsa" || lowerName === "id_ed25519" || lowerName === "id_ecdsa") return true;
-  if (lowerName.endsWith(".pem") || lowerName.endsWith(".key") || lowerName.endsWith(".pkcs12"))
-    return true;
-  if (lowerName === "credentials.json" || lowerName === "client_secret.json") return true;
-  if (/^(?:secret|token|credential|api_key)[s]?\.(?:json|ya?ml|toml|txt|env)$/i.test(lowerName))
-    return true;
-
-  return false;
-}
-
-/**
- * Checks file content for private keys or access credentials.
- */
-function containsSecretContent(content: string): boolean {
-  const header = /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/gi;
-  for (const m of content.matchAll(header)) {
-    if (hasRealPrivateKey(content.slice(m.index ?? 0), m[0])) return true;
-  }
-  if (hasRealSecretMatch(content, /\bAKIA[0-9A-Z]{16}\b/)) return true;
-  if (hasRealSecretMatch(content, /\b(?:ghp|gho|ghu|ghs|ghr|glpat)_[A-Za-z0-9_]{16,}\b/))
-    return true;
-  // A long quoted value assigned to a key-like name: only the value is judged.
-  const assigned =
-    /(?:api[_-]?key|secret[_-]?key|auth[_-]?token)\s*[:=]\s*['"]([a-zA-Z0-9_\-.]{20,})['"]/gi;
-  for (const m of content.matchAll(assigned)) {
-    if (!isPlaceholderSecret(m[1])) return true;
-  }
-  return false;
+  if (isSensitiveFileName(normalized.split("/").pop() || "")) return true;
+  const verdict = classifyRelPath(normalized, "file");
+  return !verdict.allowed && verdict.reason === "sensitive";
 }
 
 export function estimateOmissionTokens(sizeBytes: number): number {
@@ -252,14 +223,19 @@ export function readIndexedSource(index: ProjectIndex, relPath: string): SourceR
       : undefined;
   if (!file) return { status: "not_indexed" };
 
-  // Both name screens: this reader also backs symbol lookups and search snippets,
-  // which never pass through the file-argument validation, so a hand-edited or
-  // older index naming e.g. `.npmrc` or `service-account.json` must not be readable.
-  if (
-    isPotentialSecretPath(file.relativePath) ||
-    isSensitiveFile(path.basename(file.relativePath))
-  ) {
-    return { status: "untrusted", reason: "path looks like a credential file" };
+  // The shared policy, on the indexed path: this reader also backs symbol lookups and
+  // search snippets, which never pass through the file-argument validation, so a
+  // hand-edited or older index naming e.g. `.npmrc`, `service-account.json` or a file
+  // under `.git/` or `node_modules/` must not be readable.
+  const asIndexed = classifyRelPath(file.relativePath, "file");
+  if (!asIndexed.allowed) {
+    return {
+      status: "untrusted",
+      reason:
+        asIndexed.reason === "sensitive"
+          ? "path looks like a credential file"
+          : "path is in an excluded folder",
+    };
   }
 
   try {
@@ -278,23 +254,39 @@ export function readIndexedSource(index: ProjectIndex, relPath: string): SourceR
     } catch {
       return { status: "missing" };
     }
-    if (!isWithinProjectBoundary(realTarget, realBase)) {
+    // ...and on where it resolves: a link must stay inside the project and lead to
+    // something the walk itself would index (SEC2-02/SEC2-04).
+    const targetRel = relativeWithinRoot(realBase, realTarget);
+    if (targetRel === null) {
       return { status: "untrusted", reason: "path resolves outside the project root" };
     }
-    if (isSensitiveFile(path.basename(realTarget))) {
-      return { status: "untrusted", reason: "path resolves to a credential file" };
+    const resolved = classifyRelPath(targetRel, "file");
+    if (!resolved.allowed) {
+      return {
+        status: "untrusted",
+        reason:
+          resolved.reason === "sensitive"
+            ? "path resolves to a credential file"
+            : "path resolves into an excluded folder",
+      };
     }
 
-    const stat = fs.statSync(realTarget);
-    if (!stat.isFile()) return { status: "not_file" };
-    if (stat.size > MAX_INDEXED_FILE_BYTES) {
-      return { status: "too_large", sizeBytes: stat.size };
+    // Opened and checked against the resolved path, so a link swapped in meanwhile is
+    // refused instead of followed.
+    const read = readVerifiedFile(realTarget, MAX_INDEXED_FILE_BYTES);
+    if (!read.ok) {
+      if (read.reason === "not_file") return { status: "not_file" };
+      if (read.reason === "too_large") return { status: "too_large", sizeBytes: read.stat?.size };
+      if (read.reason === "changed") {
+        return { status: "untrusted", reason: "file changed while being read" };
+      }
+      return { status: "missing" };
     }
-
-    const buf = fs.readFileSync(realTarget);
+    const stat = read.stat;
+    const buf = read.buf;
     if (isBinaryFile(file.relativePath, buf)) return { status: "binary", sizeBytes: stat.size };
     const content = buf.toString("utf-8");
-    if (containsSecretContent(content) || isSensitiveContent(content)) {
+    if (isSensitiveContent(content)) {
       return {
         status: "untrusted",
         reason: "content looks like a credential",

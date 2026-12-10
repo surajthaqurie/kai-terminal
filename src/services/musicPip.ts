@@ -58,12 +58,17 @@ export type PipAction =
   | { name: "toggle-play" | "next" | "previous" | "mute" | "restore" }
   | { name: "seek"; value: number };
 
-/** Broadcasts a Tauri event. Silent no-op outside the desktop app. */
+/**
+ * Sends a music-player event to the other side (the music window, or the player in the
+ * terminal windows). Relayed by the backend, which accepts only these events and only in
+ * their own direction: no window can emit arbitrary events (SEC2-08). Silent no-op outside
+ * the desktop app.
+ */
 export async function emitPip(event: string, payload?: unknown): Promise<void> {
   if (!isTauriAvailable()) return;
   try {
-    const { emit } = await import("@tauri-apps/api/event");
-    await emit(event, payload);
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("music_pip_event", { event, payload: payload ?? null });
   } catch {
     // The other window may already be gone; nothing to tell.
   }

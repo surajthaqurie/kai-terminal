@@ -9,6 +9,7 @@ import {
   UnlistenFn,
 } from "../types/terminal";
 import { createPtyWriteQueue } from "./ptyWriteQueue";
+import { NO_WORK, type WorkReport } from "./runningWork";
 
 /**
  * One Tauri listener per PTY event, shared by every pane. Each `listen` is a
@@ -217,17 +218,14 @@ class PtyServiceImpl implements IPtyService {
   }
 
   /**
-   * Which of `ids` have a command running (more than an idle shell prompt).
-   * Failure is reported as "none busy": an unavailable backend must never be
-   * able to block closing a tab.
+   * What the live sessions among `ids` (every session in every window when `ids` is omitted)
+   * are doing: running, idle or unknown (see `services/runningWork.ts`). Rejects when the
+   * backend cannot answer; callers go through `checkWork`, which then protects everything
+   * asked about instead of assuming it is idle. Outside the desktop app there are no sessions.
    */
-  static async busySessions(ids: string[]): Promise<string[]> {
-    if (!isTauriAvailable() || ids.length === 0) return [];
-    try {
-      return await invoke<string[]>("pty_busy_sessions", { ids });
-    } catch {
-      return [];
-    }
+  static async workReport(ids?: string[]): Promise<WorkReport> {
+    if (!isTauriAvailable()) return NO_WORK;
+    return await invoke<WorkReport>("pty_work_report", ids ? { ids } : {});
   }
 
   static async onPtyOutput(callback: (payload: PtyOutputPayload) => void): Promise<UnlistenFn> {

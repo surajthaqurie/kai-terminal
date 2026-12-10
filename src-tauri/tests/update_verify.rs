@@ -284,3 +284,113 @@ fn verifies_the_openssl_signed_release_files_when_provided() {
     tampered[0] = if tampered[0] == b'0' { b'1' } else { b'0' };
     assert!(trusted_digest_for(&key, &tampered, &sig, &name).is_err());
 }
+
+#[test]
+fn reads_the_version_from_every_installer_name_the_release_ships() {
+    for (name, version) in [
+        ("kai_0.2.4_x64-setup.exe", "0.2.4"),
+        ("kai_0.2.4_arm64-setup.exe", "0.2.4"),
+        ("kai_0.2.4_x64_en-US.msi", "0.2.4"),
+        ("kai_0.2.4_aarch64.dmg", "0.2.4"),
+        ("kai_0.2.4_x64.dmg", "0.2.4"),
+        ("kai_0.2.4_amd64.deb", "0.2.4"),
+        ("kai_0.2.4_arm64.deb", "0.2.4"),
+        ("kai_0.2.4_amd64.AppImage", "0.2.4"),
+        ("kai-0.2.4-1.x86_64.rpm", "0.2.4"),
+        ("kai_1.0.0-rc.1_x64-setup.exe", "1.0.0-rc.1"),
+    ] {
+        assert_eq!(installer_version(name), Some(version), "{name}");
+    }
+    for name in [
+        "setup.exe",
+        "kai_latest_x64-setup.exe",
+        "kai_0.2.4",
+        "other_0.2.4_x64-setup.exe",
+        "kai__x64-setup.exe",
+        "SHA256SUMS",
+    ] {
+        assert_eq!(installer_version(name), None, "{name}");
+    }
+}
+
+/// CI2-03: the downgrade decision must come from what the release key signed. A
+/// signed OLD installer (with its signed SHA256SUMS) re-published under a newer tag
+/// passes a tag-only check; it must not pass this one.
+#[test]
+fn a_signed_old_installer_republished_under_a_newer_tag_is_refused() {
+    // Genuine, newer release: the signed name and the tag agree and are newer.
+    assert_eq!(
+        check_update_version("kai_0.2.4_x64-setup.exe", "v0.2.4", "0.2.3"),
+        Ok(())
+    );
+    // Replay: tag v9.9.9 (unsigned, chosen by whoever publishes) on the 0.2.3 installer.
+    assert!(
+        is_strictly_newer("v9.9.9", "0.2.3"),
+        "a tag-only check is fooled"
+    );
+    assert_eq!(
+        check_update_version("kai_0.2.3_x64-setup.exe", "v9.9.9", "0.2.3"),
+        Err(UpdateVerifyError::VersionMismatch {
+            signed: "0.2.3".into(),
+            tag: "v9.9.9".into()
+        })
+    );
+    // Even with a matching tag, an old or equal signed version is a downgrade.
+    assert_eq!(
+        check_update_version("kai_0.2.2_x64-setup.exe", "v0.2.2", "0.2.3"),
+        Err(UpdateVerifyError::NotNewer {
+            signed: "0.2.2".into(),
+            current: "0.2.3".into()
+        })
+    );
+    assert!(check_update_version("kai_0.2.3_x64-setup.exe", "v0.2.3", "0.2.3").is_err());
+    // A signed name without a version cannot vouch for anything.
+    assert!(matches!(
+        check_update_version("kai-setup.exe", "v9.9.9", "0.2.3"),
+        Err(UpdateVerifyError::NoSignedVersion(_))
+    ));
+}
+
+/// Whole chain on one signed document: a valid signature over a listing for the
+/// OLD version, served from a release tagged newer, yields a digest (the file is
+/// genuinely signed) but fails the version check, so nothing is downloaded.
+#[test]
+fn the_signed_listing_and_the_version_check_together_refuse_a_replay() {
+    let old_sums = format!(
+        "{}  kai_0.2.3_x64-setup.exe\n",
+        sha256_hex_of(b"old installer")
+    );
+    let (public_key, signature) = ring_sign(old_sums.as_bytes());
+    let digest = trusted_digest_for(
+        &public_key,
+        old_sums.as_bytes(),
+        &signature,
+        "kai_0.2.3_x64-setup.exe",
+    )
+    .expect("the old listing is genuinely signed");
+    assert_eq!(digest.len(), 32);
+    assert!(check_update_version("kai_0.2.3_x64-setup.exe", "v0.2.4", "0.2.3").is_err());
+    // A name that is not in the signed listing never gets as far as the version check.
+    assert_eq!(
+        trusted_digest_for(
+            &public_key,
+            old_sums.as_bytes(),
+            &signature,
+            "kai_0.2.4_x64-setup.exe"
+        ),
+        Err(UpdateVerifyError::NotListed(
+            "kai_0.2.4_x64-setup.exe".into()
+        ))
+    );
+}
+
+#[test]
+fn a_digest_is_written_as_sha256sum_prints_it() {
+    let mut d = [0u8; 32];
+    d[0] = 0xab;
+    d[31] = 0x01;
+    let hex = digest_hex(&d);
+    assert_eq!(hex.len(), 64);
+    assert!(hex.starts_with("ab") && hex.ends_with("01"), "{hex}");
+    assert_eq!(hex, hex.to_lowercase());
+}

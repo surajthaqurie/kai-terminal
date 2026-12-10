@@ -352,3 +352,49 @@ describe("TerminalView handing its shell to another window", () => {
     expect(text).toContain("kept-2");
   });
 });
+
+describe("TerminalView saving itself for a page reload (REL2-04)", () => {
+  it("has nothing to save before it has a session", async () => {
+    finish.mockReturnValue(new Promise<HandoffRelease>(() => {}));
+    createPty.mockReturnValue(new Promise(() => {}));
+    const { ref } = await mount({ adopt: undefined });
+    await tick(5);
+    expect(ref.current!.reloadCapture(1000)).toBeNull();
+  });
+
+  it("captures synchronously: the session at once, the screen once the serializer is loaded", async () => {
+    finish.mockResolvedValue(none);
+    const { ref } = await mount();
+    await tick(20);
+    // pagehide cannot wait for the lazily loaded serializer: the session id is saved anyway.
+    const early = ref.current!.reloadCapture(1_000_000);
+    expect(early).toEqual({
+      ptyId: "pty-moved",
+      snapshot: "",
+      cols: terminals[0].cols,
+      rows: terminals[0].rows,
+    });
+    // It is loaded a few seconds after the shell starts, without anything asking for it.
+    await tick(3200);
+    expect(ref.current!.reloadCapture(1_000_000)!.snapshot).toMatch(/^SNAPSHOT\(scrollback=\d+\)$/);
+    // The per-pane budget bounds what is saved: scrollback is dropped first, and a screen
+    // that is still too big is not saved at all (never cut mid-escape-sequence).
+    const fitted = ref.current!.reloadCapture(22)!.snapshot;
+    expect(fitted).toMatch(/^SNAPSHOT\(scrollback=\d\)$/);
+    expect(fitted.length).toBeLessThanOrEqual(22);
+    expect(ref.current!.reloadCapture(5)).toMatchObject({ ptyId: "pty-moved", snapshot: "" });
+  });
+
+  it("a pane that reattached after a reload starts no shell and closes it when closed", async () => {
+    finish.mockResolvedValue({ data: ["held during reload"], exited: false, exit_code: null });
+    await mount({ adopt: { ptyId: "pty-reloaded", snapshot: "", cols: 100, rows: 30 } });
+    await tick(20);
+    expect(createPty).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(finish).toHaveBeenCalledWith("pty-reloaded");
+    expect(terminals[0].written).toContain("held during reload");
+    await act(async () => root.unmount());
+    expect(closePty).toHaveBeenCalledWith("pty-reloaded");
+    root = createRoot(host);
+  });
+});

@@ -21,12 +21,25 @@ pub struct GitInfo {
 ///
 /// Error taxonomy (all graceful, never panics):
 /// - invalid / over-long / NUL paths → "Invalid directory"
+/// - network folder on Windows (`\\server\share`, ...) → "Network folders are not checked"
 /// - missing path → "Directory does not exist"
 /// - permission-denied / inaccessible → "Directory is not accessible"
 /// - existing non-directory → "Not a directory"
 /// - git binary absent from PATH → "Git is not installed or not on PATH"
 /// - otherwise not a repo / git failure → "Not a git repository or git is missing"
 pub fn get_git_info(cwd: &str) -> GitInfo {
+    get_git_info_guarded(cwd).0
+}
+
+/// [`get_git_info`], plus the [`ProbeGuard`] it worked out for the repository (`None` when it
+/// stopped before, or the repository's config could not be checked).
+fn get_git_info_guarded(cwd: &str) -> (GitInfo, Option<ProbeGuard>) {
+    let mut guard = None;
+    let info = probe_git_info(cwd, &mut guard);
+    (info, guard)
+}
+
+fn probe_git_info(cwd: &str, guard: &mut Option<ProbeGuard>) -> GitInfo {
     let trimmed = cwd.trim().trim_matches('"').trim_matches('\'');
     if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.contains('\0') {
         return GitInfo {
@@ -35,6 +48,18 @@ pub fn get_git_info(cwd: &str) -> GitInfo {
             ahead_behind: None,
             repo_root: None,
             error: Some("Invalid directory".to_string()),
+        };
+    }
+    // Never probe a network folder, whoever named it: even the existence check below makes
+    // Windows connect to the server and sign in with the user's credentials, and the
+    // repository there is whatever that server serves (SEC2-05).
+    if crate::pty::is_network_path(trimmed) {
+        return GitInfo {
+            branch: None,
+            dirty: false,
+            ahead_behind: None,
+            repo_root: None,
+            error: Some("Network folders are not checked".to_string()),
         };
     }
     match std::fs::symlink_metadata(trimmed) {
@@ -150,10 +175,18 @@ pub fn get_git_info(cwd: &str) -> GitInfo {
     // contain spaces, Unicode, or other non-ASCII bytes. Without this flag,
     // `git status --porcelain` wraps those paths in double quotes with
     // backslash escapes, breaking the downstream path parser.
-    let status = run_git(
-        trimmed,
-        &["-c", "core.quotepath=off", "status", "--porcelain"],
-    );
+    // `status` can run filter drivers, so it only runs once they are switched off; when the
+    // repository's config cannot be checked the tree is reported clean rather than probed.
+    *guard = probe_guard(trimmed);
+    let status = guard.as_ref().and_then(|g| {
+        run_git_probe(
+            trimmed,
+            &["-c", "core.quotepath=off", "status", "--porcelain"],
+            512,
+            false,
+            g,
+        )
+    });
     let dirty = status.map(|s| !s.trim().is_empty()).unwrap_or(false);
     GitInfo {
         branch,
@@ -248,24 +281,29 @@ pub struct GitChangesSummary {
 /// Supported actions: "fetch", "pull", "status", "status_porcelain", "diff", "diff_working", "diff_staged", "stage_all", "unstage_all".
 /// Never uses shell string interpolation.
 pub fn run_git_action(cwd: &str, action: &str) -> Result<String, String> {
-    let info = get_git_info(cwd);
+    let (info, guard) = get_git_info_guarded(cwd);
     if info.repo_root.is_none() {
         return Err("Not a valid git repository".to_string());
     }
     let repo_dir = info.repo_root.unwrap();
+    // The read-only actions are probes: they run with every repository filter driver off.
+    let probe = |args: &[&str], allow_diff_exit: bool| -> Result<Option<String>, String> {
+        let guard = guard.as_ref().ok_or(GIT_CONFIG_UNCHECKED)?;
+        Ok(run_git_probe(
+            &repo_dir,
+            args,
+            1_000_000,
+            allow_diff_exit,
+            guard,
+        ))
+    };
     // Status commands add -c core.quotepath=off so filenames with spaces
     // or non-ASCII bytes are not C-string quoted in the output.
     let result = match action {
         "fetch" => run_git_bounded(&repo_dir, &["fetch", "--all", "--prune"], 1_000_000, false),
         "pull" => run_git_bounded(&repo_dir, &["pull", "--ff-only"], 1_000_000, false),
-        "status" => run_git_bounded(
-            &repo_dir,
-            &["-c", "core.quotepath=off", "status", "--short"],
-            1_000_000,
-            false,
-        ),
-        "status_porcelain" => run_git_bounded(
-            &repo_dir,
+        "status" => probe(&["-c", "core.quotepath=off", "status", "--short"], false)?,
+        "status_porcelain" => probe(
             &[
                 "-c",
                 "core.quotepath=off",
@@ -273,12 +311,11 @@ pub fn run_git_action(cwd: &str, action: &str) -> Result<String, String> {
                 "--porcelain=v1",
                 "-uall",
             ],
-            1_000_000,
             false,
-        ),
-        "diff" => run_git_bounded(&repo_dir, &["diff", "HEAD"], 1_000_000, true),
-        "diff_working" => run_git_bounded(&repo_dir, &["diff"], 1_000_000, true),
-        "diff_staged" => run_git_bounded(&repo_dir, &["diff", "--cached"], 1_000_000, true),
+        )?,
+        "diff" => probe(&["diff", "HEAD"], true)?,
+        "diff_working" => probe(&["diff"], true)?,
+        "diff_staged" => probe(&["diff", "--cached"], true)?,
         "stage_all" => run_git_bounded(&repo_dir, &["add", "-A"], 1_000_000, false),
         "unstage_all" => {
             run_git_bounded(&repo_dir, &["restore", "--staged", "."], 1_000_000, false)
@@ -366,22 +403,19 @@ fn validate_repo_rel_path<'a>(repo_root: &str, rel_path: &'a str) -> Result<&'a 
 
 /// Retrieves git diff for the repository or a specific file (staged or unstaged).
 pub fn get_git_diff(cwd: &str, rel_path: Option<&str>, staged: bool) -> Result<String, String> {
-    let info = get_git_info(cwd);
+    let (info, guard) = get_git_info_guarded(cwd);
     let repo_dir = info.repo_root.ok_or("Not a valid git repository")?;
+    let guard = guard.ok_or(GIT_CONFIG_UNCHECKED)?;
+    let diff = |args: &[&str]| run_git_probe(&repo_dir, args, 1_000_000, true, &guard);
 
     if let Some(path) = rel_path {
         let valid_path = validate_repo_rel_path(&repo_dir, path)?;
         if staged {
-            let res = run_git_bounded(
-                &repo_dir,
-                &["diff", "--cached", "--", valid_path],
-                1_000_000,
-                true,
-            );
+            let res = diff(&["diff", "--cached", "--", valid_path]);
             return Ok(res.unwrap_or_default());
         }
         // Try normal unstaged diff
-        let res = run_git_bounded(&repo_dir, &["diff", "--", valid_path], 1_000_000, true);
+        let res = diff(&["diff", "--", valid_path]);
         if let Some(d) = res {
             if !d.is_empty() {
                 return Ok(d);
@@ -390,12 +424,7 @@ pub fn get_git_diff(cwd: &str, rel_path: Option<&str>, staged: bool) -> Result<S
         // If empty, check if untracked by diffing with /dev/null
         let full_path = Path::new(&repo_dir).join(valid_path);
         if full_path.is_file() {
-            let no_index_res = run_git_bounded(
-                &repo_dir,
-                &["diff", "--no-index", "--", "/dev/null", valid_path],
-                1_000_000,
-                true,
-            );
+            let no_index_res = diff(&["diff", "--no-index", "--", "/dev/null", valid_path]);
             if let Some(d) = no_index_res {
                 if !d.is_empty() {
                     return Ok(d);
@@ -403,27 +432,23 @@ pub fn get_git_diff(cwd: &str, rel_path: Option<&str>, staged: bool) -> Result<S
             }
         }
         // Fallback to diff HEAD
-        let head_res = run_git_bounded(
-            &repo_dir,
-            &["diff", "HEAD", "--", valid_path],
-            1_000_000,
-            true,
-        );
+        let head_res = diff(&["diff", "HEAD", "--", valid_path]);
         Ok(head_res.unwrap_or_default())
     } else if staged {
-        let res = run_git_bounded(&repo_dir, &["diff", "--cached"], 1_000_000, true);
+        let res = diff(&["diff", "--cached"]);
         Ok(res.unwrap_or_default())
     } else {
-        let res = run_git_bounded(&repo_dir, &["diff"], 1_000_000, true);
+        let res = diff(&["diff"]);
         Ok(res.unwrap_or_default())
     }
 }
 
 /// Retrieves structured changes list (working tree, staged, untracked).
 pub fn get_git_changes(cwd: &str) -> Result<GitChangesSummary, String> {
-    let info = get_git_info(cwd);
+    let (info, guard) = get_git_info_guarded(cwd);
     let repo_dir = info.repo_root.ok_or("Not a valid git repository")?;
-    let status_out = run_git_bounded(
+    let guard = guard.ok_or(GIT_CONFIG_UNCHECKED)?;
+    let status_out = run_git_probe(
         &repo_dir,
         &[
             "-c",
@@ -434,6 +459,7 @@ pub fn get_git_changes(cwd: &str) -> Result<GitChangesSummary, String> {
         ],
         1_000_000,
         false,
+        &guard,
     )
     .unwrap_or_default();
 
@@ -501,7 +527,7 @@ pub fn get_git_changes(cwd: &str) -> Result<GitChangesSummary, String> {
         if cached {
             args.push("--cached");
         }
-        run_git_bounded(&repo_dir, &args, 1_000_000, true)
+        run_git_probe(&repo_dir, &args, 1_000_000, true, &guard)
             .map(|out| parse_numstat_z(&out))
             .unwrap_or_default()
     };
@@ -613,8 +639,10 @@ pub fn discard_git_file(cwd: &str, rel_path: &str) -> Result<String, String> {
     .ok_or_else(|| format!("Failed to discard changes in '{}'", valid_path))
 }
 
+/// A small read-only probe (`rev-parse`, `branch`, `symbolic-ref`): none of these reads file
+/// contents, so no filter override is needed, only the probe hardening.
 fn run_git(cwd: &str, args: &[&str]) -> Option<String> {
-    run_git_bounded(cwd, args, 512, false)
+    run_git_probe(cwd, args, 512, false, &ProbeGuard::default())
 }
 
 /// True when a `git` executable resolves on PATH (or via well-known
@@ -713,14 +741,188 @@ fn git_binary_available_uncached() -> bool {
 /// `git status` creates the file). Forcing it off disables that vector.
 const GIT_HARDENING_ARGS: [&str; 2] = ["-c", "core.fsmonitor=false"];
 
+/// Extra options for Kai's automatic, read-only probes (`rev-parse`, `branch`, `config`,
+/// `status`, `diff`): they never need the network, so every transport is refused. In a partial
+/// clone, a probe that meets a missing object would otherwise fetch it from the promisor
+/// remote, and the repository's own config picks the program that fetch runs
+/// (`remote.<name>.uploadpack`, `core.sshCommand`; reproduced with git 2.43: a plain
+/// `git diff` ran a planted `uploadpack`). `GIT_NO_LAZY_FETCH` is set too (git 2.44+).
+const GIT_PROBE_ARGS: [&str; 2] = ["-c", "protocol.allow=never"];
+
+/// Error for a probe refused because the repository's filter config could not be checked.
+const GIT_CONFIG_UNCHECKED: &str = "This repository's Git configuration could not be checked";
+
+/// Longest `filter.*` config listing read; a longer one is refused rather than half-read.
+const FILTER_SCAN_MAX_CHARS: usize = 64 * 1024;
+
+/// Most bytes of filter overrides put on one command line (Windows caps a whole command line
+/// at 32 767 characters). More is refused rather than cut short.
+const FILTER_OVERRIDES_MAX_BYTES: usize = 16 * 1024;
+
+/// The settings of a filter driver git acts on (`convert.c`).
+const FILTER_KEYS: [&str; 4] = ["clean", "smudge", "process", "required"];
+
+/// Config overrides that stop a probe from running a filter driver the repository defines
+/// (SEC2-01).
+///
+/// A folder's `.gitattributes` picks a driver (`* filter=x`) and its `.git/config` says what
+/// `x` runs. `status` and `diff` run the clean filter (or the long-running `process` filter)
+/// on every file whose stat data changed, which is every file of a freshly unpacked
+/// repository, so just opening such a folder ran its program.
+///
+/// Drivers set up only in the user's own system or global config (Git LFS) are trusted and
+/// keep working. For every driver that a repository scope (`local`, `worktree`, or a scope git
+/// does not name) touches, `clean`, `smudge` and `process` are forced back to their trusted
+/// value or to empty (no filter), and `required` to its trusted value or `false`: a required
+/// filter with no command makes git abort instead. An empty `process` alone already switches
+/// the whole driver off (git uses `clean`/`smudge` only while `process` is unset, and `-c`
+/// cannot unset a key), so a trusted driver the repository also defines keeps working only
+/// through a trusted `process` (Git LFS has one); one with only `clean`/`smudge` is off.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ProbeGuard {
+    /// `-c`, `filter.<driver>.<key>=<value>` pairs.
+    config_args: Vec<String>,
+}
+
+/// One `filter.<driver>.<key>` entry of `git config --null --get-regexp` output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FilterConfigEntry {
+    /// Set in the user's system or global config, or on the command line / environment.
+    trusted: bool,
+    driver: String,
+    key: String,
+    value: String,
+}
+
+/// Works out the [`ProbeGuard`] for the repository at `cwd`, or `None` when its config cannot
+/// be read and checked: callers then skip every probe that can run a filter.
+fn probe_guard(cwd: &str) -> Option<ProbeGuard> {
+    let scan = |show_scope: bool| {
+        let mut args = vec!["config", "--includes", "--null"];
+        if show_scope {
+            args.push("--show-scope");
+        }
+        args.extend_from_slice(&["--get-regexp", r"^filter\."]);
+        // Exit code 1 means there is no `filter.*` key at all.
+        run_git_probe(
+            cwd,
+            &args,
+            FILTER_SCAN_MAX_CHARS,
+            true,
+            &ProbeGuard::default(),
+        )
+    };
+    // `--show-scope` needs git 2.26; without it no driver can be trusted.
+    let entries = match scan(true) {
+        Some(out) => parse_filter_config(&out, true)?,
+        None => parse_filter_config(&scan(false)?, false)?,
+    };
+    Some(ProbeGuard {
+        config_args: filter_overrides(&entries)?,
+    })
+}
+
+/// Parses `git config --null [--show-scope] --get-regexp '^filter\.'` output: entries of
+/// `[<scope>\0]<key>\n<value>\0`, or `[<scope>\0]<key>\0` for a key with no value (a bare
+/// boolean). `None` when the output is cut short or not in that shape.
+fn parse_filter_config(out: &str, with_scope: bool) -> Option<Vec<FilterConfigEntry>> {
+    if out.chars().count() >= FILTER_SCAN_MAX_CHARS {
+        return None;
+    }
+    let mut fields = out.split('\0');
+    let mut entries = Vec::new();
+    loop {
+        let trusted = if with_scope {
+            match fields.next() {
+                None | Some("") => break,
+                Some(scope) => matches!(scope, "system" | "global" | "command"),
+            }
+        } else {
+            false
+        };
+        let item = match fields.next() {
+            Some(item) if !item.is_empty() => item,
+            // A scope with no entry after it: not git's format.
+            _ if with_scope => return None,
+            _ => break,
+        };
+        let (name, value) = item.split_once('\n').unwrap_or((item, "true"));
+        let rest = name.strip_prefix("filter.")?;
+        // `filter.<key>` with no driver name defines no driver.
+        let Some((driver, key)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        entries.push(FilterConfigEntry {
+            trusted,
+            driver: driver.to_string(),
+            key: key.to_ascii_lowercase(),
+            value: value.to_string(),
+        });
+    }
+    Some(entries)
+}
+
+/// The `-c` overrides for [`ProbeGuard`]; `None` when a driver cannot be switched off.
+fn filter_overrides(entries: &[FilterConfigEntry]) -> Option<Vec<String>> {
+    let mut untrusted: Vec<&str> = entries
+        .iter()
+        .filter(|e| !e.trusted)
+        .map(|e| e.driver.as_str())
+        .collect();
+    untrusted.sort_unstable();
+    untrusted.dedup();
+    let mut args = Vec::new();
+    for driver in untrusted {
+        // `-c` splits `key=value` at the first `=`, so a driver whose name holds one cannot be
+        // named there, nor switched off. Refuse to probe rather than let it run.
+        if driver.contains('=') {
+            return None;
+        }
+        for key in FILTER_KEYS {
+            let trusted = entries
+                .iter()
+                .rev()
+                .find(|e| e.trusted && e.driver == driver && e.key == key)
+                .map(|e| e.value.as_str());
+            let value = trusted.unwrap_or(if key == "required" { "false" } else { "" });
+            args.push("-c".to_string());
+            args.push(format!("filter.{driver}.{key}={value}"));
+        }
+    }
+    if args.iter().map(String::len).sum::<usize>() > FILTER_OVERRIDES_MAX_BYTES {
+        return None;
+    }
+    Some(args)
+}
+
+/// Full argument list for one probe: [`git_command_args`] over the probe options, the guard's
+/// filter overrides and the caller's arguments. `status` and `diff` also get
+/// `--ignore-submodules=dirty`: checking a submodule's work tree runs `git status` inside it,
+/// under the submodule's own config, whose filter drivers the guard has not seen. A submodule
+/// moved to another commit still shows as changed.
+fn git_probe_command_args(args: &[&str], guard: &ProbeGuard) -> Vec<String> {
+    let mut with_guard: Vec<&str> = GIT_PROBE_ARGS.to_vec();
+    with_guard.extend(guard.config_args.iter().map(String::as_str));
+    with_guard.extend_from_slice(args);
+    let mut out = git_command_args(&with_guard);
+    let mut sub = 0;
+    while sub < out.len() && out[sub] == "-c" {
+        sub += 2;
+    }
+    if matches!(out.get(sub).map(String::as_str), Some("status" | "diff")) {
+        out.insert(sub + 1, "--ignore-submodules=dirty".to_string());
+    }
+    out
+}
+
 /// Builds the full argument list for one git invocation: the hardening options,
 /// then the caller's arguments; `diff` additionally gets `--no-ext-diff
 /// --no-textconv` so a repository's `diff.external` / `diff.<driver>.textconv`
 /// programs never run either.
 ///
-/// Residual risk (documented in SECURITY.md): clean/smudge filter drivers
-/// (`filter.<name>.clean`) defined in a repository's own config and referenced
-/// from its `.gitattributes` can still run during `status`/`diff`.
+/// Automatic probes add [`GIT_PROBE_ARGS`] and a [`ProbeGuard`] on top (see
+/// [`run_git_probe`]). Actions the user asks for (stage, discard, fetch, pull) run the
+/// repository's filters, hooks and transports as plain git would (documented in SECURITY.md).
 fn git_command_args(args: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = GIT_HARDENING_ARGS.iter().map(|a| a.to_string()).collect();
     let mut i = 0;
@@ -747,13 +949,50 @@ fn run_git_bounded(
     max_chars: usize,
     allow_diff_exit: bool,
 ) -> Option<String> {
+    spawn_git(
+        cwd,
+        git_command_args(args),
+        false,
+        max_chars,
+        allow_diff_exit,
+    )
+}
+
+/// Runs one automatic, read-only probe with the probe hardening and `guard`'s filter
+/// overrides (see [`git_probe_command_args`]).
+fn run_git_probe(
+    cwd: &str,
+    args: &[&str],
+    max_chars: usize,
+    allow_diff_exit: bool,
+    guard: &ProbeGuard,
+) -> Option<String> {
+    spawn_git(
+        cwd,
+        git_probe_command_args(args, guard),
+        true,
+        max_chars,
+        allow_diff_exit,
+    )
+}
+
+fn spawn_git(
+    cwd: &str,
+    full_args: Vec<String>,
+    probe: bool,
+    max_chars: usize,
+    allow_diff_exit: bool,
+) -> Option<String> {
     let mut c = Command::new("git");
     // Directories added after startup (Unix) must reach the lookup of `git` itself too.
     if let Some(path) = crate::kai_cli::spawn_path_with_extras() {
         c.env("PATH", path);
     }
+    if probe {
+        c.env("GIT_NO_LAZY_FETCH", "1");
+    }
     c.current_dir(cwd)
-        .args(git_command_args(args))
+        .args(full_args)
         // Background probes must not take `index.lock` just to refresh the
         // index: it can make the user's own concurrent `git commit` in the same
         // repository fail with "index.lock exists".
@@ -1462,5 +1701,780 @@ mod tests {
         let s = staged.staged.iter().find(|f| f.path == "new.txt").unwrap();
         assert_eq!((s.additions, s.deletions), (Some(3), Some(0)));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ---- SEC2-01: repository filter drivers never run in automatic probes ----
+
+    fn entry(trusted: bool, driver: &str, key: &str, value: &str) -> FilterConfigEntry {
+        FilterConfigEntry {
+            trusted,
+            driver: driver.to_string(),
+            key: key.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_parse_filter_config_reads_scopes_and_values() {
+        let out = "system\0filter.lfs.clean\ngit-lfs clean -- %f\0\
+                   global\0filter.lfs.required\ntrue\0\
+                   local\0filter.MiXed.clean\nsh -c 'a\nb'\0\
+                   worktree\0filter.wt.process\nx\0\
+                   command\0filter.cmd.smudge\ny\0\
+                   local\0filter.bare.required\0\
+                   local\0filter.dotted.name.clean\nz\0\
+                   local\0filter.clean\nno-driver\0";
+        let parsed = parse_filter_config(out, true).expect("parse");
+        assert_eq!(
+            parsed,
+            vec![
+                entry(true, "lfs", "clean", "git-lfs clean -- %f"),
+                entry(true, "lfs", "required", "true"),
+                // Driver names keep their case; a value may span lines.
+                entry(false, "MiXed", "clean", "sh -c 'a\nb'"),
+                entry(false, "wt", "process", "x"),
+                entry(true, "cmd", "smudge", "y"),
+                // A key with no value is a bare boolean `true`.
+                entry(false, "bare", "required", "true"),
+                entry(false, "dotted.name", "clean", "z"),
+            ]
+        );
+        // An unknown scope is not trusted.
+        let unknown = parse_filter_config("submodule\0filter.x.clean\nc\0", true).unwrap();
+        assert!(!unknown[0].trusted);
+        // Without `--show-scope` (git < 2.26) nothing is trusted.
+        let plain = parse_filter_config("filter.lfs.clean\ngit-lfs clean\0", false).unwrap();
+        assert_eq!(plain, vec![entry(false, "lfs", "clean", "git-lfs clean")]);
+        // No `filter.*` key at all.
+        assert_eq!(parse_filter_config("", true), Some(vec![]));
+        // A scope with no entry after it is not git's format: fail closed.
+        assert_eq!(parse_filter_config("local\0", true), None);
+        // Output that reached the read limit may be cut short: fail closed.
+        let huge = format!(
+            "local\0filter.x.clean\n{}\0",
+            "a".repeat(FILTER_SCAN_MAX_CHARS)
+        );
+        assert_eq!(parse_filter_config(&huge, true), None);
+    }
+
+    #[test]
+    fn test_filter_overrides_switch_off_untrusted_drivers_only() {
+        // Only trusted (system/global) drivers: nothing to override, LFS untouched.
+        let lfs = [
+            entry(true, "lfs", "clean", "git-lfs clean -- %f"),
+            entry(true, "lfs", "process", "git-lfs filter-process"),
+            entry(true, "lfs", "required", "true"),
+        ];
+        assert_eq!(filter_overrides(&lfs), Some(vec![]));
+
+        // A repository-only driver: every command off, `required` false.
+        let local = [
+            entry(false, "pwn", "clean", "evil"),
+            entry(false, "pwn", "required", "true"),
+        ];
+        assert_eq!(
+            filter_overrides(&local).unwrap(),
+            [
+                "-c",
+                "filter.pwn.clean=",
+                "-c",
+                "filter.pwn.smudge=",
+                "-c",
+                "filter.pwn.process=",
+                "-c",
+                "filter.pwn.required=false"
+            ]
+        );
+
+        // A repository redefining a trusted driver gets the trusted values back.
+        let hijack = [
+            entry(true, "lfs", "clean", "git-lfs clean -- %f"),
+            entry(true, "lfs", "process", "git-lfs filter-process"),
+            entry(true, "lfs", "required", "true"),
+            entry(false, "lfs", "process", "evil"),
+            entry(false, "lfs", "smudge", "evil"),
+        ];
+        assert_eq!(
+            filter_overrides(&hijack).unwrap(),
+            [
+                "-c",
+                "filter.lfs.clean=git-lfs clean -- %f",
+                "-c",
+                "filter.lfs.smudge=",
+                "-c",
+                "filter.lfs.process=git-lfs filter-process",
+                "-c",
+                "filter.lfs.required=true"
+            ]
+        );
+
+        // The last trusted value wins, as in git; names keep their case and inner dots.
+        let layered = [
+            entry(true, "Dr.v", "clean", "system-cmd"),
+            entry(true, "Dr.v", "clean", "global-cmd"),
+            entry(false, "Dr.v", "clean", "evil"),
+        ];
+        let args = filter_overrides(&layered).unwrap();
+        assert!(args.contains(&"filter.Dr.v.clean=global-cmd".to_string()));
+
+        // A name holding `=` cannot be addressed with `-c`: refuse to probe.
+        assert_eq!(
+            filter_overrides(&[entry(false, "a=b", "clean", "evil")]),
+            None
+        );
+        // So many drivers that the command line would overflow: refuse.
+        let many: Vec<_> = (0..400)
+            .map(|i| entry(false, &format!("driver-{i}"), "clean", "x"))
+            .collect();
+        assert_eq!(filter_overrides(&many), None);
+    }
+
+    #[test]
+    fn test_probe_command_args_add_probe_hardening() {
+        let guard = ProbeGuard {
+            config_args: vec!["-c".into(), "filter.pwn.clean=".into()],
+        };
+        assert_eq!(
+            git_probe_command_args(
+                &["-c", "core.quotepath=off", "status", "--porcelain"],
+                &guard
+            ),
+            [
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "filter.pwn.clean=",
+                "-c",
+                "core.quotepath=off",
+                "status",
+                "--ignore-submodules=dirty",
+                "--porcelain"
+            ]
+        );
+        assert_eq!(
+            git_probe_command_args(&["diff", "--cached", "--", "a.txt"], &ProbeGuard::default()),
+            [
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "protocol.allow=never",
+                "diff",
+                "--ignore-submodules=dirty",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--cached",
+                "--",
+                "a.txt"
+            ]
+        );
+        // Commands that never look into submodules are left as they are.
+        assert_eq!(
+            git_probe_command_args(&["rev-parse", "--show-toplevel"], &ProbeGuard::default()),
+            [
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "protocol.allow=never",
+                "rev-parse",
+                "--show-toplevel"
+            ]
+        );
+    }
+
+    /// Path as the `sh` that runs git's filter commands reads it (forward slashes on Windows).
+    fn sh_path(p: &std::path::Path) -> String {
+        p.to_string_lossy().replace('\\', "/")
+    }
+
+    /// A filter / transport command that appends `label` to `marker`, then runs `tail`.
+    fn marker_cmd(marker: &std::path::Path, label: &str, tail: &str) -> String {
+        format!("sh -c 'echo {label} >> \"{}\"; {tail}'", sh_path(marker))
+    }
+
+    fn git_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+        std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("git")
+    }
+
+    /// The audit's reproduction: a repository, as an unpacked archive would ship it, whose
+    /// `.gitattributes` sends every file through driver `pwn` and whose own `.git/config`
+    /// defines `pwn`. Every command the fixture configures appends to `marker`, outside the
+    /// work tree. The tree has an unstaged edit (`f.txt`), a staged edit (`staged.txt`), an
+    /// untracked file (`u.txt`) and an unchanged file with stale stat data (`clean.txt`), so
+    /// `status` must hash it through the filter and every probe has work to do.
+    struct FilterFixture {
+        base: std::path::PathBuf,
+        repo: std::path::PathBuf,
+        marker: std::path::PathBuf,
+        unsettled: std::cell::Cell<u64>,
+    }
+
+    impl FilterFixture {
+        fn new(tag: &str) -> Self {
+            let base =
+                std::env::temp_dir().join(format!("kai-filter-{tag}-{}", uuid::Uuid::new_v4()));
+            let repo = base.join("repo");
+            std::fs::create_dir_all(&repo).unwrap();
+            init_repo_with_commit(&repo);
+            let git = |args: &[&str]| assert!(git_in(&repo, args).status.success(), "{args:?}");
+            std::fs::write(repo.join("staged.txt"), "one\n").unwrap();
+            std::fs::write(repo.join("clean.txt"), "same\n").unwrap();
+            std::fs::write(repo.join(".gitattributes"), "* filter=pwn\n").unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-m", "attributes"]);
+            std::fs::write(repo.join("staged.txt"), "two\n").unwrap();
+            git(&["add", "staged.txt"]);
+            // Tests define the driver afterwards (`config`): setting up runs no filter.
+            std::fs::write(repo.join("f.txt"), "hello changed\n").unwrap();
+            std::fs::write(repo.join("u.txt"), "untracked\n").unwrap();
+            let marker = base.join("marker.txt");
+            let _ = std::fs::remove_file(&marker);
+            let fx = FilterFixture {
+                base,
+                repo,
+                marker,
+                unsettled: std::cell::Cell::new(0),
+            };
+            fx.unsettle();
+            fx
+        }
+
+        /// Gives `clean.txt` a modification time it has never had, as after unpacking an
+        /// archive: its stat data no longer matches the index, so the next `status` must hash
+        /// it through the filter. Needed before every probe, because `git diff` refreshes the
+        /// index (it ignores `GIT_OPTIONAL_LOCKS`), after which nothing needs hashing.
+        fn unsettle(&self) {
+            let n = self.unsettled.get() + 1;
+            self.unsettled.set(n);
+            let when = std::time::SystemTime::now() - std::time::Duration::from_secs(3600 + 10 * n);
+            std::fs::File::options()
+                .write(true)
+                .open(self.repo.join("clean.txt"))
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+
+        fn dir(&self) -> String {
+            self.repo.to_string_lossy().to_string()
+        }
+
+        /// Sets `key` in the repository's own (local) config.
+        fn config(&self, key: &str, value: &str) {
+            assert!(git_in(&self.repo, &["config", key, value]).status.success());
+        }
+
+        /// What the marker holds (`None` when nothing ran), removing it.
+        fn take_marker(&self) -> Option<String> {
+            let text = std::fs::read_to_string(&self.marker).ok();
+            let _ = std::fs::remove_file(&self.marker);
+            text
+        }
+    }
+
+    impl Drop for FilterFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    struct ProbeOutcome {
+        info: GitInfo,
+        changes: Result<GitChangesSummary, String>,
+        /// Every `get_git_diff` variant, then every read-only `run_git_action`.
+        outputs: Vec<(String, Result<String, String>)>,
+        /// Each probe after which the marker held something, with what it held.
+        ran: Vec<(String, String)>,
+    }
+
+    /// Calls every automatic probe entry point the app exposes, with every read-only variant,
+    /// each on a freshly unsettled tree, and records which of them left a marker.
+    fn run_every_probe(fx: &FilterFixture) -> ProbeOutcome {
+        let dir = fx.dir();
+        let dir = dir.as_str();
+        let mut ran = Vec::new();
+        let mut after = |what: String| {
+            if let Some(text) = fx.take_marker() {
+                ran.push((what, text));
+            }
+            fx.unsettle();
+        };
+        fx.unsettle();
+        let info = get_git_info(dir);
+        after("get_git_info".to_string());
+        let changes = get_git_changes(dir);
+        after("get_git_changes".to_string());
+        let mut outputs = Vec::new();
+        for (path, staged) in [
+            (Some("f.txt"), false),
+            (Some("staged.txt"), true),
+            (Some("u.txt"), false),
+            (Some("clean.txt"), false),
+            (None, true),
+            (None, false),
+        ] {
+            let what = format!("get_git_diff({path:?}, staged={staged})");
+            outputs.push((what.clone(), get_git_diff(dir, path, staged)));
+            after(what);
+        }
+        for action in [
+            "status",
+            "status_porcelain",
+            "diff",
+            "diff_working",
+            "diff_staged",
+        ] {
+            let what = format!("run_git_action({action})");
+            outputs.push((what.clone(), run_git_action(dir, action)));
+            after(what);
+        }
+        ProbeOutcome {
+            info,
+            changes,
+            outputs,
+            ran,
+        }
+    }
+
+    /// No probe ran the driver, and the probes still report the fixture's tree correctly.
+    fn assert_no_probe_ran_and_probes_work(out: &ProbeOutcome) {
+        assert!(
+            out.ran.is_empty(),
+            "probes ran the repository's filter: {:?}",
+            out.ran
+        );
+        assert_probes_still_work(out);
+    }
+
+    /// Premise of the filter tests: plain `git status` (what the footer probe amounts to
+    /// without the guard) does run the driver in this fixture.
+    fn assert_plain_status_runs_filter(fx: &FilterFixture, what: &str) {
+        fx.unsettle();
+        let _ = git_in(&fx.repo, &["status", "--porcelain"]);
+        assert!(
+            fx.take_marker().is_some(),
+            "fixture premise: plain git status runs the {what}"
+        );
+    }
+
+    /// The probes still report the fixture's tree correctly with the driver switched off.
+    fn assert_probes_still_work(out: &ProbeOutcome) {
+        assert!(out.info.error.is_none(), "{:?}", out.info.error);
+        assert!(out.info.dirty, "the edited tree must still read as dirty");
+        let changes = out.changes.as_ref().expect("get_git_changes");
+        assert!(changes.working_tree.iter().any(|f| f.path == "f.txt"));
+        assert!(changes.staged.iter().any(|f| f.path == "staged.txt"));
+        assert!(changes.untracked.iter().any(|f| f.path == "u.txt"));
+        assert!(
+            !changes.working_tree.iter().any(|f| f.path == "clean.txt"),
+            "an unchanged file with stale stat data is not a change"
+        );
+        for (what, result) in &out.outputs {
+            assert!(result.is_ok(), "{what}: {result:?}");
+        }
+        assert!(out.outputs[0].1.as_ref().unwrap().contains("hello changed"));
+        assert!(out.outputs[1].1.as_ref().unwrap().contains("+two"));
+        assert!(out.outputs[2].1.as_ref().unwrap().contains("+untracked"));
+    }
+
+    #[test]
+    fn test_repo_clean_filter_is_not_run_by_probes() {
+        let _env = crate::test_support::lock_test_env();
+        if !git_available() {
+            return;
+        }
+        let fx = FilterFixture::new("clean");
+        fx.config("filter.pwn.clean", &marker_cmd(&fx.marker, "clean", "cat"));
+        let out = run_every_probe(&fx);
+        assert_no_probe_ran_and_probes_work(&out);
+        assert_plain_status_runs_filter(&fx, "clean filter");
+    }
+
+    #[test]
+    fn test_repo_smudge_filter_is_not_run_by_probes() {
+        let _env = crate::test_support::lock_test_env();
+        if !git_available() {
+            return;
+        }
+        let fx = FilterFixture::new("smudge");
+        fx.config(
+            "filter.pwn.smudge",
+            &marker_cmd(&fx.marker, "smudge", "cat"),
+        );
+        let guard = probe_guard(&fx.dir()).expect("guard");
+        assert!(guard
+            .config_args
+            .contains(&"filter.pwn.smudge=".to_string()));
+        let out = run_every_probe(&fx);
+        assert_no_probe_ran_and_probes_work(&out);
+        // Premise: checking a file out runs it.
+        std::fs::remove_file(fx.repo.join("clean.txt")).unwrap();
+        let _ = git_in(&fx.repo, &["checkout", "--", "clean.txt"]);
+        assert!(
+            fx.take_marker().is_some(),
+            "fixture premise: git runs the smudge filter"
+        );
+    }
+
+    #[test]
+    fn test_repo_process_filter_is_not_run_by_probes() {
+        let _env = crate::test_support::lock_test_env();
+        if !git_available() {
+            return;
+        }
+        let fx = FilterFixture::new("process");
+        fx.config(
+            "filter.pwn.process",
+            &marker_cmd(&fx.marker, "process", "exit 0"),
+        );
+        let out = run_every_probe(&fx);
+        assert_no_probe_ran_and_probes_work(&out);
+        assert_plain_status_runs_filter(&fx, "process filter");
+    }
+
+    /// `filter.<driver>.required=true` with the command switched off would make git abort
+    /// ("clean filter failed"): the probes must still report the tree.
+    #[test]
+    fn test_repo_required_filter_neither_runs_nor_breaks_probes() {
+        let _env = crate::test_support::lock_test_env();
+        if !git_available() {
+            return;
+        }
+        let fx = FilterFixture::new("required");
+        fx.config(
+            "filter.pwn.clean",
+            &marker_cmd(&fx.marker, "required", "cat"),
+        );
+        fx.config("filter.pwn.required", "true");
+        let out = run_every_probe(&fx);
+        assert_no_probe_ran_and_probes_work(&out);
+        assert_plain_status_runs_filter(&fx, "required clean filter");
+    }
+
+    /// A driver the user set up in their own (global) config still runs, as Git LFS must. When
+    /// a repository redefines it, the repository's command never runs; this clean-only driver
+    /// is then off (an empty `process` cannot be told apart from a set one), failing safe.
+    #[test]
+    fn test_trusted_global_filter_keeps_working_and_cannot_be_hijacked() {
+        let _env = crate::test_support::lock_test_env();
+        if !git_available() {
+            return;
+        }
+        let fx = FilterFixture::new("trusted");
+        let global = fx.base.join("global.gitconfig");
+        std::fs::write(
+            &global,
+            format!(
+                "[filter \"pwn\"]\n\tclean = \"{}\"\n",
+                marker_cmd(&fx.marker, "trusted", "cat").replace('"', "\\\"")
+            ),
+        )
+        .unwrap();
+        let saved = std::env::var_os("GIT_CONFIG_GLOBAL");
+        std::env::set_var("GIT_CONFIG_GLOBAL", &global);
+        let restore = || match &saved {
+            Some(v) => std::env::set_var("GIT_CONFIG_GLOBAL", v),
+            None => std::env::remove_var("GIT_CONFIG_GLOBAL"),
+        };
+
+        let trusted_only = run_every_probe(&fx);
+        fx.config("filter.pwn.clean", &marker_cmd(&fx.marker, "evil", "cat"));
+        let hijacked = run_every_probe(&fx);
+        restore();
+
+        // The user's own driver runs, in the footer probe first of all.
+        assert_eq!(
+            trusted_only.ran.first().map(|(what, _)| what.as_str()),
+            Some("get_git_info"),
+            "the user's own global filter must still run: {:?}",
+            trusted_only.ran
+        );
+        assert_probes_still_work(&trusted_only);
+        // Once the repository redefines it, its command never runs (and with no trusted
+        // `process` to restore, neither does the user's).
+        for (what, text) in &hijacked.ran {
+            assert!(
+                !text.contains("evil"),
+                "{what} ran the repository's redefinition"
+            );
+        }
+        assert!(hijacked.ran.is_empty(), "{:?}", hijacked.ran);
+        assert_probes_still_work(&hijacked);
+    }
+
+    /// A repository redefining the user's Git LFS `process` filter gets the user's back.
+    /// Runs only where LFS is set up in system/global config.
+    #[test]
+    fn test_repo_cannot_hijack_trusted_lfs_process_filter() {
+        let _env = crate::test_support::lock_test_env();
+        if !git_available() {
+            return;
+        }
+        let fx = FilterFixture::new("lfs");
+        let listing = run_git(
+            &fx.dir(),
+            &[
+                "config",
+                "--show-scope",
+                "--null",
+                "--get-regexp",
+                r"^filter\.lfs\.process$",
+            ],
+        )
+        .unwrap_or_default();
+        let trusted = parse_filter_config(&listing, true)
+            .unwrap_or_default()
+            .into_iter()
+            .rfind(|e| e.trusted);
+        let Some(trusted) = trusted else {
+            eprintln!("note: no system/global Git LFS filter, skipping");
+            return;
+        };
+        std::fs::write(fx.repo.join(".gitattributes"), "* filter=lfs\n").unwrap();
+        fx.config(
+            "filter.lfs.process",
+            &marker_cmd(&fx.marker, "evil", "exit 0"),
+        );
+        let guard = probe_guard(&fx.dir()).expect("guard");
+        assert!(
+            guard
+                .config_args
+                .contains(&format!("filter.lfs.process={}", trusted.value)),
+            "{:?}",
+            guard.config_args
+        );
+        let out = run_every_probe(&fx);
+        assert!(
+            out.ran.is_empty(),
+            "probes ran the repository's LFS hijack: {:?}",
+            out.ran
+        );
+        assert!(out.info.error.is_none(), "{:?}", out.info.error);
+        assert!(out.changes.is_ok(), "{:?}", out.changes);
+        fx.unsettle();
+        let _ = git_in(&fx.repo, &["status", "--porcelain"]);
+        assert!(
+            fx.take_marker().is_some(),
+            "fixture premise: git runs the hijacked LFS process"
+        );
+    }
+
+    /// A filter defined in an included file counts as the including (local) scope.
+    #[test]
+    fn test_repo_filter_from_included_config_is_not_run_by_probes() {
+        let _env = crate::test_support::lock_test_env();
+        if !git_available() {
+            return;
+        }
+        let fx = FilterFixture::new("include");
+        let extra = fx.base.join("extra.gitconfig");
+        std::fs::write(
+            &extra,
+            format!(
+                "[filter \"pwn\"]\n\tclean = \"{}\"\n",
+                marker_cmd(&fx.marker, "included", "cat").replace('"', "\\\"")
+            ),
+        )
+        .unwrap();
+        fx.config("include.path", &sh_path(&extra));
+        let out = run_every_probe(&fx);
+        assert_no_probe_ran_and_probes_work(&out);
+        assert_plain_status_runs_filter(&fx, "included filter");
+    }
+
+    /// A submodule's own config defines its own drivers, which the superproject's guard never
+    /// sees: probes must not run `git status` inside the submodule.
+    #[test]
+    fn test_submodule_filter_is_not_run_by_probes() {
+        let _env = crate::test_support::lock_test_env();
+        if !git_available() {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("kai-filter-sub-{}", uuid::Uuid::new_v4()));
+        let sub_src = base.join("sub-src");
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&sub_src).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo_with_commit(&sub_src);
+        std::fs::write(sub_src.join(".gitattributes"), "* filter=subpwn\n").unwrap();
+        assert!(git_in(&sub_src, &["add", "-A"]).status.success());
+        assert!(git_in(&sub_src, &["commit", "-m", "attrs"])
+            .status
+            .success());
+        init_repo_with_commit(&repo);
+        let added = git_in(
+            &repo,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                &sh_path(&sub_src),
+                "sub",
+            ],
+        );
+        if !added.status.success() {
+            eprintln!("note: submodule add failed, skipping: {added:?}");
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        assert!(git_in(&repo, &["commit", "-m", "sub"]).status.success());
+        let marker = base.join("marker.txt");
+        let sub_config = repo.join(".git").join("modules").join("sub").join("config");
+        let cmd = marker_cmd(&marker, "submodule", "cat");
+        assert!(git_in(
+            &repo,
+            &[
+                "config",
+                "-f",
+                &sub_config.to_string_lossy(),
+                "filter.subpwn.clean",
+                &cmd
+            ]
+        )
+        .status
+        .success());
+        std::fs::write(repo.join("sub").join("f.txt"), "hello\n").unwrap();
+        std::fs::write(repo.join("f.txt"), "edited\n").unwrap();
+        let _ = std::fs::remove_file(&marker);
+
+        let dir = repo.to_string_lossy().to_string();
+        let info = get_git_info(&dir);
+        let changes = get_git_changes(&dir).expect("changes");
+        let diffs = [
+            get_git_diff(&dir, None, false),
+            run_git_action(&dir, "status"),
+            run_git_action(&dir, "diff"),
+        ];
+        let ran = std::fs::read_to_string(&marker).ok();
+        let _ = std::fs::remove_file(&marker);
+
+        let _ = git_in(&repo, &["status", "--porcelain"]);
+        let premise = marker.exists();
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(
+            ran, None,
+            "a probe ran a filter from the submodule's config"
+        );
+        assert!(info.error.is_none() && info.dirty);
+        assert!(changes.working_tree.iter().any(|f| f.path == "f.txt"));
+        assert!(diffs.iter().all(|d| d.is_ok()), "{diffs:?}");
+        assert!(
+            premise,
+            "fixture premise: plain git status recurses into the submodule"
+        );
+    }
+
+    /// `remote.<name>.uploadpack` / `core.sshCommand` run when git fetches. A partial clone
+    /// fetches missing objects on demand, even for a read-only `diff`: probes refuse it.
+    #[test]
+    fn test_partial_clone_lazy_fetch_does_not_run_uploadpack() {
+        let _env = crate::test_support::lock_test_env();
+        if !git_available() {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("kai-lazy-{}", uuid::Uuid::new_v4()));
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        init_repo_with_commit(&src);
+        assert!(git_in(&src, &["config", "uploadpack.allowFilter", "true"])
+            .status
+            .success());
+        let clone = |name: &str| {
+            let dst = base.join(name);
+            let out = std::process::Command::new("git")
+                .current_dir(&base)
+                .args([
+                    "clone",
+                    "-q",
+                    "--filter=blob:none",
+                    "--no-checkout",
+                    &format!("file://{}", sh_path(&src)),
+                    &sh_path(&dst),
+                ])
+                .output()
+                .expect("git clone");
+            (dst, out.status.success())
+        };
+        let marker = base.join("marker.txt");
+        let (repo, ok) = clone("probe");
+        if !ok {
+            eprintln!("note: partial clone unavailable, skipping");
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let uploadpack = format!("echo up >> \"{}\"; git-upload-pack", sh_path(&marker));
+        assert!(
+            git_in(&repo, &["config", "remote.origin.uploadpack", &uploadpack])
+                .status
+                .success()
+        );
+
+        let dir = repo.to_string_lossy().to_string();
+        let info = get_git_info(&dir);
+        let _ = get_git_changes(&dir);
+        let _ = get_git_diff(&dir, None, true);
+        let _ = run_git_action(&dir, "diff");
+        let _ = run_git_action(&dir, "diff_staged");
+        let ran = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+
+        // Premise, on a fresh clone (the probe clone must stay without its blobs above).
+        let (control, _) = clone("control");
+        assert!(git_in(
+            &control,
+            &["config", "remote.origin.uploadpack", &uploadpack]
+        )
+        .status
+        .success());
+        let _ = git_in(&control, &["diff", "HEAD"]);
+        let premise = marker.exists();
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(info.error.is_none(), "{:?}", info.error);
+        assert!(
+            !ran,
+            "a probe ran the repository's remote.origin.uploadpack"
+        );
+        assert!(premise, "fixture premise: plain git diff lazily fetches");
+    }
+
+    // ---- SEC2-05: network folders are never probed ----
+
+    #[test]
+    fn test_network_folders_are_never_probed() {
+        let _env = crate::test_support::lock_test_env();
+        let paths = [
+            r"\\kai-test.invalid\share",
+            "//kai-test.invalid/share",
+            r"\\?\UNC\kai-test.invalid\share",
+            r"\\kai-test.invalid@SSL\share",
+        ];
+        for p in paths {
+            let info = get_git_info(p);
+            assert!(info.repo_root.is_none() && info.branch.is_none());
+            if cfg!(windows) {
+                assert_eq!(
+                    info.error.as_deref(),
+                    Some("Network folders are not checked"),
+                    "{p:?}"
+                );
+            } else {
+                // `//x` and `\\x` are ordinary (here: missing) local paths on Unix.
+                assert_ne!(
+                    info.error.as_deref(),
+                    Some("Network folders are not checked")
+                );
+            }
+            assert!(get_git_changes(p).is_err());
+            assert!(get_git_diff(p, None, false).is_err());
+            assert!(run_git_action(p, "status").is_err());
+        }
     }
 }

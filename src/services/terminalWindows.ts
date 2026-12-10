@@ -8,6 +8,7 @@
 import { isTauriAvailable } from "./ptyService";
 import type { PaneAdoption, PaneLayoutNode, SplitDirection } from "../types/terminal";
 import type { WindowRestoreSeed } from "./windowLayouts";
+import type { WindowReattachSeed } from "./reloadReattach";
 
 /** True in a terminal window that was opened from another one (not the first). */
 export function isSecondaryTerminalWindow(): boolean {
@@ -39,8 +40,11 @@ export interface TabSeed {
   panes: PaneSeed[];
 }
 
-/** What a new window starts with: a tab moved from another window, or a saved window's tabs. */
-export type WindowSeed = TabSeed | WindowRestoreSeed;
+/**
+ * What a window starts with: a tab moved from another window, a saved window's tabs, or (after
+ * its page reloaded) its previous tabs attached to the shells that kept running.
+ */
+export type WindowSeed = TabSeed | WindowRestoreSeed | WindowReattachSeed;
 
 /** What a session printed, and whether it ended, while it was being moved. */
 export interface HandoffRelease {

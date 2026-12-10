@@ -27,10 +27,15 @@ function findBash(): string | null {
 }
 
 const bash = findBash();
+/**
+ * The release gate runs this suite on a tag ref, where the scripts REQUIRE signing (CI2-03).
+ * Each case states the requirement it tests, so it never depends on the ref it runs on.
+ */
+const NOT_REQUIRED = { GITHUB_REF: "", KAI_REQUIRE_SIGNING: "" };
 const run = (cmd: string, env: Record<string, string | undefined> = {}) =>
   spawnSync(bash!, ["-c", cmd], {
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...NOT_REQUIRED, ...env },
     stdio: ["ignore", "pipe", "pipe"], // no terminal: a passphrase prompt must fail, not hang
     timeout: 30_000,
   });
@@ -71,15 +76,21 @@ function release(name: string): { artifacts: string; out: string } {
   return { artifacts, out: join(work, `${name}-out`) };
 }
 
-function sign(key: string | undefined, name: string, publicFile = embeddedPublicKey) {
+function sign(
+  key: string | undefined,
+  name: string,
+  publicFile = embeddedPublicKey,
+  env: Record<string, string> = {}
+) {
   const { artifacts, out } = release(name);
   const r = run(
     `bash '${posix(script)}' '${posix(artifacts)}' '${posix(out)}' '${posix(publicFile)}'`,
     {
       UPDATE_SIGNING_KEY: key,
+      ...env,
     }
   );
-  return { ...r, out };
+  return { ...r, out, artifacts };
 }
 
 describe.skipIf(!usable)("UPDATE_SIGNING_KEY format (sign-release-checksums.sh)", () => {
@@ -96,11 +107,36 @@ describe.skipIf(!usable)("UPDATE_SIGNING_KEY format (sign-release-checksums.sh)"
     expect(r.stdout).not.toContain("PRIVATE KEY");
   });
 
-  it("without the secret the release is published unsigned: a warning, exit 0, nothing written", () => {
+  it("a development build without the secret gets a warning, exit 0, nothing written", () => {
     const r = sign(undefined, "none");
     expect(r.status).toBe(0);
     expect(r.stdout + r.stderr).toContain("UPDATE_SIGNING_KEY is not set");
+    expect(r.stdout + r.stderr).toContain("signing not required");
     expect(existsSync(join(r.out, "SHA256SUMS"))).toBe(false);
+  });
+
+  it("CI2-03: when signing is required, a missing key fails instead of publishing unsigned", () => {
+    for (const [why, env] of [
+      ["KAI_REQUIRE_SIGNING=1", { KAI_REQUIRE_SIGNING: "1" }],
+      ["a release tag", { GITHUB_REF: "refs/tags/v9.9.9" }],
+      // On a tag the requirement cannot be switched off.
+      [
+        "a release tag with KAI_REQUIRE_SIGNING=0",
+        { GITHUB_REF: "refs/tags/v9.9.9", KAI_REQUIRE_SIGNING: "0" },
+      ],
+    ] as const) {
+      const r = sign(undefined, `required-${why.replace(/\W+/g, "-")}`, embeddedPublicKey, env);
+      expect(r.status, why).not.toBe(0);
+      expect(r.stderr, why).toContain("signing is required for this build");
+      expect(existsSync(join(r.out, "SHA256SUMS")), why).toBe(false);
+    }
+  });
+
+  it("when signing is required, a matching key signs as usual", () => {
+    const k = keyPair("required-good");
+    const r = sign(k.pem, "required-good", k.publicFile, { KAI_REQUIRE_SIGNING: "1" });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(r.out, "SHA256SUMS.sig")).length).toBe(64);
   });
 
   it("a key that does not match the public key compiled into the app fails and leaves nothing", () => {
@@ -159,3 +195,82 @@ describe.skipIf(!usable)("UPDATE_SIGNING_KEY format (sign-release-checksums.sh)"
     }
   });
 });
+
+/**
+ * scripts/release/verify-release-signing.sh: the publish job's independent check, with OpenSSL,
+ * of what installed apps will check. Every case starts from a correctly signed release and
+ * breaks one thing.
+ */
+const verifyScript = join(repo, "scripts/release/verify-release-signing.sh");
+
+describe.skipIf(!usable)(
+  "release signature check before publishing (verify-release-signing.sh)",
+  () => {
+    function signedRelease(name: string) {
+      const k = keyPair(`verify-${name}`);
+      const r = sign(k.pem, `verify-${name}`, k.publicFile);
+      expect(r.status, r.stderr).toBe(0);
+      return { ...r, key: k };
+    }
+    const verify = (artifacts: string, out: string, publicFile: string, version = "9.9.9") =>
+      run(
+        `bash '${posix(verifyScript)}' '${posix(artifacts)}' '${posix(out)}' '${posix(publicFile)}'`,
+        { KAI_RELEASE_VERSION: version }
+      );
+
+    it("a correctly signed release passes", () => {
+      const r = signedRelease("good");
+      const v = verify(r.artifacts, r.out, r.key.publicFile);
+      expect(v.status, v.stderr).toBe(0);
+      expect(v.stdout).toContain("ok  kai_9.9.9_x64-setup.exe");
+    });
+
+    it("an installer modified after signing is refused", () => {
+      const r = signedRelease("modified");
+      writeFileSync(join(r.artifacts, "nsis", "kai_9.9.9_x64-setup.exe"), "tampered bytes");
+      const v = verify(r.artifacts, r.out, r.key.publicFile);
+      expect(v.status).not.toBe(0);
+      expect(v.stderr).toContain("MODIFIED: kai_9.9.9_x64-setup.exe");
+    });
+
+    it("an installer the signature does not cover is refused", () => {
+      const r = signedRelease("unlisted");
+      writeFileSync(join(r.artifacts, "nsis", "kai_9.9.9_arm64-setup.exe"), "unsigned extra");
+      const v = verify(r.artifacts, r.out, r.key.publicFile);
+      expect(v.status).not.toBe(0);
+      expect(v.stderr).toContain("NOT SIGNED: kai_9.9.9_arm64-setup.exe");
+    });
+
+    it("a signature by a key other than the one compiled into the app is refused", () => {
+      const r = signedRelease("wrongkey");
+      const v = verify(r.artifacts, r.out, keyPair("verify-other").publicFile);
+      expect(v.status).not.toBe(0);
+      expect(v.stderr).toContain("does not verify against the public key compiled into the app");
+    });
+
+    it("an altered checksum list or a missing signature is refused", () => {
+      const r = signedRelease("altered");
+      const sums = join(r.out, "SHA256SUMS");
+      writeFileSync(
+        sums,
+        readFileSync(sums, "utf8").replace(/^./, (c) => (c === "0" ? "1" : "0"))
+      );
+      const v = verify(r.artifacts, r.out, r.key.publicFile);
+      expect(v.status).not.toBe(0);
+      expect(v.stderr).toContain("does not verify");
+
+      const r2 = signedRelease("nosig");
+      rmSync(join(r2.out, "SHA256SUMS.sig"));
+      const v2 = verify(r2.artifacts, r2.out, r2.key.publicFile);
+      expect(v2.status).not.toBe(0);
+      expect(v2.stderr).toContain("SHA256SUMS.sig is missing");
+    });
+
+    it("a listed name that does not carry the release version is refused", () => {
+      const r = signedRelease("version");
+      const v = verify(r.artifacts, r.out, r.key.publicFile, "9.9.10");
+      expect(v.status).not.toBe(0);
+      expect(v.stderr).toContain("does not carry version 9.9.10");
+    });
+  }
+);

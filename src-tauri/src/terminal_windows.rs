@@ -10,7 +10,7 @@
 //! screen). It waits here until the new page asks for it, so nothing large travels
 //! through a URL or `localStorage`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
@@ -99,6 +99,31 @@ impl IncomingTabs {
 
     pub fn discard(&self, label: &str) {
         let _ = self.take_all(label);
+    }
+}
+
+/// Which terminal windows have loaded a page at least once. A window's first page load is its
+/// start; any later one is a reload (F5, the webview recovering from a crash, a dev-server
+/// reload) of a window whose shells are still running (REL2-04, `PtyManager::detach_for_reload`).
+#[derive(Default)]
+pub struct PageLoads(Mutex<HashSet<String>>);
+
+impl PageLoads {
+    /// A page started loading in window `label`. True when it is a reload.
+    pub fn started(&self, label: &str) -> bool {
+        !self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(label.to_string())
+    }
+
+    /// The window is gone; a later window can never reuse its label, but keep the set small.
+    pub fn forget(&self, label: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(label);
     }
 }
 
@@ -490,6 +515,21 @@ mod tests {
         assert_eq!(window_at(&windows, "term-2", 900.0, 100.0), None);
         assert_eq!(window_at(&windows, "term-2", 1200.0, 600.0), None);
         assert_eq!(window_at(&windows, "term-2", f64::NAN, 10.0), None);
+    }
+
+    #[test]
+    fn only_a_second_page_load_of_a_window_is_a_reload() {
+        let loads = PageLoads::default();
+        assert!(
+            !loads.started("main"),
+            "the first page of main is its start"
+        );
+        assert!(!loads.started("term-2"));
+        assert!(loads.started("main"), "the second is a reload");
+        assert!(loads.started("main"));
+        assert!(loads.started("term-2"));
+        loads.forget("term-2");
+        assert!(!loads.started("term-2"));
     }
 
     #[test]

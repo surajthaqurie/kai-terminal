@@ -1,5 +1,6 @@
 import type { ShellProfile } from "../types/terminal";
 import { withSkipProfileArgs } from "./shellArgs";
+import { workState, type WorkReport } from "./runningWork";
 
 /** Footer label for a shell: its name, minus the marker a custom path adds. */
 export function shellLabel(shell: ShellProfile): string {
@@ -44,4 +45,21 @@ export function pickDefaultShell(
   configuredId: string | undefined
 ): ShellProfile | undefined {
   return shells.find((s) => s.id === configuredId) || shells.find((s) => s.is_default) || shells[0];
+}
+
+/**
+ * How the footer picker switches a terminal's shell (REL2-01), given what its session is doing
+ * now (`services/runningWork.ts`) and whether the pane still shows the session that was checked.
+ *
+ * - `"in-place"`: the shell is idle at its prompt (or has already gone): the terminal restarts
+ *   in the chosen shell, same pane, same folder, its output kept on screen.
+ * - `"beside"`: a command is running, Kai could not tell, or the pane's session changed while
+ *   it was being checked. The terminal is left alone and the chosen shell opens next to it.
+ *
+ * Switching therefore never ends running work and never needs a question.
+ */
+export function shellSwitchPlan(report: WorkReport, sameSession: boolean): "in-place" | "beside" {
+  if (!sameSession) return "beside";
+  const state = workState(report);
+  return state === "idle" || state === "none" ? "in-place" : "beside";
 }

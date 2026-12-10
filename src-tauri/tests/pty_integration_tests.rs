@@ -2029,3 +2029,345 @@ fn test_26_keystroke_echo_latency_stays_interactive() {
     );
     manager.close_pty(&session.id).unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// Running-work protection (REL2-01/02/03): what a real shell is doing, as the
+// policy sees it. An idle prompt is idle, a command is running work, and a
+// closed session is gone (nothing left to protect).
+// ---------------------------------------------------------------------------
+#[test]
+fn test_running_work_report_follows_a_real_command() {
+    use kai::running_work::WorkReport;
+
+    let manager = PtyManager::new();
+    let (emitter, _, _) = TestEventEmitter::new();
+    let session = manager
+        .create_pty(
+            Arc::new(emitter.clone()),
+            PtyCreateOptions {
+                shell_path: default_test_shell(),
+                args: None,
+                cwd: None,
+                cols: 80,
+                rows: 24,
+                env: None,
+            },
+        )
+        .expect("Failed to spawn PTY session");
+    let ids = vec![session.id.clone()];
+    let wait_for = |what: &str, ok: &dyn Fn(&WorkReport) -> bool, secs: u64| {
+        let start = Instant::now();
+        loop {
+            let report = manager.work_report(Some(&ids));
+            if ok(&report) {
+                return report;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(secs),
+                "never became {what}: last report {report:?}; output: {}",
+                emitter.get_text()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    // At its prompt the shell is idle: nothing to protect, and never "unknown".
+    let idle = wait_for("idle", &|r| r.sessions == 1 && !r.at_risk(), 15);
+    assert!(idle.unknown.is_empty());
+
+    #[cfg(not(target_os = "windows"))]
+    let long_cmd = "sleep 3\n";
+    #[cfg(target_os = "windows")]
+    let long_cmd = "ping -n 4 127.0.0.1 >nul\r\n";
+    manager.write_to_pty(&session.id, long_cmd).unwrap();
+
+    // While the command runs, the session is running work, in the full report too.
+    wait_for("running", &|r| r.running == ids, 10);
+    assert!(manager.work_report(None).running.contains(&session.id));
+
+    // When it finishes, the session is idle again (state is re-evaluated, not cached).
+    wait_for("idle again", &|r| r.sessions == 1 && !r.at_risk(), 20);
+
+    // A closed session cannot lose any work.
+    manager.close_pty(&session.id).unwrap();
+    assert_eq!(manager.work_report(Some(&ids)), WorkReport::default());
+}
+
+// ---------------------------------------------------------------------------
+// Webview reload (REL2-04): a window's page reloading never ends its terminals.
+// The backend detaches the window's sessions (output held, nothing emitted to the
+// page that is gone), the new page takes them exactly once and attaches to each
+// with `handoff_finish`, and sessions nobody attaches to still end with their
+// window or the app.
+// ---------------------------------------------------------------------------
+
+fn spawn_in(manager: &PtyManager, owner: &str) -> (kai::pty::PtySessionInfo, TestEventEmitter) {
+    let (emitter, _, _) = TestEventEmitter::new();
+    let info = manager
+        .create_pty(
+            Arc::new(emitter.clone()),
+            PtyCreateOptions {
+                shell_path: default_test_shell(),
+                args: None,
+                cwd: None,
+                cols: 100,
+                rows: 30,
+                env: None,
+            },
+        )
+        .expect("spawn session");
+    manager.set_owner(&info.id, owner);
+    (info, emitter)
+}
+
+fn line(cmd: &str) -> String {
+    #[cfg(target_os = "windows")]
+    return format!("{cmd}\r\n");
+    #[cfg(not(target_os = "windows"))]
+    return format!("{cmd}\n");
+}
+
+/// Collects what a detached session prints until `marker` shows up: each peek releases the
+/// hold and starts it again at once (`handoff_begin` holds from that moment on).
+fn collect_held_until(manager: &PtyManager, id: &str, marker: &str, secs: u64) -> String {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut seen = String::new();
+    while Instant::now() < deadline && !seen.contains(marker) {
+        std::thread::sleep(Duration::from_millis(300));
+        seen.push_str(&manager.handoff_finish(id).data.concat());
+        let _ = manager.handoff_begin(&[id.to_string()]);
+    }
+    seen
+}
+
+#[test]
+fn test_27_reload_with_an_idle_terminal_keeps_and_reattaches_it() {
+    let manager = PtyManager::new();
+    let (info, emitter) = spawn_in(&manager, "main");
+    std::thread::sleep(Duration::from_millis(1500)); // its prompt reaches the old page
+
+    assert_eq!(manager.detach_for_reload("main"), 1);
+    assert_eq!(manager.detached_count("main"), 1);
+    assert_eq!(manager.list_sessions().len(), 1, "the shell keeps running");
+
+    let before = emitter.get_text();
+    manager
+        .write_to_pty(&info.id, &line("echo RELOAD_IDLE_MARK_27"))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(
+        emitter.get_text(),
+        before,
+        "nothing is sent to a page that is gone"
+    );
+
+    let taken = manager.take_detached("main");
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].id, info.id);
+    assert_eq!((taken[0].cols, taken[0].rows), (100, 30));
+    assert!(
+        manager.take_detached("main").is_empty(),
+        "handed over exactly once (a duplicate mount gets nothing)"
+    );
+
+    let released = manager.handoff_finish(&info.id);
+    assert!(
+        released.data.concat().contains("RELOAD_IDLE_MARK_27"),
+        "output produced during the reload is handed to the new page"
+    );
+    assert!(!released.exited);
+
+    // Live again for the new page.
+    manager
+        .write_to_pty(&info.id, &line("echo RELOAD_LIVE_MARK_27"))
+        .unwrap();
+    assert!(emitter.wait_for_output("RELOAD_LIVE_MARK_27", 15));
+    manager.close_pty(&info.id).unwrap();
+}
+
+#[test]
+fn test_28_reload_with_a_running_process_keeps_it_running_and_protected() {
+    let manager = PtyManager::new();
+    let (info, _emitter) = spawn_in(&manager, "main");
+    std::thread::sleep(Duration::from_millis(1500));
+    #[cfg(not(target_os = "windows"))]
+    let long_cmd = "sleep 4; echo RUNNING_DONE_28";
+    #[cfg(target_os = "windows")]
+    let long_cmd = "ping -n 5 127.0.0.1 >nul & echo RUNNING_DONE_28";
+    manager.write_to_pty(&info.id, &line(long_cmd)).unwrap();
+    let ids = vec![info.id.clone()];
+    let start = Instant::now();
+    while manager.work_report(Some(&ids)).running != ids {
+        assert!(start.elapsed() < Duration::from_secs(10), "never running");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    manager.detach_for_reload("main");
+    // Still running work: closing the window or quitting would ask first.
+    assert!(manager.work_report(None).running.contains(&info.id));
+    assert!(manager.work_report_owned_by("main").at_risk());
+
+    assert_eq!(manager.take_detached("main").len(), 1);
+    // The command finishes while the new page attaches; its output is kept.
+    let seen = collect_held_until(&manager, &info.id, "RUNNING_DONE_28", 20);
+    assert!(
+        seen.contains("RUNNING_DONE_28"),
+        "the command ran to the end: {seen:?}"
+    );
+    manager.handoff_finish(&info.id);
+    manager.close_pty(&info.id).unwrap();
+}
+
+#[test]
+fn test_29_reload_while_output_is_arriving_loses_and_duplicates_nothing() {
+    let manager = Arc::new(PtyManager::new());
+    let s = start_flow_session(&manager, Some(Duration::from_millis(1)));
+    manager.set_owner(&s.info.id, "main");
+    std::thread::sleep(Duration::from_millis(1200));
+
+    const LINES: usize = 20_000;
+    let file = write_numbered_file("reload", LINES);
+    manager
+        .write_to_pty(&s.info.id, &cat_command(&file))
+        .unwrap();
+    // Reload mid-flood.
+    let start = Instant::now();
+    while !s.text.lock().unwrap().contains("L0000500") {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the flood never started"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(manager.detach_for_reload("main"), 1);
+    std::thread::sleep(Duration::from_millis(1500)); // the flood keeps going, held
+
+    assert_eq!(manager.take_detached("main").len(), 1);
+    // Stable: nothing is emitted while the session is held.
+    let shown_by_old_page = s.text.lock().unwrap().clone();
+    let released = manager.handoff_finish(&s.info.id).data.concat();
+    let last = format!("L{LINES:07}");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !released.contains(&last) && !s.text.lock().unwrap().contains(&last) {
+        assert!(Instant::now() < deadline, "the last line never arrived");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let live_after = s.text.lock().unwrap()[shown_by_old_page.len()..].to_string();
+    let combined = format!("{shown_by_old_page}{released}{live_after}");
+    let numbers = line_numbers(&combined);
+    let found = numbers.iter().filter(|n| **n >= 1 && **n <= LINES).count();
+    assert_eq!(found, LINES, "lines were lost across the reload");
+    assert!(
+        numbers.windows(2).all(|w| w[0] < w[1]),
+        "lines were reordered or duplicated across the reload"
+    );
+    manager.close_pty(&s.info.id).unwrap();
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+fn test_30_reload_detaches_only_the_reloaded_windows_sessions() {
+    let manager = PtyManager::new();
+    let (a, _) = spawn_in(&manager, "main");
+    let (b, _) = spawn_in(&manager, "main");
+    let (other, other_emitter) = spawn_in(&manager, "term-2");
+    std::thread::sleep(Duration::from_millis(1500));
+
+    assert_eq!(manager.detach_for_reload("main"), 2);
+    // A second reload before the page attached keeps them (and lists nothing twice).
+    assert_eq!(manager.detach_for_reload("main"), 2);
+    assert_eq!(manager.detached_count("main"), 2);
+    assert_eq!(manager.detached_count("term-2"), 0);
+
+    // The other window carries on live.
+    manager
+        .write_to_pty(&other.id, &line("echo OTHER_WINDOW_LIVE_30"))
+        .unwrap();
+    assert!(other_emitter.wait_for_output("OTHER_WINDOW_LIVE_30", 15));
+
+    let mut taken: Vec<String> = manager
+        .take_detached("main")
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    taken.sort();
+    let mut expected = vec![a.id.clone(), b.id.clone()];
+    expected.sort();
+    assert_eq!(taken, expected);
+    assert!(manager.take_detached("term-2").is_empty());
+    for id in [&a.id, &b.id] {
+        manager.handoff_finish(id);
+    }
+    manager.close_all();
+}
+
+#[test]
+fn test_31_closed_or_ended_sessions_and_a_page_that_never_attaches() {
+    let manager = PtyManager::new();
+    let (closed, _) = spawn_in(&manager, "main");
+    let (ends, _) = spawn_in(&manager, "main");
+    let (never, _) = spawn_in(&manager, "main");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(manager.detach_for_reload("main"), 3);
+
+    // Closed on purpose meanwhile: nothing to attach to.
+    manager.close_pty(&closed.id).unwrap();
+    // Ends by itself during the reload: kept, so the new page shows it ended.
+    manager.write_to_pty(&ends.id, &line("exit 3")).unwrap();
+    let start = Instant::now();
+    while manager.get_session_info(&ends.id).is_some() {
+        assert!(start.elapsed() < Duration::from_secs(15), "never exited");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let taken: Vec<String> = manager
+        .take_detached("main")
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert!(
+        !taken.contains(&closed.id),
+        "a closed session cannot be reattached"
+    );
+    assert!(taken.contains(&ends.id));
+    assert!(taken.contains(&never.id));
+    let ended = manager.handoff_finish(&ends.id);
+    assert!(
+        ended.exited,
+        "the exit that happened during the reload is delivered"
+    );
+    assert_eq!(ended.exit_code, Some(3));
+
+    // `never` is attached by no page: it stays alive, owned by its window, held.
+    let pid = manager
+        .get_session_info(&never.id)
+        .expect("still alive")
+        .pid;
+    // Its window closes: the session ends and nothing held is left behind.
+    assert_eq!(manager.close_sessions_owned_by("main"), 1);
+    manager.forget_detached("main");
+    assert!(manager.list_sessions().is_empty());
+    assert!(manager.handoff_finish(&never.id).data.is_empty());
+    if let Some(pid) = pid {
+        assert!(wait_until_dead(pid, 10), "the shell process ended");
+    }
+}
+
+#[test]
+fn test_32_quitting_after_a_reload_ends_every_session() {
+    let manager = PtyManager::new();
+    let (a, _) = spawn_in(&manager, "main");
+    let (b, _) = spawn_in(&manager, "term-3");
+    std::thread::sleep(Duration::from_millis(1500));
+    manager.detach_for_reload("main");
+    manager.detach_for_reload("term-3");
+    let pids: Vec<u32> = [&a.id, &b.id]
+        .iter()
+        .filter_map(|id| manager.get_session_info(id).and_then(|i| i.pid))
+        .collect();
+    manager.close_all();
+    assert!(manager.list_sessions().is_empty());
+    for pid in pids {
+        assert!(wait_until_dead(pid, 10), "pid {pid} survived the quit");
+    }
+}

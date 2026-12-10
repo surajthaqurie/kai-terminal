@@ -30,7 +30,7 @@ import { useAppUpdates } from "./hooks/useAppUpdates";
 import { useCodeMode } from "./hooks/useCodeMode";
 import { useGitStatus } from "./hooks/useGitStatus";
 import { useLatest } from "./hooks/useLatest";
-import { watchWindowCloseRequests } from "./services/appWindow";
+import { watchAppQuitRequests, watchWindowCloseRequests } from "./services/appWindow";
 import { readPasteContent } from "./services/clipboardService";
 import { useMusicPlayer } from "./hooks/useMusicPlayer";
 import { useNotices } from "./hooks/useNotices";
@@ -47,8 +47,9 @@ import { useTabs } from "./hooks/useTabs";
 import { useTeamsUnread } from "./hooks/useTeamsUnread";
 import { useTerminalConfig } from "./hooks/useTerminalConfig";
 import { shouldRestoreTerminalFocus, useWindowRefit } from "./hooks/useWindowRefit";
-import { resolvePaneShell, shellLabel } from "./services/paneShell";
-import { findBusyPanes } from "./services/closeGuard";
+import { resolvePaneShell, shellLabel, shellSwitchPlan } from "./services/paneShell";
+import { checkWork, workState } from "./services/runningWork";
+import { PtyService } from "./services/ptyService";
 import {
   checkDependencies,
   pickInstallShell,
@@ -64,6 +65,8 @@ import {
   openTerminalWindow,
   type WindowSeed,
 } from "./services/terminalWindows";
+import { isReattachSeed } from "./services/reloadReattach";
+import { useReloadSeed } from "./hooks/useReloadSeed";
 import type { ShellProfile, SplitDirection, TerminalTab } from "./types/terminal";
 
 /**
@@ -314,14 +317,13 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     activeTabId,
     autoRestoreSession: userSettings.autoRestoreSession,
     enabled: !secondary,
+    // After a reload this window took its running tabs back: nothing "previous" to offer.
+    offerPrevious: !isReattachSeed(initialSeed),
   });
+  // On its way out (a reload, REL2-04), the page saves its tabs and screens for the next page.
+  useReloadSeed({ tabsRef, activeTabIdRef, terminalRefs });
   // The other windows save their tabs too, so the next launch can bring them back (FUNC-07).
   useExtraWindowLayout({ tabs, activeTabId, enabled: secondary });
-  const updates = useAppUpdates({
-    autoCheckUpdates: secondary ? false : userSettings.autoCheckUpdates,
-    setLastError: reportError,
-    notify,
-  });
   useWindowRefit({ tabsRef, activeTabIdRef, terminalRefs, getActiveTerminal });
 
   // User-initiated closes (tab button, shortcut, palette, close pane, load workspace)
@@ -341,6 +343,13 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     closeActivePane: closeActivePaneAndFocus,
     restoreWorkspace: persistence.restoreWorkspace,
   });
+  // Installing an update quits Kai: it goes through the same running-work question (REL2-02).
+  const updates = useAppUpdates({
+    autoCheckUpdates: secondary ? false : userSettings.autoCheckUpdates,
+    setLastError: reportError,
+    notify,
+    protectInstall: closeGuard.protectUpdate,
+  });
   usePrefetchPanels();
 
   // The system asking this window to close (Alt+F4, taskbar): ask first, like the close button.
@@ -357,6 +366,21 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
       unwatch?.();
     };
   }, [requestCloseWindowRef]);
+
+  // Quitting Kai as a whole (macOS Cmd+Q / the app menu's Quit): ask first, for every window.
+  const requestQuitAppRef = useLatest(closeGuard.requestQuitApp);
+  useEffect(() => {
+    let unwatch: (() => void) | undefined;
+    let cancelled = false;
+    void watchAppQuitRequests(() => requestQuitAppRef.current()).then((off) => {
+      if (cancelled) off();
+      else unwatch = off;
+    });
+    return () => {
+      cancelled = true;
+      unwatch?.();
+    };
+  }, [requestQuitAppRef]);
 
   /** Another terminal window, like opening a second editor window. */
   const openNewWindow = useCallback(() => {
@@ -395,11 +419,14 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
 
   /**
    * Footer picker: from now on, commands in this terminal run in the chosen shell,
-   * and nothing that is running gets stopped.
+   * and nothing that is running gets stopped (REL2-01, `shellSwitchPlan`).
    * - Idle at its prompt: the terminal switches shell in place (same pane, same
    *   folder, its output stays on screen).
-   * - A command is running (a build, a dev server, ssh, an agent): that terminal
-   *   is left alone and the chosen shell opens beside it, in the same folder.
+   * - A command is running (a build, a dev server, ssh, an agent), Kai could not
+   *   tell, or the terminal changed while it was checked: that terminal is left
+   *   alone and the chosen shell opens beside it, in the same folder.
+   * While one switch is being checked (a single backend query), further picks are
+   * ignored, so rapid clicks cannot restart a terminal twice.
    */
   const shellSwitchPendingRef = useRef(false);
   const changeActiveShell = useCallback(
@@ -418,18 +445,23 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
         return;
       }
       shellSwitchPendingRef.current = true;
-      void findBusyPanes([paneId], () => sessionId)
-        .then((busy) => {
-          if (busy.length === 0) {
+      void checkWork((ids) => PtyService.workReport(ids), [sessionId])
+        .then((report) => {
+          const stillSame = terminalRefs.current[paneId]?.handoffSessionId() === sessionId;
+          if (shellSwitchPlan(report, stillSame) === "in-place") {
             switchInPlace();
             return;
           }
           const opened = tabsOpenShellBeside(tabId, paneId, shell.path);
           if (!opened) return;
           focusActiveTerminalSoon();
+          const why =
+            stillSame && workState(report) === "running"
+              ? "A command is still running in this terminal"
+              : "Kai could not confirm this terminal is idle";
           notify(
             "info",
-            `A command is still running in this terminal, so ${shellLabel(shell)} opened in a ${
+            `${why}, so ${shellLabel(shell)} opened in a ${
               opened === "split" ? "new pane beside it" : "new tab"
             }. Nothing was stopped.`
           );

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { runCacheJanitor } from "../services/cacheJanitor";
 import { useLatest } from "./useLatest";
 import type { NoticeKind } from "./useNotices";
+import type { ProtectedResult } from "./useCloseGuard";
 import {
   APP_VERSION_FALLBACK,
   INITIAL_UPDATE_DOWNLOAD_STATE,
@@ -16,7 +17,9 @@ import {
   dismissVersion,
   downloadAndInstallUpdate,
   getAppVersion,
+  isDeferredInstall,
   isDismissed,
+  launchUpdateInstaller,
   markUpdatePending,
   openReleasePage,
   recordCheckTime,
@@ -33,13 +36,30 @@ interface AppUpdatesOptions {
   setLastError: (message: string | null) => void;
   /** Short confirmations (e.g. "up to date") that are not errors. */
   notify?: (kind: NoticeKind, message: string) => void;
+  /**
+   * The running-work guard (REL2-02, `useCloseGuard().protectUpdate`): installing quits Kai,
+   * so the launch runs only once nothing is at risk or the user agreed to end it. Without it
+   * the launch goes straight to the backend, which still refuses to end running work unasked.
+   */
+  protectInstall?: <T>(
+    launch: (acknowledged: string[]) => Promise<T>
+  ) => Promise<ProtectedResult<T>>;
 }
+
+/** Shown when the user kept their running work instead of installing now. */
+export const INSTALL_DEFERRED_MESSAGE =
+  "The update is downloaded and verified. Choose Install now when your commands have finished.";
 
 const errorMessage = (err: unknown) =>
   err instanceof Error ? err.message : typeof err === "string" ? err : String(err);
 
 /** App version, update checks (auto + manual) and the download/install flow. */
-export function useAppUpdates({ autoCheckUpdates, setLastError, notify }: AppUpdatesOptions) {
+export function useAppUpdates({
+  autoCheckUpdates,
+  setLastError,
+  notify,
+  protectInstall,
+}: AppUpdatesOptions) {
   const [appVersion, setAppVersion] = useState<string>(APP_VERSION_FALLBACK);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState<boolean>(false);
@@ -162,23 +182,40 @@ export function useAppUpdates({ autoCheckUpdates, setLastError, notify }: AppUpd
     void openReleasePage(updateInfo?.releaseUrl ?? RELEASES_PAGE_URL);
   }, [updateInfo]);
 
+  // One install at a time. A ref, not state: two clicks in the same frame (the banner and
+  // Settings both offer the button) must not both start.
+  const installingRef = useRef(false);
+  const protectInstallRef = useLatest(protectInstall);
+
   const downloadAndInstall = useCallback(async () => {
     const asset = updateInfo?.selectedAsset;
     if (!asset) {
       viewUpdate();
       return;
     }
-    if (updateDownload.status === "downloading" || updateDownload.status === "installing") {
+    if (
+      installingRef.current ||
+      updateDownload.status === "downloading" ||
+      updateDownload.status === "installing"
+    ) {
       return;
     }
-    setUpdateDownload({
-      status: "downloading",
-      progress: 0,
-      receivedBytes: 0,
-      totalBytes: asset.size ?? null,
-      localPath: null,
-      message: null,
-    });
+    installingRef.current = true;
+    // Downloaded and verified earlier, then held back for running work: install that file.
+    const downloaded =
+      updateDownload.status === "ready" && updateDownload.localPath
+        ? updateDownload.localPath
+        : null;
+    if (!downloaded) {
+      setUpdateDownload({
+        status: "downloading",
+        progress: 0,
+        receivedBytes: 0,
+        totalBytes: asset.size ?? null,
+        localPath: null,
+        message: null,
+      });
+    }
     // Remember the target so the next launch can report success/failure.
     // Written first: the webview needs time to flush before Kai quits.
     if (updateInfo?.latestVersion)
@@ -186,7 +223,8 @@ export function useAppUpdates({ autoCheckUpdates, setLastError, notify }: AppUpd
     try {
       // After the download the installer runs in the background: the backend
       // closes Kai itself and a detached helper installs, deletes the
-      // downloaded installer and reopens the new version.
+      // downloaded installer and reopens the new version. Closing Kai ends
+      // every terminal, so the launch goes through the running-work guard.
       const result = await downloadAndInstallUpdate(
         asset,
         updateInfo?.releaseUrl ?? null,
@@ -207,9 +245,30 @@ export function useAppUpdates({ autoCheckUpdates, setLastError, notify }: AppUpd
               progress: null,
               message: "Preparing the update…",
             })),
+          launch: async (path) => {
+            const protect = protectInstallRef.current;
+            if (!protect) return await launchUpdateInstaller(path);
+            const guarded = await protect((acknowledged) =>
+              launchUpdateInstaller(path, acknowledged)
+            );
+            return guarded.outcome === "done" ? guarded.value : null;
+          },
         },
-        updateInfo?.assets
+        updateInfo?.assets,
+        downloaded
       );
+      if (isDeferredInstall(result)) {
+        // Nothing was started and nothing was stopped: the verified file waits for the user.
+        clearUpdatePending();
+        setUpdateDownload((prev) => ({
+          ...prev,
+          status: "ready",
+          progress: 100,
+          localPath: result.path,
+          message: INSTALL_DEFERRED_MESSAGE,
+        }));
+        return;
+      }
       if (!result.unattended) clearUpdatePending();
       // Unattended: stay in "installing" — the install keeps running in the
       // background and Kai restarts by itself, so the bar must not look done.
@@ -225,11 +284,21 @@ export function useAppUpdates({ autoCheckUpdates, setLastError, notify }: AppUpd
       setUpdateDownload((prev) => ({
         ...prev,
         status: "error",
+        localPath: null,
         message: `${message} You can still update manually from the release page.`,
       }));
       setLastError(`Update download: ${message}`);
+    } finally {
+      installingRef.current = false;
     }
-  }, [updateInfo, updateDownload.status, viewUpdate, setLastError]);
+  }, [
+    updateInfo,
+    updateDownload.status,
+    updateDownload.localPath,
+    viewUpdate,
+    setLastError,
+    protectInstallRef,
+  ]);
 
   const dismissUpdate = useCallback(() => {
     if (updateInfo?.latestVersion) {

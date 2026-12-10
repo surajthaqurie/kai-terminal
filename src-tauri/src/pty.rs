@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::error::TerminalError;
+use crate::running_work::{Activity, WorkReport};
 use crate::shell::{
     check_host_pty_support, is_wsl_shell_path, validate_and_resolve_cwd,
     validate_and_resolve_shell, wsl_env_forward, wsl_failure_hint, LEAKED_CHROMIUM_ENV,
@@ -361,17 +362,23 @@ fn is_console_helper_process(image_name: &str) -> bool {
 
 /// Unix: the shell is idle at its prompt when it owns the terminal's foreground
 /// process group; anything else in the foreground is a running job. `fg_group`
-/// is the foreground group leader reported by the PTY (`None`: unknown, so not
-/// reported as busy).
+/// is the foreground group leader reported by the PTY; `None` (the query
+/// failed) or a value that cannot be a group is [`Activity::Unknown`], never idle.
 #[cfg(any(unix, test))]
-fn foreground_job_running(shell_pid: u32, fg_group: Option<i64>) -> bool {
-    matches!(fg_group, Some(group) if group > 0 && group != i64::from(shell_pid))
+fn foreground_activity(shell_pid: u32, fg_group: Option<i64>) -> Activity {
+    match fg_group {
+        Some(group) if group > 0 && group == i64::from(shell_pid) => Activity::Idle,
+        Some(group) if group > 0 => Activity::Running,
+        _ => Activity::Unknown,
+    }
 }
 
-/// Windows: true when `shell_pid` has a child process that is not a console
-/// helper — a command the user started (`ping`, a build, an editor...).
+/// Windows: [`Activity::Running`] when `shell_pid` has a child process that is
+/// not a console helper (a command the user started: `ping`, a build, an
+/// editor...), [`Activity::Idle`] when it has none, and [`Activity::Unknown`]
+/// when the process list cannot be read.
 #[cfg(windows)]
-fn windows_shell_has_running_child(shell_pid: u32) -> bool {
+fn windows_shell_activity(shell_pid: u32) -> Activity {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -384,12 +391,17 @@ fn windows_shell_has_running_child(shell_pid: u32) -> bool {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
-            return false;
+            return Activity::Unknown;
         }
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut busy = false;
         let mut more = Process32FirstW(snapshot, &mut entry);
+        if more == 0 {
+            // A snapshot always holds at least this process: an empty one was not read.
+            CloseHandle(snapshot);
+            return Activity::Unknown;
+        }
         while more != 0 {
             if entry.th32ParentProcessID == shell_pid {
                 let len = entry
@@ -405,7 +417,11 @@ fn windows_shell_has_running_child(shell_pid: u32) -> bool {
             more = Process32NextW(snapshot, &mut entry);
         }
         CloseHandle(snapshot);
-        busy
+        if busy {
+            Activity::Running
+        } else {
+            Activity::Idle
+        }
     }
 }
 
@@ -685,12 +701,26 @@ impl TerminalEventEmitter for GatedEmitter {
     }
 }
 
+/// A session whose window's page reloaded: still running, waiting for the new page
+/// to attach to it (REL2-04). Its output and exit are held in the [`HandoffGate`]
+/// meanwhile, exactly as for a tab moving between windows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DetachedSession {
+    pub id: String,
+    pub shell_path: String,
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
 /// Thread-safe manager for active PTY sessions.
 #[derive(Default)]
 pub struct PtyManager {
     pub sessions: Arc<Mutex<HashMap<String, PtySessionHandle>>>,
     gate: Arc<HandoffGate>,
     routes: Arc<OwnerRoutes>,
+    /// Window label -> its sessions detached by a page reload, until the new page takes them.
+    detached: Mutex<HashMap<String, Vec<DetachedSession>>>,
     flow_high: u64,
     flow_low: u64,
 }
@@ -740,6 +770,7 @@ impl PtyManager {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             gate: Arc::new(HandoffGate::default()),
             routes: Arc::new(OwnerRoutes::default()),
+            detached: Mutex::new(HashMap::new()),
             flow_high: FLOW_HIGH_WATER_BYTES,
             flow_low: FLOW_LOW_WATER_BYTES,
         }
@@ -1277,50 +1308,84 @@ impl PtyManager {
         }
     }
 
-    /// Which of `ids` currently have a foreground command running (anything beyond
-    /// an idle shell prompt). Used to ask before closing a tab, pane, or window
-    /// that would kill running work. Unknown or exited ids and any platform
-    /// failure count as NOT busy, so a question is never asked in error and
-    /// closing is never blocked.
+    /// Which of `ids` have a command running for certain (see [`PtyManager::work_report`]
+    /// for the full picture, including sessions whose state is unknown).
     pub fn busy_sessions(&self, ids: &[String]) -> Vec<String> {
         ids.iter()
-            .filter(|id| self.session_is_busy(id))
+            .filter(|id| self.session_activity(id) == Some(Activity::Running))
             .cloned()
             .collect()
     }
 
-    fn session_is_busy(&self, id: &str) -> bool {
-        // Short lock: take what is needed, probe the OS afterwards.
+    /// What the live sessions among `ids` (every session when `None`) are doing, for the
+    /// running-work policy (`running_work.rs`). An id that is not a live session (closed,
+    /// exited, never existed) is left out: ending it cannot end anything. A live session
+    /// whose state cannot be determined is reported as unknown, never as idle.
+    pub fn work_report(&self, ids: Option<&[String]>) -> WorkReport {
+        let ids: Vec<String> = match ids {
+            Some(ids) => ids.to_vec(),
+            None => {
+                let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                let mut all: Vec<String> = sessions.keys().cloned().collect();
+                all.sort();
+                all
+            }
+        };
+        WorkReport::from_activities(
+            ids.into_iter()
+                .filter_map(|id| self.session_activity(&id).map(|a| (id, a))),
+        )
+    }
+
+    /// [`PtyManager::work_report`] for the sessions shown by window `owner`.
+    pub fn work_report_owned_by(&self, owner: &str) -> WorkReport {
+        let ids: Vec<String> = {
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ids: Vec<String> = sessions
+                .values()
+                .filter(|s| s.owner == owner)
+                .map(|s| s.id.clone())
+                .collect();
+            ids.sort();
+            ids
+        };
+        self.work_report(Some(&ids))
+    }
+
+    /// What session `id` is doing; `None` when it is not a live session.
+    fn session_activity(&self, id: &str) -> Option<Activity> {
+        // Short lock: take what is needed, probe the OS afterwards. A poisoned lock still
+        // holds readable data; refusing to look would hide running work.
         let (pid, master) = {
-            let Ok(sessions) = self.sessions.lock() else {
-                return false;
-            };
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             match sessions.get(id) {
                 Some(s) if s.status == SessionStatus::Connected => (s.pid, Arc::clone(&s.master)),
-                _ => return false,
+                // Still starting: no command of the user's can be running in it yet.
+                Some(s) if s.status == SessionStatus::Connecting => return Some(Activity::Idle),
+                // Exited or failed: nothing left to end.
+                _ => return None,
             }
         };
         let Some(pid) = pid else {
-            return false;
+            return Some(Activity::Unknown);
         };
         #[cfg(unix)]
         {
-            let fg_group = master
-                .lock()
-                .ok()
-                .and_then(|m| m.process_group_leader())
-                .map(i64::from);
-            foreground_job_running(pid, fg_group)
+            let Ok(master) = master.lock() else {
+                return Some(Activity::Unknown);
+            };
+            let fg_group = master.process_group_leader().map(i64::from);
+            Some(foreground_activity(pid, fg_group))
         }
         #[cfg(windows)]
         {
             let _ = master;
-            windows_shell_has_running_child(pid)
+            Some(windows_shell_activity(pid))
         }
         #[cfg(not(any(unix, windows)))]
         {
             let _ = (pid, master);
-            false
+            Some(Activity::Unknown)
         }
     }
 
@@ -1379,6 +1444,98 @@ impl PtyManager {
     /// meanwhile and resumes live events. Empty when nothing was held.
     pub fn handoff_finish(&self, id: &str) -> HandoffRelease {
         self.gate.release(id).unwrap_or_default()
+    }
+
+    /// The page of window `owner` is reloading (REL2-04): the page that showed its sessions
+    /// is gone, but the shells and whatever they are running are not. Each session stays
+    /// alive and owned by the window; its output and exit are held (bounded, see
+    /// [`HandoffGate`]) until the new page attaches with [`PtyManager::take_detached`] and
+    /// `handoff_finish`, and the output the old page never acknowledged no longer counts
+    /// against the flow-control budget. Returns how many sessions were detached.
+    ///
+    /// A second reload before the page took them keeps the earlier ones. Sessions that are
+    /// never taken live until their window closes or the app quits, like any other session
+    /// of the window, and both of those go through the running-work question.
+    pub fn detach_for_reload(&self, owner: &str) -> usize {
+        let mut fresh: Vec<DetachedSession> = {
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            sessions
+                .values()
+                .filter(|s| s.owner == owner)
+                .map(|s| {
+                    self.gate.begin(&s.id);
+                    s.flow.reset();
+                    DetachedSession {
+                        id: s.id.clone(),
+                        shell_path: s.shell_path.clone(),
+                        cwd: s.cwd.clone(),
+                        cols: s.cols,
+                        rows: s.rows,
+                    }
+                })
+                .collect()
+        };
+        fresh.sort_by(|a, b| a.id.cmp(&b.id));
+        let count = fresh.len();
+        let mut detached = self.detached.lock().unwrap_or_else(|e| e.into_inner());
+        let list = detached.entry(owner.to_string()).or_default();
+        for session in fresh {
+            if !list.iter().any(|d| d.id == session.id) {
+                list.push(session);
+            }
+        }
+        if list.is_empty() {
+            detached.remove(owner);
+        }
+        count
+    }
+
+    /// The sessions window `owner` lost to a page reload, handed over exactly once (a second
+    /// call, or a duplicate mount of the page, gets nothing). Includes sessions that ended
+    /// during the reload: their exit is waiting in the gate and is delivered by
+    /// `handoff_finish`, so the new page shows them as ended instead of losing them.
+    pub fn take_detached(&self, owner: &str) -> Vec<DetachedSession> {
+        let taken = self
+            .detached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(owner)
+            .unwrap_or_default();
+        // Sessions that were closed explicitly meanwhile are gone for good (nothing held).
+        taken
+            .into_iter()
+            .filter(|d| self.gate.is_held(&d.id) || self.sessions_contains(&d.id))
+            .collect()
+    }
+
+    /// How many sessions of window `owner` wait for a page to attach to them.
+    pub fn detached_count(&self, owner: &str) -> usize {
+        self.detached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(owner)
+            .map_or(0, Vec::len)
+    }
+
+    /// Window `owner` is gone: drops what was held for its detached sessions. (The live
+    /// ones end with the window through [`PtyManager::close_sessions_owned_by`].)
+    pub fn forget_detached(&self, owner: &str) {
+        let list = self
+            .detached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(owner)
+            .unwrap_or_default();
+        for d in list {
+            self.gate.forget(&d.id);
+        }
+    }
+
+    fn sessions_contains(&self, id: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(id)
     }
 
     /// Reaps all child process handles on application shutdown.
@@ -1867,15 +2024,85 @@ fn parse_osc7_data(data: &[u8]) -> Option<String> {
     {
         return None;
     }
+    let path = accept_reported_cwd(trimmed)?;
     // A report naming another machine (an `ssh` session, a `cat`ed file) describes a folder of
     // THAT machine, not one of ours: taking it would point the git panel and new tabs at a
     // local folder of the same name chosen by whatever printed it (SEC-12). A path that cannot
     // be a folder of this OS (a Linux path under Windows) cannot point at one either, and a WSL
     // shell reports under its own host name, so only native-looking paths need the check.
-    if is_native_path(trimmed) && !osc7_host_is_local(host) {
+    if is_native_path(&path) && !osc7_host_is_local(host) {
         return None;
     }
-    Some(trimmed.to_string())
+    Some(path)
+}
+
+/// A shell-reported folder as Kai keeps it, or `None` to ignore the report.
+///
+/// On Windows a path that can reach another machine (`\\server\share`, `//server/share`,
+/// `\\?\UNC\server\share`, `\\host@SSL\share`, ...) is refused. Whatever printed the report
+/// chose it, and merely looking at it (the folder check, a git probe, a new tab started there)
+/// makes Windows connect to that server and sign in with the user's credentials (SEC2-05). A
+/// local drive path written in the device namespace (`\\?\C:\x`) is kept, as `C:\x`.
+fn accept_reported_cwd(path: &str) -> Option<String> {
+    accept_reported_cwd_for(path, cfg!(windows))
+}
+
+fn accept_reported_cwd_for(path: &str, windows: bool) -> Option<String> {
+    if !windows {
+        // `//x` and `\\x` are ordinary local paths on Unix.
+        return Some(path.to_string());
+    }
+    if let Some(local) = windows_device_drive_path(path) {
+        return Some(local);
+    }
+    if windows_path_may_reach_network(path) {
+        return None;
+    }
+    Some(path.to_string())
+}
+
+/// Whether `path` names, on this OS, a location that may be on another machine. Always
+/// `false` off Windows, where `//server/share` is a local path.
+pub(crate) fn is_network_path(path: &str) -> bool {
+    cfg!(windows) && windows_path_may_reach_network(path)
+}
+
+/// Whether `path`, read as a Windows path, can lead to another machine: anything starting with
+/// two separators (`\\server\share`, `//server/share`, `\\host@SSL\share`, `\\?\UNC\...`,
+/// `\\.\UNC\...`, `\\?\GLOBALROOT\...`) other than a drive in the device namespace
+/// (`\\?\C:\`, `\\.\C:\`), and NT namespace paths (`\??\UNC\...`). Also checked after every
+/// `::`, as PowerShell writes a network folder `Microsoft.PowerShell.Core\FileSystem::\\server\share`.
+/// Drive-letter, root-relative and relative paths are not network paths. Surrounding quotes
+/// are looked through, as the code that later uses a folder strips them (`"\\server\share"`).
+fn windows_path_may_reach_network(path: &str) -> bool {
+    let p = path
+        .trim_matches(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+        .replace('/', "\\");
+    std::iter::once(0)
+        .chain(p.match_indices("::").map(|(i, _)| i + 2))
+        .any(|start| {
+            let part = p[start..].trim_start();
+            part.starts_with(r"\??\")
+                || (part.starts_with(r"\\") && windows_device_drive_path(part).is_none())
+        })
+}
+
+/// `\\?\C:\x` or `\\.\C:\x` (either separator) as the plain drive path `C:\x`; `None` for
+/// anything else.
+fn windows_device_drive_path(path: &str) -> Option<String> {
+    let p = path.trim().replace('/', "\\");
+    let rest = p
+        .strip_prefix(r"\\?\")
+        .or_else(|| p.strip_prefix(r"\\.\"))?;
+    let b = rest.as_bytes();
+    if b.len() < 2 || !b[0].is_ascii_alphabetic() || b[1] != b':' {
+        return None;
+    }
+    match b.get(2) {
+        None => Some(format!("{}\\", rest)),
+        Some(b'\\') => Some(rest.to_string()),
+        Some(_) => None,
+    }
 }
 
 /// Whether `path` is written the way this OS writes its own paths (a drive letter on Windows).
@@ -1936,8 +2163,13 @@ fn host_names_this_machine(host: &str, local: Option<&str>) -> bool {
 
 /// A cwd report is applied only when it names a real folder, if it is a path of this OS. A
 /// Windows-style path (`C:/x`) must exist; a path that cannot belong to this OS (a Linux path
-/// from a WSL shell) cannot be checked here and is accepted as before.
+/// from a WSL shell) cannot be checked here and is accepted as before. A network path is never
+/// usable, and is refused before anything touches it: checking that `\\server\share` is a
+/// folder is itself a connection to that server (SEC2-05).
 fn osc_cwd_is_usable(cwd: &str) -> bool {
+    if is_network_path(cwd) {
+        return false;
+    }
     !is_native_path(cwd) || std::path::Path::new(cwd).is_dir()
 }
 
@@ -1952,7 +2184,7 @@ fn parse_osc9_data(data: &[u8]) -> Option<String> {
     if p.is_empty() || p.len() > 4096 || p.contains('\0') || p.chars().any(|c| (c as u32) < 0x20) {
         None
     } else {
-        Some(p.to_string())
+        accept_reported_cwd(p)
     }
 }
 
@@ -3496,6 +3728,152 @@ mod tests {
         }
     }
 
+    /// SEC2-05: every spelling of a Windows path that can reach another machine is recognised,
+    /// and refused as a reported folder (checked on every OS: the rules are pure string rules).
+    #[test]
+    fn test_windows_network_paths_are_refused_as_reported_folders() {
+        for remote in [
+            r"\\server\share",
+            r"\\server\share\dir",
+            "//server/share",
+            r"\/server/share",
+            r"/\server\share",
+            r"\\?\UNC\server\share",
+            "//?/UNC/server/share",
+            r"\\.\UNC\server\share",
+            r"\\host@SSL\share",
+            r"\\host@SSL@443\DavWWWRoot\x",
+            r"\\192.168.1.5\c$",
+            r"\\?\GLOBALROOT\Device\Mup\server\share",
+            r"\\.\pipe\x",
+            r"\\?\C:folder",
+            r"\??\UNC\server\share",
+            r"Microsoft.PowerShell.Core\FileSystem::\\server\share",
+            r"FileSystem::\\wsl$\Ubuntu\home",
+            "  \\\\server\\share  ",
+            // Quotes are stripped by the code that later opens the folder.
+            r#""\\server\share""#,
+            r"'\\server\share'",
+            r#"" '\\server\share' ""#,
+        ] {
+            assert!(
+                windows_path_may_reach_network(remote),
+                "{remote:?} must count as a network path"
+            );
+            assert_eq!(
+                accept_reported_cwd_for(remote, true),
+                None,
+                "{remote:?} must be refused on Windows"
+            );
+        }
+        for local in [
+            r"C:\Users\kai",
+            "C:/Users/kai",
+            "c:",
+            r"D:\",
+            r"\Users\kai",
+            "/home/kai/proj",
+            r"relative\dir",
+            r"Microsoft.PowerShell.Core\FileSystem::C:\x",
+        ] {
+            assert!(!windows_path_may_reach_network(local), "{local:?} is local");
+            assert_eq!(accept_reported_cwd_for(local, true).as_deref(), Some(local));
+        }
+    }
+
+    #[test]
+    fn test_windows_device_namespace_drive_paths_are_kept_as_drive_paths() {
+        for (reported, kept) in [
+            (r"\\?\C:\folder", r"C:\folder"),
+            (r"\\?\C:\folder\sub dir", r"C:\folder\sub dir"),
+            ("//?/C:/folder", r"C:\folder"),
+            (r"\\.\D:\repo", r"D:\repo"),
+            (r"\\?\C:", r"C:\"),
+            (r"\\?\C:\", r"C:\"),
+        ] {
+            assert!(!windows_path_may_reach_network(reported), "{reported:?}");
+            assert_eq!(
+                accept_reported_cwd_for(reported, true).as_deref(),
+                Some(kept),
+                "{reported:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_unix_paths_are_untouched_by_the_network_rules() {
+        for p in [
+            "//server/share",
+            r"\\server\share",
+            "/home/kai/proj",
+            "/",
+            "//",
+        ] {
+            assert_eq!(accept_reported_cwd_for(p, false).as_deref(), Some(p));
+        }
+        if !cfg!(windows) {
+            assert!(!is_network_path("//server/share"));
+            assert_eq!(
+                extract_osc_cwds(b"\x1b]7;file:////srv/data\x07"),
+                vec!["//srv/data"]
+            );
+        }
+    }
+
+    #[test]
+    fn test_osc_reports_of_network_folders_are_ignored_on_windows() {
+        let _env = crate::test_support::lock_test_env();
+        if !cfg!(windows) {
+            return;
+        }
+        let reports: [&[u8]; 11] = [
+            b"\x1b]9;9;\\\\server\\share\x07",
+            b"\x1b]9;9;//server/share\x1b\\",
+            b"\x1b]9;9;\\\\?\\UNC\\server\\share\x07",
+            b"\x1b]9;9;\\\\host@SSL\\share\x07",
+            b"\x1b]9;9;Microsoft.PowerShell.Core\\FileSystem::\\\\server\\share\x07",
+            b"\x1b]7;file:////server/share\x07",
+            b"\x1b]7;file://localhost//server/share\x07",
+            b"\x1b]7;file:///%5C%5Cserver%5Cshare\x07",
+            b"\x1b]7;file:///%5C%5C%3F%5CUNC%5Cserver%5Cshare\x07",
+            b"\x1b]7;file://other-pc//server/share\x07",
+            b"\x1b]9;9;\"\\\\server\\share\"\x07",
+        ];
+        for report in reports {
+            assert!(
+                extract_osc_cwds(report).is_empty(),
+                "{:?} must be ignored",
+                String::from_utf8_lossy(report)
+            );
+        }
+        // The reader thread's own gate refuses them too, before any filesystem call.
+        for p in [
+            r"\\server\share",
+            "//server/share",
+            r"\\?\UNC\server\share",
+            r"\\host@SSL\share",
+        ] {
+            assert!(!osc_cwd_is_usable(p), "{p:?}");
+        }
+        // Local folders keep working, also when written in the device namespace.
+        let dir = std::env::temp_dir()
+            .to_string_lossy()
+            .trim_end_matches('\\')
+            .to_string();
+        let seq = format!("\x1b]9;9;\\\\?\\{dir}\x07");
+        let got = extract_osc_cwds(seq.as_bytes());
+        assert_eq!(got, vec![dir.clone()]);
+        assert!(osc_cwd_is_usable(&got[0]));
+        assert_eq!(
+            extract_osc_cwds(b"\x1b]9;9;C:\\Users\\kai\x07"),
+            vec!["C:\\Users\\kai"]
+        );
+        assert_eq!(
+            extract_osc_cwds(b"\x1b]7;file:///C:/Users/kai\x07"),
+            vec!["C:/Users/kai"]
+        );
+    }
+
     #[test]
     fn test_extract_osc_split_across_chunks() {
         let _env = crate::test_support::lock_test_env();
@@ -3519,11 +3897,12 @@ mod tests {
         assert!(!is_console_helper_process("ping.exe"));
         assert!(!is_console_helper_process("cargo.exe"));
         // Unix: the shell owning the foreground group is idle; any other group is a job.
-        assert!(!foreground_job_running(100, Some(100)));
-        assert!(foreground_job_running(100, Some(2500)));
-        assert!(!foreground_job_running(100, None), "unknown is not busy");
-        assert!(!foreground_job_running(100, Some(0)));
-        assert!(!foreground_job_running(100, Some(-1)));
+        assert_eq!(foreground_activity(100, Some(100)), Activity::Idle);
+        assert_eq!(foreground_activity(100, Some(2500)), Activity::Running);
+        // A failed query is unknown, and unknown is never taken to mean idle (REL2).
+        assert_eq!(foreground_activity(100, None), Activity::Unknown);
+        assert_eq!(foreground_activity(100, Some(0)), Activity::Unknown);
+        assert_eq!(foreground_activity(100, Some(-1)), Activity::Unknown);
     }
 
     #[test]
@@ -3532,6 +3911,16 @@ mod tests {
         assert!(manager
             .busy_sessions(&["nope".to_string(), String::new()])
             .is_empty());
+    }
+
+    #[test]
+    fn test_work_report_leaves_out_ids_that_are_not_live_sessions() {
+        // A closed or never-created session cannot lose any work.
+        let manager = PtyManager::new();
+        let report = manager.work_report(Some(&["gone".to_string(), String::new()]));
+        assert_eq!(report, WorkReport::default());
+        assert_eq!(manager.work_report(None), WorkReport::default());
+        assert_eq!(manager.work_report_owned_by("main"), WorkReport::default());
     }
 
     #[test]

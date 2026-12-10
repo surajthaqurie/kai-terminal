@@ -45,6 +45,13 @@ pub enum UpdateVerifyError {
     TooLarge,
     /// Reading the downloaded file failed.
     Io(String),
+    /// The signed installer name carries no release version (`kai_<version>_...`).
+    NoSignedVersion(String),
+    /// The release tag in the download URL names another version than the signed
+    /// installer name: a release re-published under a different tag.
+    VersionMismatch { signed: String, tag: String },
+    /// The signed version is not newer than the running app (a downgrade or a replay).
+    NotNewer { signed: String, current: String },
 }
 
 impl fmt::Display for UpdateVerifyError {
@@ -62,6 +69,17 @@ impl fmt::Display for UpdateVerifyError {
             ),
             Self::TooLarge => write!(f, "the update file is larger than the allowed maximum"),
             Self::Io(e) => write!(f, "could not read the downloaded file: {e}"),
+            Self::NoSignedVersion(name) => {
+                write!(f, "the signed installer name {name} carries no version")
+            }
+            Self::VersionMismatch { signed, tag } => write!(
+                f,
+                "release {tag} holds a signed installer for version {signed}"
+            ),
+            Self::NotNewer { signed, current } => write!(
+                f,
+                "version {signed} is not newer than the running version ({current})"
+            ),
         }
     }
 }
@@ -242,6 +260,60 @@ pub fn is_strictly_newer(candidate: &str, current: &str) -> bool {
         (Some(c), Some(cur)) => c > cur,
         _ => false,
     }
+}
+
+/// The version in a release installer's file name, as the release workflow names
+/// them: `kai_<version>_<arch>...` (`.deb`, `.AppImage`, NSIS `.exe`, `.msi`,
+/// `.dmg`) or `kai-<version>-<release>.<arch>.rpm`. `None` for any other name or a
+/// version that is not numeric.
+pub fn installer_version(file_name: &str) -> Option<&str> {
+    let (rest, separator) = match file_name.strip_prefix("kai_") {
+        Some(rest) => (rest, '_'),
+        None => (file_name.strip_prefix("kai-")?, '-'),
+    };
+    let version = rest.split(separator).next()?;
+    // The name must go on after the version (arch, extension): a bare `kai_1.2.3` is no installer.
+    if version.len() == rest.len() {
+        return None;
+    }
+    version_core(version)?;
+    Some(version)
+}
+
+/// Whether the release may be installed over `current`, decided from SIGNED data.
+///
+/// `signed_asset_name` must be a name the verified `SHA256SUMS` lists (call this
+/// after [`trusted_digest_for`]): the version it carries is covered by the release
+/// signature. The tag in the download URL is not: anyone able to publish a
+/// release chooses it, so a validly signed OLD installer could be re-published
+/// under a new tag. The tag must therefore name the same version as the signed
+/// name, and the signed version, never the tag alone, must be strictly newer.
+pub fn check_update_version(
+    signed_asset_name: &str,
+    url_tag: &str,
+    current: &str,
+) -> Result<(), UpdateVerifyError> {
+    let signed = installer_version(signed_asset_name)
+        .ok_or_else(|| UpdateVerifyError::NoSignedVersion(signed_asset_name.to_string()))?;
+    let tag_version = url_tag.trim().trim_start_matches(['v', 'V']);
+    if tag_version != signed {
+        return Err(UpdateVerifyError::VersionMismatch {
+            signed: signed.to_string(),
+            tag: url_tag.to_string(),
+        });
+    }
+    if !is_strictly_newer(signed, current) {
+        return Err(UpdateVerifyError::NotNewer {
+            signed: signed.to_string(),
+            current: current.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Lowercase hex of a digest, as `sha256sum` prints it (handed to the install helper).
+pub fn digest_hex(digest: &[u8; 32]) -> String {
+    to_hex(digest)
 }
 
 /// The release tag in `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`.

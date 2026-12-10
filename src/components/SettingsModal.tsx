@@ -1771,7 +1771,9 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                                     ? `Downloading${updateDownload.progress != null ? ` ${Math.round(updateDownload.progress)}%` : "…"}`
                                     : updateDownload?.status === "installing"
                                       ? "Installing…"
-                                      : `Download & install v${updateInfo.latestVersion}`}
+                                      : updateDownload?.status === "ready"
+                                        ? `Install v${updateInfo.latestVersion} now`
+                                        : `Download & install v${updateInfo.latestVersion}`}
                                 </span>
                               </button>
                             )}
@@ -1797,6 +1799,11 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                               </button>
                             )}
                         </div>
+                        {updateDownload?.status === "ready" && (
+                          <p className="muted-text" role="status">
+                            {describeUpdateStep(updateDownload)}
+                          </p>
+                        )}
                         {updateDownload &&
                           (updateDownload.status === "downloading" ||
                             updateDownload.status === "installing") && (

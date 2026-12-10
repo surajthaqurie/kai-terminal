@@ -41,9 +41,10 @@ describe("release build provenance", () => {
 
   it("attests exactly the files the release uploads (signatures of the checksums aside)", () => {
     const attested = literalBlock("subject-path", "Attest build provenance");
-    const uploaded = literalBlock("files", "Create GitHub Release").filter(
-      (f) => !f.startsWith("release-signing/")
-    );
+    const uploaded = literalBlock(
+      "files",
+      "Create the draft release with the verified artifacts"
+    ).filter((f) => !f.startsWith("release-signing/"));
     expect(attested.length).toBeGreaterThan(0);
     expect([...attested].sort()).toEqual([...uploaded].sort());
   });
@@ -55,7 +56,7 @@ describe("release build provenance", () => {
       at("Verify every file belongs to this tag's version")
     );
     expect(at("Attest build provenance of the release files")).toBeLessThan(
-      at("Create GitHub Release with verified artifacts")
+      at("Create the draft release with the verified artifacts")
     );
   });
 });

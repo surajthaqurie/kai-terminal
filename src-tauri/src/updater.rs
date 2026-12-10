@@ -289,8 +289,9 @@ pub fn finalize_verified_download(
 /// Gate in front of every installer launch: `path` must have been verified by
 /// [`finalize_verified_download`] in this session AND still hash to that value
 /// (re-read from disk right now, so a file swapped or edited after verification
-/// is refused and deleted).
-pub fn ensure_installer_verified(path: &Path) -> Result<(), TerminalError> {
+/// is refused and deleted). Returns the verified digest, which the install
+/// helper checks once more right before it installs.
+pub fn ensure_installer_verified(path: &Path) -> Result<[u8; 32], TerminalError> {
     let expected = verified_installers()
         .lock()
         .ok()
@@ -309,7 +310,7 @@ pub fn ensure_installer_verified(path: &Path) -> Result<(), TerminalError> {
         }
         return Err(unverified_update(e));
     }
-    Ok(())
+    Ok(expected)
 }
 
 /// Fetches a small release asset (`SHA256SUMS`, its signature) into memory.
@@ -345,10 +346,13 @@ async fn fetch_small_asset(client: &reqwest::Client, url: &str) -> Result<Vec<u8
 /// Downloads a release installer into the private update directory and verifies it.
 ///
 /// Verification happens BEFORE the file is made available for launch:
-/// 1. the release must be strictly newer than the running version (a validly
-///    signed OLD release can therefore not be replayed as an update);
+/// 1. the release tag must be strictly newer than the running version (an early,
+///    cheap refusal; the tag itself is not signed, see step 2);
 /// 2. `SHA256SUMS` and `SHA256SUMS.sig` are fetched from the same release and the
-///    signature must verify against the public key compiled into the app;
+///    signature must verify against the public key compiled into the app; the
+///    version in the SIGNED installer name must equal the tag's and be strictly
+///    newer, so a validly signed OLD installer re-published under a new tag is
+///    refused (`update_verify::check_update_version`);
 /// 3. the installer streams to a `.part` file inside the owner-only directory while
 ///    it is hashed and size-capped; every redirect hop must stay on https and an
 ///    allow-listed host;
@@ -414,6 +418,10 @@ pub async fn download_update_asset_cmd(
     let expected =
         update_verify::trusted_digest_for(&public_key, &checksums, &signature, &safe_name)
             .map_err(unverified_update)?;
+    // The tag check above reads the URL, which the signature does not cover. Decide the
+    // downgrade question again from the signed installer name, which it does.
+    update_verify::check_update_version(&safe_name, tag, env!("CARGO_PKG_VERSION"))
+        .map_err(unverified_update)?;
 
     // 3. Stream to a private `.part` file, hashing as it arrives.
     let dir = ensure_update_download_dir()
@@ -538,22 +546,58 @@ pub struct InstallHelper {
     pub args: Vec<String>,
 }
 
-/// Windows: wait for Kai, run the NSIS (`/S`) or MSI (`/passive`) installer
-/// to completion, delete it, reopen Kai. Nothing is shown except Windows' own
-/// UAC consent for the per-machine MSI; progress lives in Kai's UI. Arguments arrive as bound
-/// parameters (`-File`), never spliced into the script text. Always reopens
-/// Kai, even after a cancelled/failed install, so the user is never left
-/// without a running app. ASCII only: PowerShell 5.1 reads BOM-less files as
-/// ANSI.
+/// Windows: wait for Kai, check the installer against the digest Kai verified,
+/// run the NSIS (`/S`) or MSI (`/qn`) installer to completion, delete it, reopen
+/// Kai. Nothing is shown except Windows' own UAC consent for the per-machine MSI;
+/// progress lives in Kai's UI. Arguments arrive as bound parameters (`-File`),
+/// never spliced into the script text. Always reopens Kai, even after a refused,
+/// cancelled or failed install, so the user is never left without a running app.
+/// The outcome goes to `$Log` (see [`update_helper_log_path`]). ASCII only:
+/// PowerShell 5.1 reads BOM-less files as ANSI.
+///
+/// The installer is held open from the hash check until the install has
+/// finished, shared for reading only: the installer and `msiexec` can read it,
+/// nothing can change, replace or delete it in between, so the bytes that run
+/// are the bytes checked (no check-then-use race while Kai shuts down).
 #[cfg(target_os = "windows")]
-const WINDOWS_INSTALL_SCRIPT: &str = r#"param([int]$AppPid, [string]$Installer, [string]$AppExe, [string]$Mode)
+pub const WINDOWS_INSTALL_SCRIPT: &str = r#"param([int]$AppPid, [string]$Installer, [string]$AppExe, [string]$Mode, [string]$Sha256, [string]$Log)
 $ErrorActionPreference = 'SilentlyContinue'
-try { Wait-Process -Id $AppPid -Timeout 120 } catch {}
-if ($Mode -eq 'msi') {
-  Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList @('/i', ('"' + $Installer + '"'), '/qn', '/norestart') -Wait | Out-Null
-} else {
-  Start-Process -FilePath $Installer -ArgumentList '/S' -Wait | Out-Null
+function Write-UpdateLog([string]$Text) {
+  if ($Log) { Add-Content -LiteralPath $Log -Value ((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') + ' ' + $Text) }
 }
+try { Wait-Process -Id $AppPid -Timeout 120 } catch {}
+$hold = $null
+try { $hold = [System.IO.File]::Open($Installer, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read) } catch {}
+$verified = $false
+if ($null -eq $hold) {
+  Write-UpdateLog 'refused: the installer is missing or could not be opened'
+} else {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $actual = -join ($sha.ComputeHash($hold) | ForEach-Object { $_.ToString('x2') })
+  $sha.Dispose()
+  if ($Sha256 -and ($actual -eq $Sha256.ToLowerInvariant())) {
+    $verified = $true
+  } else {
+    Write-UpdateLog ('refused: the installer changed after verification (sha256 ' + $actual + ')')
+  }
+}
+if ($verified) {
+  Write-UpdateLog 'verified; installing'
+  $proc = $null
+  if ($Mode -eq 'msi') {
+    $proc = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList @('/i', ('"' + $Installer + '"'), '/qn', '/norestart') -Wait -PassThru
+  } else {
+    $proc = Start-Process -FilePath $Installer -ArgumentList '/S' -Wait -PassThru
+  }
+  if ($null -eq $proc) {
+    Write-UpdateLog 'failed: the installer did not start (permission refused?)'
+  } elseif ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 3010) {
+    Write-UpdateLog ('installed (exit code ' + $proc.ExitCode + ')')
+  } else {
+    Write-UpdateLog ('failed: installer exit code ' + $proc.ExitCode)
+  }
+}
+if ($null -ne $hold) { $hold.Dispose() }
 for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $Installer); $i++) {
   Remove-Item -LiteralPath $Installer -Force
   if (Test-Path -LiteralPath $Installer) { Start-Sleep -Milliseconds 500 }
@@ -564,54 +608,131 @@ if (Test-Path -LiteralPath $AppExe) {
 Remove-Item -LiteralPath $PSCommandPath -Force
 "#;
 
-/// macOS: wait for Kai, mount the `.dmg`, swap the running `.app` bundle for
-/// the new one (rolled back on failure), unmount, delete the `.dmg`, reopen.
-/// Positional args: `$1` Kai pid, `$2` dmg, `$3` current `.app` bundle.
+/// macOS: wait for Kai, check the `.dmg` against the digest Kai verified, mount
+/// it, swap the running `.app` bundle for the new one (rolled back on failure),
+/// unmount, delete the `.dmg`, reopen. The outcome goes to `$5`.
+/// Positional args: `$1` Kai pid, `$2` dmg, `$3` current `.app` bundle,
+/// `$4` verified SHA-256 (hex), `$5` log file.
 #[cfg(target_os = "macos")]
-const MACOS_INSTALL_SCRIPT: &str = r#"APP_PID="$1"; DMG="$2"; BUNDLE="$3"
+const MACOS_INSTALL_SCRIPT: &str = r#"APP_PID="$1"; DMG="$2"; BUNDLE="$3"; SHA="$4"; LOG="$5"
+log() { [ -n "$LOG" ] && printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
 i=0
 while kill -0 "$APP_PID" 2>/dev/null && [ "$i" -lt 240 ]; do sleep 0.5; i=$((i+1)); done
+ACTUAL="$(shasum -a 256 "$DMG" 2>/dev/null | cut -d ' ' -f 1)"
+if [ -z "$SHA" ] || [ "$ACTUAL" != "$SHA" ]; then
+  log "refused: the disk image changed after verification (sha256 $ACTUAL)"
+  rm -f "$DMG"
+  open "$BUNDLE"
+  exit 1
+fi
+log "verified; installing"
+STATUS="failed: the disk image could not be mounted"
 MNT="$(mktemp -d "${TMPDIR:-/tmp}/kai-update-mnt.XXXXXX")"
 if hdiutil attach -nobrowse -noautoopen -readonly -mountpoint "$MNT" "$DMG" >/dev/null 2>&1; then
+  STATUS="failed: the disk image holds no app, or copying it failed"
   SRC="$(find "$MNT" -maxdepth 1 -name '*.app' -print | head -n 1)"
   if [ -n "$SRC" ] && ditto "$SRC" "$BUNDLE.kai-new"; then
     xattr -dr com.apple.quarantine "$BUNDLE.kai-new" 2>/dev/null
+    STATUS="failed: the installed app could not be replaced (kept as it was)"
     if mv "$BUNDLE" "$BUNDLE.kai-old"; then
-      if mv "$BUNDLE.kai-new" "$BUNDLE"; then rm -rf "$BUNDLE.kai-old"
+      if mv "$BUNDLE.kai-new" "$BUNDLE"; then rm -rf "$BUNDLE.kai-old"; STATUS="installed"
       else mv "$BUNDLE.kai-old" "$BUNDLE"; rm -rf "$BUNDLE.kai-new"; fi
     else rm -rf "$BUNDLE.kai-new"; fi
   else rm -rf "$BUNDLE.kai-new"; fi
   hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet
 fi
+log "$STATUS"
 rmdir "$MNT" 2>/dev/null
 rm -f "$DMG"
 open "$BUNDLE"
 "#;
 
 /// Linux `.deb`: wait for Kai, install through polkit (`pkexec`, one GUI
-/// password prompt), delete the package, reopen Kai.
-/// Positional args: `$1` Kai pid, `$2` deb, `$3` Kai executable.
+/// password prompt), delete the package, reopen Kai. The outcome goes to `$5`.
+/// Positional args: `$1` Kai pid, `$2` deb, `$3` Kai executable,
+/// `$4` verified SHA-256 (hex), `$5` log file.
+///
+/// The install runs as root, so root first copies the package into a fresh
+/// directory only root can write, checks the COPY against the digest Kai
+/// verified and installs that copy: after the check, nothing a user process
+/// can change is read by the root step (exit 3 = refused).
 #[cfg(all(unix, not(target_os = "macos")))]
-const LINUX_DEB_INSTALL_SCRIPT: &str = r#"APP_PID="$1"; PKG="$2"; APP="$3"
+pub const LINUX_DEB_INSTALL_SCRIPT: &str = r#"APP_PID="$1"; PKG="$2"; APP="$3"; SHA="$4"; LOG="$5"
+log() { [ -n "$LOG" ] && printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
 i=0
 while kill -0 "$APP_PID" 2>/dev/null && [ "$i" -lt 240 ]; do sleep 0.5; i=$((i+1)); done
-pkexec sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y "$1" || dpkg -i "$1"' kai-update "$PKG"
+pkexec sh -c '
+d="$(mktemp -d)" || exit 4
+if [ -n "$2" ] && cp -- "$1" "$d/kai-update.deb" && [ "$(sha256sum "$d/kai-update.deb" | cut -d " " -f 1)" = "$2" ]; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y "$d/kai-update.deb" || dpkg -i "$d/kai-update.deb"
+  r=$?
+else
+  r=3
+fi
+rm -rf "$d"
+exit $r' kai-update "$PKG" "$SHA"
+CODE=$?
+case "$CODE" in
+  0) log "installed" ;;
+  3) log "refused: the package changed after verification" ;;
+  126|127) log "failed: administrator permission was refused or pkexec is unavailable (exit $CODE)" ;;
+  *) log "failed: the package manager reported exit code $CODE" ;;
+esac
 rm -f "$PKG"
 nohup "$APP" >/dev/null 2>&1 &
 "#;
 
-/// Linux AppImage: wait for Kai, replace the running AppImage file in place,
-/// reopen it. The downloaded file is moved over the old one (nothing left to
-/// delete) and removed if the move fails.
-/// Positional args: `$1` Kai pid, `$2` new AppImage, `$3` current AppImage.
+/// Linux AppImage: wait for Kai, check the new AppImage against the digest Kai
+/// verified, replace the running AppImage file in place, reopen it. The
+/// downloaded file is moved over the old one (nothing left to delete) and
+/// removed if the check or the move fails. The outcome goes to `$5`.
+/// Positional args: `$1` Kai pid, `$2` new AppImage, `$3` current AppImage,
+/// `$4` verified SHA-256 (hex), `$5` log file.
 #[cfg(all(unix, not(target_os = "macos")))]
-const LINUX_APPIMAGE_INSTALL_SCRIPT: &str = r#"APP_PID="$1"; NEW="$2"; TARGET="$3"
+pub const LINUX_APPIMAGE_INSTALL_SCRIPT: &str = r#"APP_PID="$1"; NEW="$2"; TARGET="$3"; SHA="$4"; LOG="$5"
+log() { [ -n "$LOG" ] && printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
 i=0
 while kill -0 "$APP_PID" 2>/dev/null && [ "$i" -lt 240 ]; do sleep 0.5; i=$((i+1)); done
-chmod +x "$NEW"
-mv -f "$NEW" "$TARGET" || rm -f "$NEW"
+ACTUAL="$(sha256sum "$NEW" 2>/dev/null | cut -d ' ' -f 1)"
+if [ -z "$SHA" ] || [ "$ACTUAL" != "$SHA" ]; then
+  log "refused: the AppImage changed after verification (sha256 $ACTUAL)"
+  rm -f "$NEW"
+elif chmod +x "$NEW" && mv -f "$NEW" "$TARGET"; then
+  log "installed"
+else
+  rm -f "$NEW"
+  log "failed: the running AppImage could not be replaced"
+fi
 nohup "$TARGET" >/dev/null 2>&1 &
 "#;
+
+/// Where the install helper writes what happened (`verified; installing`,
+/// `installed`, `refused: ...`, `failed: ...`), one line per step. Kai writes
+/// the first line before it starts the helper; the next update replaces the
+/// file. Not swept with the installers (no `kai-update-` prefix).
+pub fn update_helper_log_path() -> PathBuf {
+    update_download_dir().join("update-helper.log")
+}
+
+/// Starts a fresh helper log naming the installer about to run.
+#[cfg_attr(not(feature = "tauri"), allow(dead_code))]
+fn begin_helper_log(log: &Path, installer: &Path, sha256_hex: &str) {
+    let name = installer
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = std::fs::write(
+        log,
+        format!(
+            "unix:{secs} Kai {} verified {name} (sha256 {sha256_hex}); starting the install helper\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
+}
 
 /// True when a file can be created in `dir` (the swap/replace would work).
 pub fn dir_is_writable(dir: &Path) -> bool {
@@ -668,11 +789,25 @@ pub fn install_hint(
 /// exited and reopen `current_exe`. `None` means no unattended path exists
 /// here (unsupported package type, no `pkexec`, read-only install dir, dev
 /// build outside a bundle…) and the caller falls back to the manual flow.
+///
+/// `sha256_hex` is the digest Kai verified the installer against (lowercase
+/// hex): the helper checks the file against it once more immediately before it
+/// installs, and refuses anything else. `log` receives the outcome.
 pub fn prepare_unattended_install(
     installer: &Path,
     app_pid: u32,
     current_exe: &Path,
+    sha256_hex: &str,
+    log: &Path,
 ) -> Option<InstallHelper> {
+    if sha256_hex.len() != 64
+        || !sha256_hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let log_s = log.to_str()?.to_string();
     let ext = installer
         .extension()
         .and_then(|e| e.to_str())
@@ -712,6 +847,10 @@ pub fn prepare_unattended_install(
                 exe_s.as_str(),
                 "-Mode",
                 mode,
+                "-Sha256",
+                sha256_hex,
+                "-Log",
+                log_s.as_str(),
             ]
             .iter()
             .map(|s| s.to_string())
@@ -737,6 +876,8 @@ pub fn prepare_unattended_install(
                 pid,
                 installer_s,
                 bundle.to_str()?.to_string(),
+                sha256_hex.to_string(),
+                log_s,
             ],
         });
     }
@@ -770,6 +911,8 @@ pub fn prepare_unattended_install(
                 pid,
                 installer_s,
                 target,
+                sha256_hex.to_string(),
+                log_s,
             ],
         });
     }
@@ -847,12 +990,33 @@ pub fn get_update_arch_cmd() -> String {
 /// unattended path exists, the installer is opened for the user instead
 /// (UAC / Gatekeeper / polkit prompts still apply) and Kai keeps running
 /// where the OS allows it; those leftovers are swept on the next start.
+///
+/// Running-work protection (REL2-02): when the launch ends Kai (see
+/// [`update_launch_quits_app`]), every terminal session in every window ends
+/// with it. The launch is then refused with [`TerminalError::WorkAtRisk`],
+/// before anything is started, unless `acknowledged` (the sessions the user
+/// agreed to end) covers all the work at risk right now; the page asks and
+/// tries again. Only one launch runs at a time, and none once Kai is closing.
+/// None of this replaces or weakens the installer verification above.
 #[cfg(feature = "tauri")]
 #[tauri::command]
 pub fn launch_update_installer_cmd(
     app: AppHandle,
+    pty: tauri::State<'_, crate::pty::PtyManager>,
+    lifecycle: tauri::State<'_, crate::running_work::Lifecycle>,
     path: String,
+    acknowledged: Option<Vec<String>>,
 ) -> Result<UpdateLaunchResult, TerminalError> {
+    if lifecycle.shutdown.is_claimed() {
+        return Err(TerminalError::IoError(
+            "Kai is closing, so the update was not started.".to_string(),
+        ));
+    }
+    let Some(launch) = lifecycle.update.try_begin() else {
+        return Err(TerminalError::IoError(
+            "An update is already being installed.".to_string(),
+        ));
+    };
     let p = Path::new(&path);
     if !is_update_download_path(p) || !p.is_file() {
         return Err(TerminalError::IoError(
@@ -860,13 +1024,33 @@ pub fn launch_update_installer_cmd(
         ));
     }
     // Never run an installer this session did not download and verify.
-    ensure_installer_verified(p)?;
+    let digest = ensure_installer_verified(p)?;
+    let digest_hex = update_verify::digest_hex(&digest);
+    let helper_log = update_helper_log_path();
 
     let current_exe = std::env::current_exe()
         .map_err(|e| TerminalError::IoError(format!("Failed to locate the running app: {e}")))?;
-    if let Some(helper) = prepare_unattended_install(p, std::process::id(), &current_exe) {
+    let helper = prepare_unattended_install(
+        p,
+        std::process::id(),
+        &current_exe,
+        &digest_hex,
+        &helper_log,
+    );
+    if update_launch_quits_app(helper.is_some(), cfg!(windows)) {
+        let report = pty.work_report(None);
+        if let crate::running_work::Verdict::Confirm(report) =
+            crate::running_work::decide(report, acknowledged.as_deref())
+        {
+            // Nothing was started; dropping `launch` lets the confirmed retry through.
+            return Err(TerminalError::WorkAtRisk(report));
+        }
+    }
+    if let Some(helper) = helper {
+        begin_helper_log(&helper_log, p, &digest_hex);
         spawn_install_helper(&helper)
             .map_err(|e| TerminalError::IoError(format!("Failed to start the installer: {e}")))?;
+        launch.keep();
         schedule_app_exit(app);
         return Ok(UpdateLaunchResult {
             message: "Installing the update in the background. Kai will restart by itself."
@@ -874,14 +1058,28 @@ pub fn launch_update_installer_cmd(
             unattended: true,
         });
     }
-    open_installer_manually(app, p)
+    open_installer_manually(app, p, launch)
+}
+
+/// Whether launching an update ends Kai, and with it every terminal session:
+/// the unattended helper always does (it waits for Kai to exit), and so does
+/// the manual fallback on Windows, where an installer cannot replace a running
+/// Kai. Elsewhere the manual fallback only opens the installer and Kai keeps
+/// running.
+pub fn update_launch_quits_app(unattended: bool, windows: bool) -> bool {
+    unattended || windows
 }
 
 /// Fallback when no unattended install is possible: hand the installer to the
-/// OS and tell the user the remaining step.
+/// OS and tell the user the remaining step. `launch` is held for good when
+/// this quits Kai (Windows), and released otherwise.
 #[cfg(feature = "tauri")]
 #[allow(unused_variables)]
-fn open_installer_manually(app: AppHandle, p: &Path) -> Result<UpdateLaunchResult, TerminalError> {
+fn open_installer_manually(
+    app: AppHandle,
+    p: &Path,
+    launch: crate::running_work::ExclusiveGuard<'_>,
+) -> Result<UpdateLaunchResult, TerminalError> {
     let path = p.to_string_lossy().to_string();
     let ext = p
         .extension()
@@ -902,6 +1100,7 @@ fn open_installer_manually(app: AppHandle, p: &Path) -> Result<UpdateLaunchResul
                 .map_err(|e| TerminalError::IoError(format!("Failed to launch installer: {e}")))?;
         }
         // The interactive installer cannot overwrite a running Kai.
+        launch.keep();
         schedule_app_exit(app);
         return Ok(UpdateLaunchResult {
             message:
@@ -1085,12 +1284,25 @@ mod tests {
     }
 
     #[test]
+    fn an_update_that_quits_kai_is_the_one_that_needs_running_work_protected() {
+        // The unattended helper waits for Kai to exit, on every OS.
+        assert!(update_launch_quits_app(true, false));
+        assert!(update_launch_quits_app(true, true));
+        // The manual fallback quits Kai on Windows only (the installer cannot replace it).
+        assert!(update_launch_quits_app(false, true));
+        // macOS/Linux manual fallback: Kai keeps running, nothing to protect.
+        assert!(!update_launch_quits_app(false, false));
+    }
+
+    #[test]
     fn unattended_install_refuses_unsupported_files() {
         let _env = crate::test_support::lock_test_env();
         let exe = std::env::current_exe().unwrap();
         // Not an installer type on any OS: always falls back to manual.
+        let log = std::env::temp_dir().join("kai-update-test-helper.log");
+        let digest = "0".repeat(64);
         assert_eq!(
-            prepare_unattended_install(Path::new("payload.sh"), 1, &exe),
+            prepare_unattended_install(Path::new("payload.sh"), 1, &exe, &digest, &log),
             None
         );
     }
@@ -1130,5 +1342,325 @@ mod tests {
         assert_eq!(cleanup_stale_update_downloads(u64::MAX), 0);
         assert!(fresh.exists());
         let _ = std::fs::remove_file(&fresh);
+    }
+
+    /// A fresh, empty folder for one helper test.
+    fn helper_test_dir(tag: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("kai-helper-test-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// SHA-256 by the OS's own tool (an independent implementation; these tests also
+    /// run without the `tauri` feature, where `update_verify` is compiled out).
+    fn sha256_hex_of_file(path: &Path) -> String {
+        #[cfg(windows)]
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLowerInvariant()",
+                path.display().to_string().replace('\'', "''")
+            ))
+            .output()
+            .unwrap();
+        #[cfg(unix)]
+        let out = std::process::Command::new("sha256sum")
+            .arg(path)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let hex = text.split_whitespace().next().unwrap_or("").to_string();
+        assert_eq!(hex.len(), 64, "no digest for {}: {text}", path.display());
+        hex
+    }
+
+    /// The pid of a process that has already exited: the helper's wait returns at once.
+    fn exited_pid() -> u32 {
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "exit 0"])
+            .spawn()
+            .unwrap();
+        #[cfg(unix)]
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    #[test]
+    fn the_helper_is_only_built_with_a_well_formed_verified_digest() {
+        let _env = crate::test_support::lock_test_env();
+        let exe = std::env::current_exe().unwrap();
+        let log = std::env::temp_dir().join("kai-update-test-helper.log");
+        let installer = Path::new("kai_9.9.9_x64-setup.exe");
+        for bad in ["", "abc", &"g".repeat(64), &"A".repeat(64), &"0".repeat(63)] {
+            assert_eq!(
+                prepare_unattended_install(installer, 1, &exe, bad, &log),
+                None,
+                "digest {bad:?} must not produce a helper"
+            );
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_windows_helper_hands_the_digest_and_log_to_the_script() {
+        let _env = crate::test_support::lock_test_env();
+        let exe = std::env::current_exe().unwrap();
+        let dir = helper_test_dir("args");
+        let log = dir.join("update-helper.log");
+        let digest = "ab".repeat(32);
+        let helper = prepare_unattended_install(
+            &dir.join("kai_9.9.9_x64-setup.exe"),
+            1,
+            &exe,
+            &digest,
+            &log,
+        )
+        .expect("an .exe installer has an unattended path on Windows");
+        let at = |flag: &str| helper.args.iter().position(|a| a == flag).unwrap();
+        assert_eq!(helper.args[at("-Sha256") + 1], digest);
+        assert_eq!(helper.args[at("-Log") + 1], log.to_str().unwrap());
+        // The script was written next to the downloads; remove it.
+        let _ = std::fs::remove_file(&helper.args[at("-File") + 1]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Runs the real Windows install helper on a stand-in installer: a copy of
+    /// `hostname.exe`, which refuses `/S` with exit code 1 and changes nothing.
+    #[cfg(target_os = "windows")]
+    fn run_windows_helper(dir: &Path, installer: &Path, sha256: &str) -> String {
+        let script = dir.join("helper.ps1");
+        let log = dir.join("update-helper.log");
+        std::fs::write(&script, WINDOWS_INSTALL_SCRIPT).unwrap();
+        let status = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script)
+            .args(["-AppPid", &exited_pid().to_string(), "-Installer"])
+            .arg(installer)
+            .arg("-AppExe")
+            .arg(dir.join("no-such-kai.exe")) // nothing is reopened
+            .args(["-Mode", "exe", "-Sha256", sha256, "-Log"])
+            .arg(&log)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::read_to_string(&log).unwrap_or_default()
+    }
+
+    #[cfg(target_os = "windows")]
+    fn stand_in_installer(dir: &Path) -> PathBuf {
+        let installer = dir.join("kai-update-kai_9.9.9_x64-setup.exe");
+        let system = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        std::fs::copy(system.join("System32").join("hostname.exe"), &installer).unwrap();
+        installer
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_windows_helper_runs_an_installer_that_still_matches_and_logs_its_exit_code() {
+        let _env = crate::test_support::lock_test_env();
+        let dir = helper_test_dir("win-ok");
+        let installer = stand_in_installer(&dir);
+        let digest = sha256_hex_of_file(&installer);
+
+        let log = run_windows_helper(&dir, &installer, &digest);
+
+        assert!(log.contains("verified; installing"), "{log}");
+        // The stand-in ran (hostname.exe rejects /S): a failed install is reported, not hidden.
+        assert!(log.contains("failed: installer exit code 1"), "{log}");
+        assert!(!installer.exists(), "the installer is deleted afterwards");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_windows_helper_refuses_an_installer_changed_after_verification() {
+        let _env = crate::test_support::lock_test_env();
+        let dir = helper_test_dir("win-swap");
+        let installer = stand_in_installer(&dir);
+        let digest = sha256_hex_of_file(&installer);
+        // Swapped while Kai was shutting down (between the launch gate and the helper).
+        std::fs::write(&installer, b"something else").unwrap();
+
+        let log = run_windows_helper(&dir, &installer, &digest);
+
+        assert!(
+            log.contains("refused: the installer changed after verification"),
+            "{log}"
+        );
+        assert!(!log.contains("installing"), "nothing ran: {log}");
+        assert!(!log.contains("exit code"), "nothing ran: {log}");
+        assert!(!installer.exists(), "the changed file is deleted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_windows_helper_refuses_a_missing_installer() {
+        let _env = crate::test_support::lock_test_env();
+        let dir = helper_test_dir("win-missing");
+        let log = run_windows_helper(&dir, &dir.join("gone.exe"), &"0".repeat(64));
+        assert!(log.contains("refused: the installer is missing"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fake `pkexec` (runs its command as this user), `apt-get` and `dpkg` (record
+    /// the file they were given and its hash): the real deb helper, no root.
+    #[cfg(target_os = "linux")]
+    fn run_deb_helper(dir: &Path, pkg: &Path, sha256: &str, apt_exit: i32) -> (String, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let record = dir.join("apt-record");
+        let tools = [
+            ("pkexec", "#!/bin/sh\nexec \"$@\"\n".to_string()),
+            (
+                "apt-get",
+                format!(
+                    "#!/bin/sh\nfor a; do f=\"$a\"; done\nprintf '%s %s\\n' \"$f\" \"$(sha256sum \"$f\" | cut -d ' ' -f 1)\" >> '{}'\nexit {apt_exit}\n",
+                    record.display()
+                ),
+            ),
+            ("dpkg", "#!/bin/sh\nexit 1\n".to_string()),
+        ];
+        for (name, body) in tools {
+            let path = bin.join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let log = dir.join("update-helper.log");
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let status = std::process::Command::new("sh")
+            .args(["-c", LINUX_DEB_INSTALL_SCRIPT, "kai-update"])
+            .arg(exited_pid().to_string())
+            .arg(pkg)
+            .arg("/bin/true")
+            .arg(sha256)
+            .arg(&log)
+            .env("PATH", path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        (
+            std::fs::read_to_string(&log).unwrap_or_default(),
+            std::fs::read_to_string(&record).unwrap_or_default(),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_deb_helper_installs_a_checked_copy_the_user_cannot_change() {
+        let _env = crate::test_support::lock_test_env();
+        let dir = helper_test_dir("deb-ok");
+        let pkg = dir.join("kai-update-kai_9.9.9_amd64.deb");
+        std::fs::write(&pkg, b"genuine package").unwrap();
+        let digest = sha256_hex_of_file(&pkg);
+
+        let (log, record) = run_deb_helper(&dir, &pkg, &digest, 0);
+
+        assert!(log.contains("installed"), "{log}");
+        let (installed, hash) = record.trim().split_once(' ').expect("apt-get ran");
+        assert_ne!(
+            Path::new(installed),
+            pkg.as_path(),
+            "the package manager gets the private copy, not the user's file"
+        );
+        assert!(installed.ends_with("/kai-update.deb"), "{installed}");
+        assert_eq!(hash, digest, "the installed bytes are the verified bytes");
+        assert!(!pkg.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_deb_helper_refuses_a_package_changed_after_verification() {
+        let _env = crate::test_support::lock_test_env();
+        let dir = helper_test_dir("deb-swap");
+        let pkg = dir.join("kai-update-kai_9.9.9_amd64.deb");
+        std::fs::write(&pkg, b"genuine package").unwrap();
+        let digest = sha256_hex_of_file(&pkg);
+        std::fs::write(&pkg, b"swapped package").unwrap();
+
+        let (log, record) = run_deb_helper(&dir, &pkg, &digest, 0);
+
+        assert!(log.contains("refused: the package changed"), "{log}");
+        assert!(record.is_empty(), "the package manager never ran: {record}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_deb_helper_reports_a_failed_install() {
+        let _env = crate::test_support::lock_test_env();
+        let dir = helper_test_dir("deb-fail");
+        let pkg = dir.join("kai-update-kai_9.9.9_amd64.deb");
+        std::fs::write(&pkg, b"genuine package").unwrap();
+        let digest = sha256_hex_of_file(&pkg);
+
+        let (log, _) = run_deb_helper(&dir, &pkg, &digest, 100);
+
+        // apt-get failed, then the dpkg fallback failed (exit 1).
+        assert!(
+            log.contains("failed: the package manager reported exit code 1"),
+            "{log}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_appimage_helper_replaces_only_with_the_verified_file() {
+        let _env = crate::test_support::lock_test_env();
+        for (tag, tamper) in [("appimage-ok", false), ("appimage-swap", true)] {
+            let dir = helper_test_dir(tag);
+            let target = dir.join("kai.AppImage");
+            let new = dir.join("kai-update-kai_9.9.9_amd64.AppImage");
+            std::fs::write(&target, b"old version").unwrap();
+            std::fs::write(&new, b"#!/bin/sh\nexit 0\n").unwrap();
+            let digest = sha256_hex_of_file(&new);
+            if tamper {
+                std::fs::write(&new, b"#!/bin/sh\necho swapped\n").unwrap();
+            }
+            let log = dir.join("update-helper.log");
+            let status = std::process::Command::new("sh")
+                .args(["-c", LINUX_APPIMAGE_INSTALL_SCRIPT, "kai-update"])
+                .arg(exited_pid().to_string())
+                .arg(&new)
+                .arg(&target)
+                .arg(&digest)
+                .arg(&log)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let log = std::fs::read_to_string(&log).unwrap_or_default();
+            let now = std::fs::read(&target).unwrap();
+            if tamper {
+                assert!(log.contains("refused"), "{log}");
+                assert_eq!(now, b"old version", "the running AppImage is kept");
+            } else {
+                assert!(log.contains("installed"), "{log}");
+                assert_eq!(now, b"#!/bin/sh\nexit 0\n");
+            }
+            assert!(!new.exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

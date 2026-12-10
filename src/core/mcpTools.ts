@@ -1,4 +1,3 @@
-import path from "path";
 import type {
   IndexedDependency,
   IndexedSymbol,
@@ -19,7 +18,7 @@ import {
   type RankedFile,
 } from "./retrieval";
 import { estimateTokens, loadModelTokenizer } from "./tokenCounter";
-import { indexProject, isSensitiveFile, targetIsSensitive, toPosixRel } from "./indexer";
+import { indexProject, toPosixRel } from "./indexer";
 import { detectInstalledLspServersCached } from "./lspBridge";
 import {
   getValidatedFreshness,
@@ -30,7 +29,7 @@ import {
   type RefreshOutcome,
 } from "./codeModeWorkflow";
 import { getReverseImports } from "./indexDerived";
-import { isWithinProjectBoundary, resolveCanonicalPath } from "./registry";
+import { checkRequestedPath, redactSecrets } from "./securityPolicy";
 import {
   clipChars,
   clipEscapedBytes,
@@ -168,55 +167,32 @@ function changeDetails(index: ProjectIndex): Array<Record<string, string>> {
 type PathCheck = { ok: true; rel: string } | { ok: false; message: string };
 
 /**
- * Validate a project-relative path argument: no traversal, absolute or UNC
- * forms, null bytes or sensitive names, and the resolved location must stay
- * inside the project root.
+ * Validate a project-relative path argument with the shared security policy
+ * (`checkRequestedPath`): no traversal, absolute or UNC forms or null bytes; the path as
+ * written and the place it resolves to must stay inside the project root and must not be
+ * a credential file or lie in an excluded, hidden or credential folder. A link inside the
+ * project that points at a credential file (`notes.txt -> .env`, SEC-05) or into an
+ * excluded folder (`docs -> .git`, SEC2-02) is refused like its target.
  */
 function checkRelativePath(raw: string, canonicalRoot: string): PathCheck {
-  const rawRel = raw.trim().slice(0, 1024);
-  // Normalize Windows separators so `src\a.ts` resolves like `src/a.ts`.
-  const rel = rawRel.replace(/\\/g, "/");
-  const isWindowsAbsolute = /^[a-zA-Z]:\//.test(rel) || rel.startsWith("//");
-  if (
-    !rel ||
-    rel.includes("\0") ||
-    rawRel.includes("\0") ||
-    rel.split("/").includes("..") ||
-    path.isAbsolute(rel) ||
-    path.isAbsolute(rawRel) ||
-    isWindowsAbsolute
-  ) {
-    return { ok: false, message: "Invalid filePath" };
+  const shown = clipChars(raw.trim().slice(0, 1024).replace(/\\/g, "/"), 200);
+  // A path with nothing behind it passes here (its lexical form is already confined to
+  // the root): it is then reported as not in the index, or as stale when the index still
+  // lists a file that has since been deleted. Nothing is ever read from it.
+  const checked = checkRequestedPath(raw, canonicalRoot, { allowMissing: true });
+  if (checked.ok) return { ok: true, rel: checked.rel };
+  switch (checked.reason) {
+    case "invalid":
+      return { ok: false, message: "Invalid filePath" };
+    case "outside_root":
+      return { ok: false, message: `File path escapes project boundary: ${shown}` };
+    case "unresolvable":
+      // Nothing there (or it cannot be inspected): never read, reported like any
+      // path that is not in the index.
+      return { ok: false, message: `File not found in index: ${shown}` };
+    default:
+      return { ok: false, message: `Access denied: sensitive or excluded file: ${shown}` };
   }
-  // Never expose sensitive files (credentials, private keys, environment files)
-  if (isSensitiveFile(rel) || isSensitiveFile(rawRel) || isSensitiveFile(path.basename(rel))) {
-    return {
-      ok: false,
-      message: `Access denied: sensitive or excluded file: ${clipChars(rel, 200)}`,
-    };
-  }
-  // Confine the file path to the authorized canonical project boundary
-  let canonicalFile: string;
-  try {
-    canonicalFile = resolveCanonicalPath(path.join(canonicalRoot, rel));
-  } catch {
-    return { ok: false, message: `File not found in index: ${clipChars(rel, 200)}` };
-  }
-  if (!isWithinProjectBoundary(canonicalFile, canonicalRoot)) {
-    return {
-      ok: false,
-      message: `File path escapes project boundary: ${clipChars(rel, 200)}`,
-    };
-  }
-  // A link inside the project that points at a credential file passes the name check above
-  // (`notes.txt -> .env`): judge what it resolves to as well (SEC-05).
-  if (targetIsSensitive(canonicalFile)) {
-    return {
-      ok: false,
-      message: `Access denied: sensitive or excluded file: ${clipChars(rel, 200)}`,
-    };
-  }
-  return { ok: true, rel };
 }
 
 function indexedFile(index: ProjectIndex, rel: string) {
@@ -233,7 +209,9 @@ function compactSymbol(s: IndexedSymbol, signatureChars = 160): Record<string, u
       column: s.location.column,
       ...(s.location.endLine !== undefined ? { endLine: s.location.endLine } : {}),
     },
-    ...(s.signature ? { signature: clipChars(s.signature, signatureChars) } : {}),
+    // Redacted again on the way out: a snapshot written before signatures were redacted
+    // at extraction may still be served until its next refresh (SEC2-03).
+    ...(s.signature ? { signature: clipChars(redactSecrets(s.signature), signatureChars) } : {}),
     isExported: s.isExported,
     ...(s.container ? { container: s.container } : {}),
   };
@@ -243,7 +221,7 @@ function compactDependency(d: IndexedDependency, includeSource = false): Record<
   const MAX_SYMBOLS = 20;
   return {
     ...(includeSource ? { sourceFile: d.sourceFile } : {}),
-    targetSpecifier: clipChars(d.targetSpecifier, 200),
+    targetSpecifier: clipChars(redactSecrets(d.targetSpecifier), 200),
     ...(typeof d.resolvedPath === "string" ? { resolvedPath: d.resolvedPath } : {}),
     ...(d.resolvedPaths && d.resolvedPaths.length > 1 ? { resolvedPaths: d.resolvedPaths } : {}),
     ...(d.reExportedNames && d.reExportedNames.length > 0 ? { reExport: true } : {}),
@@ -475,7 +453,8 @@ export function toolFindSymbol(ctx: ToolContext, args: Record<string, unknown>):
   const ordered = found
     .slice()
     .sort((a, b) => a.filePath.localeCompare(b.filePath) || a.location.line - b.location.line);
-  const items = sliceWindow(ordered, page).map(compactSymbol);
+  // Not `.map(compactSymbol)`: map's index would become the signature length.
+  const items = sliceWindow(ordered, page).map((s) => compactSymbol(s));
   const f = pageFields(ordered.length, page.offset, items.length);
   return {
     kind: "json",

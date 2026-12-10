@@ -52,15 +52,51 @@ describe("music picture-in-picture", () => {
     const main = JSON.parse(fs.readFileSync(path.join(dir, "default.json"), "utf-8"));
     expect(pip.windows).toEqual(["music-pip"]);
     expect(main.windows).not.toContain("music-pip");
-    // Dragging is the only window power it needs; it cannot close or minimize the app.
-    // Of the app's own commands it may call just the two it uses (tauriCapabilities.test.ts
-    // and src-tauri/tests/window_acl.rs prove it can call nothing else, e.g. create_pty).
+    // Dragging (and reading its scale for that) is the only window power it needs; it cannot
+    // close or minimize the app. It may listen for events but not emit any: what it sends
+    // goes through `music_pip_event`, which only accepts its own events (SEC2-08). Of the
+    // app's own commands it may call just those three (tauriCapabilities.test.ts and
+    // src-tauri/tests/window_acl.rs prove it can call nothing else, e.g. create_pty).
     expect(pip.permissions).toEqual([
-      "core:default",
+      "core:event:allow-listen",
+      "core:event:allow-unlisten",
       "core:window:allow-start-dragging",
+      "core:window:allow-scale-factor",
       "allow-close-music-pip",
       "allow-music-relay-url",
+      "allow-music-pip-event",
     ]);
+  });
+
+  it("sends its events through the backend's music-window route, never a raw emit (SEC2-08)", async () => {
+    vi.resetModules();
+    const invoke = vi.fn(async () => undefined);
+    const emit = vi.fn(async () => undefined);
+    vi.doMock("@tauri-apps/api/core", () => ({ invoke }));
+    vi.doMock("@tauri-apps/api/event", () => ({ emit, listen: vi.fn(async () => () => {}) }));
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    try {
+      const pip = await import("../services/musicPip");
+      await pip.emitPip(pip.PIP_EVENTS.state, { playing: true });
+      await pip.emitPip(pip.PIP_EVENTS.ready);
+      expect(invoke).toHaveBeenNthCalledWith(1, "music_pip_event", {
+        event: pip.PIP_EVENTS.state,
+        payload: { playing: true },
+      });
+      expect(invoke).toHaveBeenNthCalledWith(2, "music_pip_event", {
+        event: pip.PIP_EVENTS.ready,
+        payload: null,
+      });
+      expect(emit).not.toHaveBeenCalled();
+      // A refused route (the backend says no) is not an error for the caller.
+      invoke.mockRejectedValueOnce(new Error("not allowed"));
+      await expect(pip.emitPip(pip.PIP_EVENTS.command, {})).resolves.toBeUndefined();
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      vi.doUnmock("@tauri-apps/api/core");
+      vi.doUnmock("@tauri-apps/api/event");
+      vi.resetModules();
+    }
   });
 
   it("only a terminal window (never the music window) can end the app, and only the last one", () => {

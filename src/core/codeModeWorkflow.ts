@@ -1,4 +1,3 @@
-import fs from "fs";
 import path from "path";
 import { spawn, spawnSync } from "child_process";
 import { systemToolPath } from "./spawnSafety";
@@ -11,7 +10,8 @@ import type {
   TaskCategory,
 } from "./types";
 import { classifyTask } from "./classifier";
-import { detectStaleIndexEntries, indexProject, isSensitiveFile, toPosixRel } from "./indexer";
+import { detectStaleIndexEntries, indexProject, toPosixRel } from "./indexer";
+import { checkRequestedPath, safeErrorMessage } from "./securityPolicy";
 import {
   getProjectMeta,
   checkPersistenceConsistency,
@@ -502,30 +502,25 @@ export function resolveChangedFilesAgainstRoot(
       continue;
     }
     if (seen.has(clean)) continue;
-    if (isSensitiveFile(clean) || isSensitiveFile(clean.split("/").pop() || "")) {
+    // The shared policy decides (ARCH2-03). Hints only steer a graph refresh, so a path
+    // in an ordinary excluded folder is passed on (the refresh ignores it anyway); a
+    // credential file, anything under `.git`/`.ssh`/..., and anything that resolves
+    // outside the project or to such a file is refused, as written and as resolved.
+    const checked = checkRequestedPath(clean, canonicalRoot, { allowMissing: true });
+    if (!checked.ok && checked.reason === "sensitive") {
       rejected.push({ path: clean.slice(0, 120), reason: "sensitive or excluded file" });
       continue;
     }
     // Lexical boundary check first (covers created/deleted files that have
-    // no on-disk target to realpath). A realpath check follows for files
-    // that do exist, to catch symlink escapes.
+    // no on-disk target to realpath).
     const lexical = path.resolve(path.join(canonicalRoot, clean));
     if (!isWithinProjectBoundary(lexical, canonicalRoot)) {
       rejected.push({ path: clean.slice(0, 120), reason: "escapes project boundary" });
       continue;
     }
-    try {
-      const real = fs.realpathSync(path.join(canonicalRoot, clean));
-      if (!isWithinProjectBoundary(real, canonicalRoot)) {
-        rejected.push({ path: clean.slice(0, 120), reason: "symlink escapes project" });
-        continue;
-      }
-      if (isSensitiveFile(path.basename(real))) {
-        rejected.push({ path: clean.slice(0, 120), reason: "sensitive or excluded file" });
-        continue;
-      }
-    } catch {
-      // Missing on disk (created/deleted/renamed): lexical check above stands.
+    if (!checked.ok && checked.reason === "outside_root") {
+      rejected.push({ path: clean.slice(0, 120), reason: "symlink escapes project" });
+      continue;
     }
     seen.add(clean);
     accepted.push(clean);
@@ -895,13 +890,17 @@ export async function synchronizeGraphAfterChanges(
         warnings: mergedWarnings.length > 0 ? mergedWarnings : undefined,
       };
     } catch (err) {
-      markStaleGuarded(meta.id, baseGeneratedAt, `synchronization failed: ${String(err)}`);
+      markStaleGuarded(
+        meta.id,
+        baseGeneratedAt,
+        `synchronization failed: ${safeErrorMessage(err)}`
+      );
       return {
         codeValidation,
         graphScope: scope,
         graphResult: "failed",
         freshnessAfter: failureFreshness(meta.id),
-        message: `Graph synchronization failed (${String(err)}); code changes preserved, graph marked stale.`,
+        message: `Graph synchronization failed (${safeErrorMessage(err)}); code changes preserved, graph marked stale.`,
         rejectedFiles: rejectedFiles.length > 0 ? rejectedFiles : undefined,
         warnings: warnings.length > 0 ? warnings : undefined,
       };
@@ -1093,7 +1092,7 @@ export async function ensureFreshIndex(
       freshnessBefore,
       freshnessAfter,
       refreshOutcome: "refresh-failed",
-      warning: `Graph refresh failed (${String(err)}); using last-known index with bounded source-analysis fallback.`,
+      warning: `Graph refresh failed (${safeErrorMessage(err)}); using last-known index with bounded source-analysis fallback.`,
     };
   }
 }

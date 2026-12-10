@@ -1,10 +1,22 @@
 name: Release Packages
 
-# Builds installable bundles on native runners and publishes tagged releases.
+# Builds installable bundles on native runners, smoke-tests the real installers, and publishes
+# tagged releases. Release integrity (RELEASE_GUIDE.md, sections 1 and 4):
+# - Only a pushed tag v*.*.* publishes (job `publish`). A manual run builds, signs when asked
+#   and smoke-tests, but never publishes.
 # - Native runners only: no cross-compilation is treated as native testing.
-# - Quality gates (format, lint, typecheck, tests) must pass before any bundle.
-# - Build failures stop release publication (build -> publish dependency).
-# - Signing credentials come only from GitHub Actions secrets; none are committed.
+# - Quality gates (format, lint, typecheck, tests, a green CI run, the tag on the default
+#   branch) must pass before any bundle.
+# - Signing is REQUIRED for every tag build (KAI_REQUIRE_SIGNING). `preflight` decides it from
+#   the ref and checks every credential before an hour of builds; every signing step checks the
+#   requirement again on its own, so no path through the workflow ships an unsigned build from
+#   a tag. A missing or wrong credential names the secret, never its value.
+# - `publish` needs every other job: a failed gate, signature, notarization, installer smoke
+#   test or updater signature stops publication. It verifies the updater signatures
+#   independently, uploads into a draft and makes the release public only after checking it.
+#   A published release is never modified: a new build needs a new version.
+# - Least privilege: the workflow grants `contents: read`; `gate` may also read Actions runs;
+#   only `publish` writes (releases, attestations). Secrets reach only the steps that use them.
 
 on:
   push:
@@ -16,11 +28,19 @@ on:
         description: "Release version label used for artifact names (e.g. v0.1.0)"
         required: false
         default: "v0.1.0"
+      require_signing:
+        description: "Require signing and notarization, as a tag build does (tests the production signing path; nothing is published)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
-  contents: write
-  # Read the status of the CI runs for the tagged commit (see the first step of `gate`).
-  actions: read
+  contents: read
+
+# Two runs for the same ref never race each other to the same release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -35,11 +55,57 @@ env:
 
 jobs:
   # ------------------------------------------------------------------
+  # Signing preflight: is signing required, and is every credential
+  # present and well-formed? Fails in a minute instead of after the builds.
+  # ------------------------------------------------------------------
+  preflight:
+    name: Signing preflight (KAI_REQUIRE_SIGNING)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      require_signing: ${{ steps.check.outputs.require_signing }}
+    steps:
+      - name: Checkout the preflight check and the updater public key
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            scripts/release/signing-preflight.mjs
+            src-tauri/update-public-key.hex
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js v24 environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # Required on a tag (decided from GITHUB_REF inside the script, where no input or
+      # variable can switch it off) or when a manual run asks for it.
+      - name: Check signing credentials
+        id: check
+        env:
+          KAI_REQUIRE_SIGNING: ${{ inputs.require_signing && '1' || '' }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: node scripts/release/signing-preflight.mjs --scope all
+
+  # ------------------------------------------------------------------
   # Quality gate: must pass before any platform bundle is built.
   # ------------------------------------------------------------------
   gate:
     name: Quality gate (format, lint, typecheck, tests)
     runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      # Read the status of the CI runs for the tagged commit (first step).
+      actions: read
     steps:
       # This gate runs on Linux only. A failure that shows on Windows or macOS (the PTY tests,
       # the security regression subset, the dependency audit) is caught by the full CI run, so a
@@ -77,6 +143,25 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the next step checks the tagged commit is on the default branch.
+          fetch-depth: 0
+
+      # A release is built from reviewed code: the tagged commit must be on the default branch,
+      # not on a side branch that merely passed CI.
+      - name: Require the tagged commit to be on the default branch
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"; then
+            echo "$GITHUB_REF_NAME ($GITHUB_SHA) is on $DEFAULT_BRANCH."
+          else
+            echo "::error::$GITHUB_REF_NAME points at $GITHUB_SHA, which is not on $DEFAULT_BRANCH. Merge first, then tag the merged commit."
+            exit 1
+          fi
 
       - name: Setup Node.js v24 environment
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -174,13 +259,18 @@ jobs:
           if-no-files-found: error
 
   # ------------------------------------------------------------------
-  # Native platform bundles. Each entry runs on its own OS so the
-  # artifact is genuinely built and tested on that platform.
+  # Native platform bundles, signed (and notarized on macOS) on their own
+  # runner. Each entry runs on its own OS so the artifact is genuinely
+  # built on that platform.
   # ------------------------------------------------------------------
   build:
     name: Bundle (${{ matrix.target-name }})
-    needs: gate
+    needs: [gate, preflight]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      # 1 on every tag (also checked again inside each signing script) or when a manual run asked.
+      KAI_REQUIRE_SIGNING: ${{ (startsWith(github.ref, 'refs/tags/v') || needs.preflight.outputs.require_signing == 'true') && '1' || '0' }}
     strategy:
       fail-fast: true
       matrix:
@@ -203,14 +293,18 @@ jobs:
             target-name: windows-aarch64
             artifact-suffix: windows-aarch64
             bundles: nsis
+          # macOS: Tauri builds the .app only; scripts/release/macos-package.sh signs it,
+          # notarizes and staples it, and only then builds, signs and notarizes the .dmg from it.
           - os: macos-15
             target-name: macos-aarch64
             artifact-suffix: macos-aarch64
-            bundles: dmg,app
+            bundles: app
+            dmg-arch: aarch64
           - os: macos-15-intel
             target-name: macos-x86_64
             artifact-suffix: macos-x86_64
-            bundles: dmg,app
+            bundles: app
+            dmg-arch: x64
 
     steps:
       - name: Checkout repository
@@ -249,76 +343,38 @@ jobs:
       - name: Fetch Node.js for the bundle
         run: node scripts/fetch-node.mjs
 
-      - name: Build Tauri bundles (${{ matrix.bundles }})
-        id: tauri_build
-        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
-        # macOS DMG creation intermittently fails on GitHub runners with
-        # `hdiutil: couldn't eject "diskN" - Resource busy`. Let macOS fall
-        # through to the retry steps below; other platforms still fail fast.
-        continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Tauri updater signing key (optional; only from secrets, never committed).
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
-        with:
-          projectPath: .
-          args: --bundles ${{ matrix.bundles }} --config src-tauri/tauri.bundled-node.conf.json
-
-      - name: Release stale macOS disk images before retry
-        if: startsWith(matrix.os, 'macos') && steps.tauri_build.outcome == 'failure'
-        shell: bash
-        run: |
-          echo "DMG bundling failed; detaching leftover disk images and retrying."
-          hdiutil info || true
-          for dev in $(hdiutil info | awk '/^\/dev\/disk[0-9]+/ {print $1}' | sed 's/s[0-9]*$//' | sort -u); do
-            # Only touch images created by the bundler (rw.*.dmg / dmg.* volumes).
-            if hdiutil info | grep -A20 "$dev" | grep -qE 'rw\..*\.dmg|/Volumes/(dmg\.|kai)'; then
-              hdiutil detach "$dev" -force || true
-            fi
-          done
-          rm -f src-tauri/target/release/bundle/macos/rw.*.dmg
-          rm -rf src-tauri/target/release/bundle/dmg
-          sleep 10
-
-      - name: Retry Tauri bundles (macOS DMG flake)
-        id: tauri_retry
-        if: startsWith(matrix.os, 'macos') && steps.tauri_build.outcome == 'failure'
-        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
-        with:
-          projectPath: .
-          args: --bundles ${{ matrix.bundles }} --config src-tauri/tauri.bundled-node.conf.json
-
-      - name: Optional Windows Authenticode signing (only when secrets exist)
+      # Fails when signing is required and the certificate is missing; otherwise makes the
+      # bundler sign kai.exe, the NSIS installer and uninstaller and the MSI as it builds them.
+      - name: Prepare Windows Authenticode signing
         if: runner.os == 'Windows'
+        shell: pwsh
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        shell: pwsh
-        run: |
-          # Signing is intentionally minimal here: decode the PFX from secrets
-          # into a temp file, sign NSIS/MSI outputs, then delete the temp file.
-          # Without secrets this step skips and the build stays an unsigned test build.
-          if (-not $env:WINDOWS_CERTIFICATE) { Write-Host "No WINDOWS_CERTIFICATE secret; skipping signing (unsigned test build)."; exit 0 }
-          $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-          try {
-            $files = Get-ChildItem -Path src-tauri\target\release\bundle -Recurse -Include *.exe, *.msi -File
-            if (-not $files) { Write-Error "No Windows installer files found to sign."; exit 1 }
-            foreach ($f in $files) {
-              & signtool sign /f $pfx /p $env:WINDOWS_CERTIFICATE_PASSWORD /tr http://timestamp.digicert.com /td sha256 /fd sha256 $f.FullName
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-          } finally {
-            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
-          }
+        run: ./scripts/release/windows-sign.ps1 -Prepare
 
-      - name: Optional macOS codesign + notarize (only when secrets exist)
+      - name: Build Tauri bundles (${{ matrix.bundles }})
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        env:
+          # Read by scripts/release/windows-sign.ps1, which the bundler runs per file (Windows only).
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ runner.os == 'Windows' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
+        with:
+          projectPath: .
+          args: --bundles ${{ matrix.bundles }} --config ${{ env.KAI_TAURI_SIGN_CONFIG || 'src-tauri/tauri.bundled-node.conf.json' }}
+
+      - name: Verify Windows signatures
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/release/windows-sign.ps1 -Verify src-tauri/target/release/bundle
+
+      - name: Remove the Windows signing certificate
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: if ($env:KAI_SIGN_PFX) { Remove-Item -LiteralPath $env:KAI_SIGN_PFX -Force -ErrorAction SilentlyContinue }
+
+      - name: Sign, notarize and package (macOS)
         if: runner.os == 'macOS'
+        shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -326,39 +382,11 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        shell: bash
         run: |
           set -euo pipefail
-          if [ -z "${APPLE_CERTIFICATE:-}" ]; then
-            echo "No APPLE_CERTIFICATE secret; skipping signing (unsigned test build)."
-            exit 0
-          fi
-          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/apple.p12"
-          trap 'rm -f "$RUNNER_TEMP/apple.p12"' EXIT
-          security create-keychain -p temp-pwd build.kc || true
-          security import "$RUNNER_TEMP/apple.p12" -k build.kc -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          APP_BUNDLE=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name "*.app" | head -n 1)
-          DMG=$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name "*.dmg" | head -n 1)
-          test -n "${APP_BUNDLE:-}" || { echo "No .app bundle found"; exit 1; }
-          test -n "${DMG:-}" || { echo "No .dmg found"; exit 1; }
-          # The bundled Node.js runs a JIT, which the hardened runtime blocks unless
-          # the binary is signed with these entitlements. Sign it first (not --deep,
-          # which would re-sign it without them), then seal the app around it.
-          cat > "$RUNNER_TEMP/node.entitlements" <<'PLIST'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-          <key>com.apple.security.cs.allow-jit</key><true/>
-          <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
-          </dict></plist>
-          PLIST
-          NODE_BIN=$(find "$APP_BUNDLE" -type f -name node -path "*resources/node/*" | head -n 1)
-          if [ -n "${NODE_BIN:-}" ]; then
-            codesign --force --options runtime --entitlements "$RUNNER_TEMP/node.entitlements" --sign "$APPLE_SIGNING_IDENTITY" "$NODE_BIN"
-          fi
-          codesign --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$APP_BUNDLE"
-          xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
-          xcrun stapler staple "$DMG"
+          VERSION=$(node -p "require('./package.json').version")
+          bash scripts/release/macos-package.sh src-tauri/target/release/bundle/macos/kai.app \
+            src-tauri/target/release/bundle/dmg "$VERSION" "${{ matrix.dmg-arch }}"
 
       - name: Normalize bundle artifact names to lowercase
         shell: bash
@@ -404,6 +432,17 @@ jobs:
           esac
           echo "Artifact verification passed for ${{ matrix.target-name }}."
 
+      # The digests of exactly what is uploaded, in this job's log: the smoke tests and the
+      # signed SHA256SUMS can be traced back to this build.
+      - name: Record artifact checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          find src-tauri/target/release/bundle -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -print0 \
+            | sort -z | while IFS= read -r -d '' f; do
+              if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi
+            done
+
       - name: Upload workflow artifacts (version, OS, arch in name)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -422,28 +461,139 @@ jobs:
           if-no-files-found: error
 
   # ------------------------------------------------------------------
-  # Publish verified artifacts to GitHub Releases. Runs only when every
-  # gate + bundle job succeeded, so build failures stop publication.
+  # Installer smoke tests on the real artifacts (CI2-02): install, check
+  # signatures when required, launch until the window shows, uninstall.
+  # Every format of every platform; any failure blocks publication.
+  # ------------------------------------------------------------------
+  smoke:
+    name: Installer smoke test (${{ matrix.name }})
+    needs: [build, preflight]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      KAI_REQUIRE_SIGNING: ${{ (startsWith(github.ref, 'refs/tags/v') || needs.preflight.outputs.require_signing == 'true') && '1' || '0' }}
+    strategy:
+      # Every failure is reported, not only the first.
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Windows x64 NSIS", os: windows-latest, artifact: windows-x86_64, kind: windows, format: nsis, pattern: "*_x64-setup.exe" }
+          - { name: "Windows x64 MSI", os: windows-latest, artifact: windows-x86_64, kind: windows, format: msi, pattern: "*.msi" }
+          - { name: "Windows ARM64 NSIS", os: windows-11-arm, artifact: windows-aarch64, kind: windows, format: nsis, pattern: "*_arm64-setup.exe" }
+          - { name: "macOS Apple Silicon DMG", os: macos-15, artifact: macos-aarch64, kind: macos, format: dmg, pattern: "*_aarch64.dmg" }
+          - { name: "macOS Intel DMG", os: macos-15-intel, artifact: macos-x86_64, kind: macos, format: dmg, pattern: "*_x64.dmg" }
+          - { name: "Ubuntu 22.04 x64 deb", os: ubuntu-22.04, artifact: linux-x86_64, kind: linux, format: deb, image: "ubuntu:22.04", pattern: "*_amd64.deb" }
+          - { name: "Fedora 45 x64 rpm", os: ubuntu-22.04, artifact: linux-x86_64, kind: linux, format: rpm, image: "fedora:45", pattern: "*.x86_64.rpm" }
+          - { name: "Ubuntu 24.04 x64 AppImage", os: ubuntu-22.04, artifact: linux-x86_64, kind: linux, format: appimage, image: "ubuntu:24.04", pattern: "*_amd64.AppImage" }
+          - { name: "Ubuntu 22.04 ARM64 deb", os: ubuntu-24.04-arm, artifact: linux-aarch64, kind: linux, format: deb, image: "ubuntu:22.04", pattern: "*_arm64.deb" }
+          - { name: "Fedora 45 ARM64 rpm", os: ubuntu-24.04-arm, artifact: linux-aarch64, kind: linux, format: rpm, image: "fedora:45", pattern: "*.aarch64.rpm" }
+          - { name: "Ubuntu 24.04 ARM64 AppImage", os: ubuntu-24.04-arm, artifact: linux-aarch64, kind: linux, format: appimage, image: "ubuntu:24.04", pattern: "*_aarch64.AppImage" }
+    steps:
+      - name: Checkout the smoke tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            scripts/release
+            package.json
+          sparse-checkout-cone-mode: false
+
+      - name: Download the installers built for this platform
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kai-${{ github.ref_name || inputs.version }}-${{ matrix.artifact }}
+          path: artifacts
+
+      - name: Find the installer under test
+        id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+          files="$(find artifacts -type f -name '${{ matrix.pattern }}' | sort)"
+          count="$(printf '%s\n' "$files" | grep -c . || true)"
+          if [ "$count" -ne 1 ]; then
+            echo "::error::expected exactly one ${{ matrix.pattern }}, found $count:"; find artifacts -type f; exit 1
+          fi
+          echo "file=$files" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "testing $files"
+
+      - name: Smoke test (Linux, clean ${{ matrix.image }} container)
+        if: matrix.kind == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/artifacts:/artifacts:ro" -v "$PWD/scripts/release:/smoke:ro" "${{ matrix.image }}" \
+            bash /smoke/smoke-linux.sh "${{ matrix.format }}" "/${{ steps.find.outputs.file }}" "${{ steps.find.outputs.version }}"
+
+      - name: Smoke test (Windows)
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          $require = @{}
+          if ($env:KAI_REQUIRE_SIGNING -eq '1') { $require = @{ RequireSignature = $true } }
+          ./scripts/release/smoke-windows.ps1 -Format ${{ matrix.format }} -Installer "${{ steps.find.outputs.file }}" -Version "${{ steps.find.outputs.version }}" @require
+
+      - name: Smoke test (macOS)
+        if: matrix.kind == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          flag=""
+          [ "$KAI_REQUIRE_SIGNING" = "1" ] && flag="--require-signature"
+          bash scripts/release/smoke-macos.sh "${{ steps.find.outputs.file }}" "${{ steps.find.outputs.version }}" $flag
+
+  # ------------------------------------------------------------------
+  # Publish verified artifacts to GitHub Releases. Runs only when the
+  # preflight, gate, every bundle and every smoke test succeeded.
   # ------------------------------------------------------------------
   publish:
     name: Publish GitHub Release
-    needs: [gate, build]
+    needs: [preflight, gate, build, smoke]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    # Job permissions replace the workflow's, so contents: write is repeated. id-token and
+    timeout-minutes: 30
+    # Job permissions replace the workflow's. contents: write creates the release; id-token and
     # attestations let this job have GitHub sign build provenance for the release files.
     permissions:
       contents: write
       id-token: write
       attestations: write
+    env:
+      KAI_REQUIRE_SIGNING: "1"
     steps:
-      - name: Checkout the release signing helper and public key
+      - name: Checkout the release signing helpers and public key
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             scripts/sign-release-checksums.sh
+            scripts/release/verify-release-signing.sh
             src-tauri/update-public-key.hex
           sparse-checkout-cone-mode: false
+
+      # A published release is final: users and installed apps have already seen its files.
+      # A draft (left by a failed earlier run of this job) is deleted, tag kept, and made again.
+      - name: Refuse to change a published release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${{ github.ref_name }}"
+          if ! draft=$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>&1); then
+            if echo "$draft" | grep -qi "release not found"; then
+              echo "No release for $TAG yet."
+              exit 0
+            fi
+            echo "Could not inspect release $TAG:"
+            echo "$draft"
+            exit 1
+          fi
+          if [ "$draft" != "true" ]; then
+            echo "::error::Release $TAG is already published. Its files are never replaced: bump the version and tag the new one."
+            exit 1
+          fi
+          echo "Draft release $TAG found (an earlier run stopped before publishing); deleting it (the tag stays)."
+          gh release delete "$TAG" --yes
 
       - name: Download all workflow artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -530,6 +680,23 @@ jobs:
           fi
           echo "All staged files are for version $VERSION."
 
+      # The in-app updater installs an update only if SHA256SUMS verifies against the public key
+      # compiled into the app (src-tauri/update-public-key.hex), the installer hashes to the value
+      # listed there, and the version in its signed name is newer. A tag build REQUIRES the
+      # UPDATE_SIGNING_KEY secret: without it, or with a key that does not match the compiled-in
+      # public key, this step fails and nothing is published.
+      - name: Sign release checksums for the in-app updater
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: bash scripts/sign-release-checksums.sh release-artifacts release-signing src-tauri/update-public-key.hex
+
+      # Independent of the signing step: OpenSSL checks the signature against the compiled-in
+      # key and every uploaded installer against its signed checksum.
+      - name: Verify the updater signatures before publishing
+        env:
+          KAI_RELEASE_VERSION: ${{ github.ref_name }}
+        run: KAI_RELEASE_VERSION="${KAI_RELEASE_VERSION#v}" bash scripts/release/verify-release-signing.sh release-artifacts release-signing src-tauri/update-public-key.hex
+
       # CI-03: signed build provenance (SLSA, via GitHub's Sigstore instance) for every file the
       # release ships, taken after renaming and version checks so it covers exactly the uploaded
       # bytes. Anyone can check a download came from this workflow at this commit:
@@ -547,31 +714,6 @@ jobs:
             release-artifacts/**/*.dmg
             release-sbom/*.cdx.json
 
-      # This job has no checkout, so gh needs GH_REPO to find the repository.
-      # Without it `gh release view` always fails and stale assets are kept.
-      - name: Clear existing assets so this release only has its own
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          TAG="${{ github.ref_name }}"
-          if ! out=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>&1); then
-            if echo "$out" | grep -qi "release not found"; then
-              echo "No existing release for $TAG — nothing to clear."
-              exit 0
-            fi
-            echo "Could not inspect release $TAG:"
-            echo "$out"
-            exit 1
-          fi
-          echo "Existing release $TAG found — removing old assets so this run replaces them."
-          echo "$out" | while read -r asset; do
-            [ -n "$asset" ] || continue
-            echo "Deleting stale asset: $asset"
-            gh release delete-asset "$TAG" "$asset" --yes
-          done
-
       # The installer list is built from the files that actually passed
       # verification, so the notes can never claim a build that is missing or
       # omit one that shipped.
@@ -581,6 +723,8 @@ jobs:
           set -euo pipefail
           {
             echo "## Kai Terminal ${{ github.ref_name }}"
+            echo
+            echo "Built from commit \`${GITHUB_SHA}\`."
             echo
             echo "### Installers (each built on its own native runner)"
             find release-artifacts -type f | sed 's|.*/||' | sort | while read -r f; do
@@ -610,20 +754,22 @@ jobs:
             done
             echo
             echo "Snap and Flatpak are built and smoke-tested in CI (\`ci.yml\`, job \`linux-packages\`) but are not attached to releases."
-            echo "The \`.rpm\` and the other Linux packages are built on Ubuntu runners and have not been installed on a Fedora/RHEL system."
             echo
             cat <<'NOTES'
+          ### What was checked before publishing
+          - Windows installers and `kai.exe` carry a valid Authenticode signature.
+          - macOS apps and disk images are signed with a Developer ID, notarized by Apple and stapled.
+          - Every installer was installed, launched until its window showed, and uninstalled on a
+            clean machine: Windows (NSIS x64 and ARM64, MSI), macOS (Apple Silicon and Intel),
+            Ubuntu (`.deb`, AppImage) and Fedora (`.rpm`), x86_64 and ARM64.
+          - `SHA256SUMS` is signed with the release key the app trusts; the in-app updater installs
+            only files that match it.
+
           ### Verifying a download
           Every installer and SBOM has a build-provenance attestation signed by GitHub. With the
           GitHub CLI: `gh attestation verify <downloaded file> --repo surajthaqurie/kai-terminal`
           confirms it was built by this repository's release workflow and names the commit.
-
-          ### Signing status
-          - Windows/macOS binaries are signed only when the corresponding GitHub Actions
-            secrets are configured. Without secrets, artifacts are unsigned test builds.
-          - Unsigned macOS `.dmg` builds are NOT fully trusted consumer releases:
-            Gatekeeper will warn. Right-click > Open on first launch, or distribute only
-            signed + notarized builds for general users. See INSTALL.md.
+          `sha256sum --check --ignore-missing SHA256SUMS` checks a download against the signed list.
 
           ### AI CLI policy
           - The app works with or without Codex CLI, Claude Code, or Gemini CLI installed.
@@ -634,19 +780,8 @@ jobs:
           NOTES
           } > release-body.md
 
-      # The in-app updater installs an update only if SHA256SUMS verifies against the
-      # public key compiled into the app (src-tauri/update-public-key.hex) and the
-      # downloaded installer hashes to the value listed there. Add the matching
-      # Ed25519 PKCS#8 PEM private key as the repository secret UPDATE_SIGNING_KEY.
-      # Without it the release still publishes, but the updater refuses to install it
-      # (users install from the release page); a key that does not match the
-      # compiled-in public key fails this step.
-      - name: Sign release checksums for the in-app updater
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: bash scripts/sign-release-checksums.sh release-artifacts release-signing src-tauri/update-public-key.hex
-
-      - name: Create GitHub Release with verified artifacts
+      # Uploaded as a DRAFT: nobody sees it until the checks below pass.
+      - name: Create the draft release with the verified artifacts
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           # Recursive globs: installers are nested (deb/, appimage/, nsis/,
@@ -663,12 +798,13 @@ jobs:
             release-signing/SHA256SUMS
             release-signing/SHA256SUMS.sig
             release-sbom/*.cdx.json
-          draft: false
+          draft: true
           prerelease: false
           generate_release_notes: true
           body_path: release-body.md
+          fail_on_unmatched_files: true
 
-      - name: Confirm release holds only this version's assets
+      - name: Confirm the draft holds exactly this version's verified assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -676,13 +812,28 @@ jobs:
           set -euo pipefail
           TAG="${{ github.ref_name }}"
           VERSION="${TAG#v}"
-          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)
           echo "Assets on $TAG:"
           echo "$assets"
           foreign=$(echo "$assets" | grep -v -x -E 'SHA256SUMS(\.sig)?' | grep -v "_${VERSION}_" | grep -v -E -- "-${VERSION}-[^/]*\.rpm$" || true)
           if [ -n "$foreign" ]; then
-            echo "Release $TAG contains assets from another version:"
+            echo "::error::Release $TAG contains assets from another version:"
             echo "$foreign"
             exit 1
           fi
-          echo "Release $TAG contains only version $VERSION assets."
+          for required in SHA256SUMS SHA256SUMS.sig; do
+            echo "$assets" | grep -qx "$required" || { echo "::error::$required is missing from $TAG"; exit 1; }
+          done
+          expected=$( (find release-artifacts -type f -printf '%f\n'; echo SHA256SUMS; echo SHA256SUMS.sig; find release-sbom -name '*.cdx.json' -printf '%f\n') | sort)
+          if [ "$assets" != "$expected" ]; then
+            echo "::error::The draft's assets differ from the verified files."
+            diff <(echo "$expected") <(echo "$assets") || true
+            exit 1
+          fi
+          echo "Release $TAG holds exactly the verified version $VERSION assets."
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "${{ github.ref_name }}" --draft=false --latest

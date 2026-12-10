@@ -77,6 +77,39 @@ export async function watchWindowCloseRequests(onRequest: () => void): Promise<(
   }
 }
 
+/**
+ * Calls `onRequest` when the user asked to quit Kai as a whole (macOS Cmd+Q, the app menu's
+ * Quit) while terminal work is at risk. Same hand-shake as a window close: the page acknowledges
+ * the question (`scope: "app"`), then quits through {@link quitApp} or leaves everything
+ * running. Unacknowledged, the backend waits for the user's next quit request instead of quitting
+ * by itself. Returns the unsubscribe function.
+ */
+export async function watchAppQuitRequests(onRequest: () => void): Promise<() => void> {
+  if (!isTauriAvailable()) return () => {};
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await listen("kai-quit-requested", () => {
+      void invoke("close_request_ack", { scope: "app" }).catch(() => {});
+      onRequest();
+    });
+  } catch (err) {
+    console.warn("Failed to watch quit requests:", err);
+    return () => {};
+  }
+}
+
+/**
+ * Quits Kai, ending the sessions in `acknowledged` (the ones the user agreed to end). The
+ * backend refuses, with a work-at-risk error, when more is at risk by now; the caller asks again.
+ * Resolves only outside the desktop app (nothing to quit); on success the process is gone.
+ */
+export async function quitApp(acknowledged: string[]): Promise<void> {
+  if (!isTauriAvailable()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("quit_app", { acknowledged });
+}
+
 type WindowAction = "minimize" | "toggleMaximize";
 
 /** Minimizes or maximizes/restores the app window. No-op outside Tauri. */

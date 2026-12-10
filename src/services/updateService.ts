@@ -380,12 +380,45 @@ export interface DownloadAndInstallHooks {
   onProgress?: (received: number, total: number | null) => void;
   /** Download finished; the installer is being handed off to run in the background. */
   onInstalling?: () => void;
+  /**
+   * Launches the downloaded installer; defaults to {@link launchUpdateInstaller} with no
+   * running work acknowledged. The app passes its running-work guard (REL2-02): it asks the user
+   * first when the update would end running work, and resolves null when the install has to
+   * wait (the user chose Cancel, or another question was already open).
+   */
+  launch?: (path: string) => Promise<InstallLaunchResult | null>;
 }
 
 export interface InstallLaunchResult {
   message: string;
   /** True when a background helper installs after Kai exits and reopens it. */
   unattended: boolean;
+}
+
+/** Downloaded and verified, but not installed yet: the user chose to keep working. */
+export interface DeferredInstall {
+  deferred: true;
+  /** The verified installer, ready for {@link downloadAndInstallUpdate}'s `downloadedPath`. */
+  path: string;
+}
+
+export function isDeferredInstall(
+  result: InstallLaunchResult | DeferredInstall
+): result is DeferredInstall {
+  return (result as DeferredInstall).deferred === true;
+}
+
+/**
+ * Hands a downloaded installer to the backend. `acknowledged` names the terminal sessions the
+ * user agreed to end; when the install would quit Kai and more work is at risk than that, the
+ * backend refuses with a work-at-risk error (`services/runningWork.ts`) and starts nothing.
+ */
+export async function launchUpdateInstaller(
+  path: string,
+  acknowledged: string[] = []
+): Promise<InstallLaunchResult> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<InstallLaunchResult>("launch_update_installer_cmd", { path, acknowledged });
 }
 
 /**
@@ -438,7 +471,10 @@ export function applyNativeArch(
  * installs, deletes the downloaded installer once it is finished with it and
  * reopens Kai on the new version — no manual close or restart.
  * Returns the backend's human-readable "next step" message and whether the
- * install is unattended (Kai restarts by itself) or left to the user.
+ * install is unattended (Kai restarts by itself) or left to the user, or a
+ * {@link DeferredInstall} when `hooks.launch` held the install back (running
+ * work the user chose to keep). `downloadedPath`, a verified installer from
+ * such a deferred install, skips the download.
  * Throws on failure so the UI can show the error + fall back to the
  * release page. In a browser build (no Tauri) it opens the release page
  * instead and returns a message to that effect.
@@ -447,8 +483,9 @@ export async function downloadAndInstallUpdate(
   asset: ReleaseAsset,
   releaseUrl: string | null,
   hooks?: DownloadAndInstallHooks,
-  assets: ReleaseAsset[] = [asset]
-): Promise<InstallLaunchResult> {
+  assets: ReleaseAsset[] = [asset],
+  downloadedPath: string | null = null
+): Promise<InstallLaunchResult | DeferredInstall> {
   const { isTauriAvailable } = await import("./ptyService");
   if (!isTauriAvailable()) {
     await openReleasePage(releaseUrl || RELEASES_PAGE_URL);
@@ -484,23 +521,27 @@ export async function downloadAndInstallUpdate(
     } catch {
       // Hint is best-effort; the default pick still installs.
     }
-    const downloadAndLaunch = async (): Promise<InstallLaunchResult> => {
+    const download = async (): Promise<string> => {
       const dl = await invoke<{ path: string; filename: string; bytes: number }>(
         "download_update_asset_cmd",
         { url: target.browser_download_url, filename: target.name }
       );
+      return dl.path;
+    };
+    const launch = hooks?.launch ?? ((path: string) => launchUpdateInstaller(path));
+    const launchOrDefer = async (path: string): Promise<InstallLaunchResult | DeferredInstall> => {
       hooks?.onInstalling?.();
-      return await invoke<InstallLaunchResult>("launch_update_installer_cmd", { path: dl.path });
+      return (await launch(path)) ?? { deferred: true, path };
     };
     try {
-      return await downloadAndLaunch();
+      return await launchOrDefer(downloadedPath ?? (await download()));
     } catch (err) {
       // The saved installer vanished between download and launch (antivirus
       // quarantine, a temp-dir cleaner). Fetch it once more instead of making
       // the user press the button again; a second failure is reported.
       const msg = err instanceof Error ? err.message : String(err);
       if (!/installer not found/i.test(msg)) throw err;
-      return await downloadAndLaunch();
+      return await launchOrDefer(await download());
     }
   } finally {
     for (const off of unlistenProgress) {
