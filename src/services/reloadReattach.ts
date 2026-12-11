@@ -17,6 +17,11 @@
  *
  * Sessions the saved tabs do not account for (no snapshot could be saved, e.g. after a
  * renderer crash) are never dropped: each opens in a "Recovered" tab.
+ *
+ * A pane whose shell was still starting when the page went away (the backend had created it,
+ * the pane did not have its id yet) is found by the spawn token it gave `create_pty`, which the
+ * backend keeps with the session (P3-N1). It used to come back as an extra "Recovered" tab,
+ * next to the original pane starting a second shell.
  */
 import type { PaneSeed, TabSeed } from "./terminalWindows";
 import { buildTabSeed, type PaneCapture } from "./tabHandoff";
@@ -31,6 +36,8 @@ export interface DetachedSession {
   cwd: string;
   cols: number;
   rows: number;
+  /** The token the page gave when it asked for this shell, if any (P3-N1). */
+  spawn_token?: string | null;
 }
 
 /** What the reloaded page starts with: its previous tabs, attached to the running shells. */
@@ -72,6 +79,8 @@ export function perPaneSnapshotBudget(panes: number): number {
 /** A terminal as the reload needs it: a synchronous capture (pagehide cannot wait). */
 export interface ReloadCapturable {
   reloadCapture(maxChars: number): PaneCapture | null;
+  /** The token of a shell this terminal asked for and has no id of yet, else null. */
+  reloadSpawnToken?(): string | null;
 }
 
 /**
@@ -91,6 +100,15 @@ function captureOf(
   }
 }
 
+/** The spawn token of a terminal whose shell is still starting; null when it has none. */
+function spawnTokenOf(terminal: ReloadCapturable | null | undefined): string | null {
+  try {
+    return terminal?.reloadSpawnToken?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function buildReloadSeed(
   tabs: TerminalTab[],
   activeTabId: string | undefined,
@@ -100,12 +118,25 @@ export function buildReloadSeed(
   const budget = perPaneSnapshotBudget(livePanes);
   const seeds = tabs.map((tab) => {
     const captures = new Map<string, PaneCapture>();
+    const tokens = new Map<string, string>();
     for (const pane of tab.panes) {
       let capture = captureOf(terminals[pane.id], budget);
       if (!capture && pane.adopt) capture = { ...pane.adopt };
       if (capture) captures.set(pane.id, capture);
+      else {
+        const token = spawnTokenOf(terminals[pane.id]);
+        if (token) tokens.set(pane.id, token);
+      }
     }
-    return buildTabSeed(tab, captures);
+    const seed = buildTabSeed(tab, captures);
+    if (tokens.size === 0) return seed;
+    return {
+      ...seed,
+      panes: seed.panes.map((p) => {
+        const spawnToken = tokens.get(p.id);
+        return spawnToken ? { ...p, spawnToken } : p;
+      }),
+    };
   });
   const index = tabs.findIndex((t) => t.id === activeTabId);
   return { version: 1, tabs: seeds, activeIndex: index >= 0 ? index : 0 };
@@ -153,6 +184,7 @@ function validPane(p: unknown): p is PaneSeed {
   if (typeof p !== "object" || p === null) return false;
   const pane = p as PaneSeed;
   if (typeof pane.id !== "string") return false;
+  if (pane.spawnToken !== undefined && typeof pane.spawnToken !== "string") return false;
   const a = pane.adopt;
   return (
     a === undefined ||
@@ -210,14 +242,26 @@ export function buildReattachSeed(
 ): WindowReattachSeed | null {
   if (detached.length === 0) return null;
   const live = new Map(detached.map((d) => [d.id, d]));
+  const byToken = new Map(
+    detached.flatMap((d) => (d.spawn_token ? [[d.spawn_token, d] as const] : []))
+  );
   const used = new Set<string>();
   const tabs: TabSeed[] = (saved?.tabs ?? []).map((tab) => ({
     ...tab,
-    panes: tab.panes.map((pane) => {
+    panes: tab.panes.map(({ spawnToken, ...pane }) => {
       const id = pane.adopt?.ptyId;
       if (id && live.has(id) && !used.has(id)) {
         used.add(id);
         return pane;
+      }
+      // Still starting when the page went away: its shell is the one started with its token.
+      const started = spawnToken ? byToken.get(spawnToken) : undefined;
+      if (started && !used.has(started.id)) {
+        used.add(started.id);
+        return {
+          ...pane,
+          adopt: { ptyId: started.id, snapshot: "", cols: started.cols, rows: started.rows },
+        };
       }
       return { ...pane, adopt: undefined };
     }),

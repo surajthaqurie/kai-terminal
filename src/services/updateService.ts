@@ -15,7 +15,10 @@ export const APP_VERSION_FALLBACK: string = packageJson.version;
 const GITHUB_REPO = "surajthaqurie/kai-terminal";
 /** Repo owner shown as the release author fallback ("by surajthaqurie"). */
 const GITHUB_OWNER = GITHUB_REPO.split("/")[0] || "surajthaqurie";
+/** The newest STABLE release: GitHub's "latest" never points at a pre-release or a draft. */
 const LATEST_RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+/** Recent published releases, pre-releases included: asked only by a pre-release install. */
+const RECENT_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=30`;
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
 export const UPDATE_LAST_CHECK_KEY = "kai_update_last_check";
@@ -73,32 +76,93 @@ export const INITIAL_UPDATE_DOWNLOAD_STATE: UpdateDownloadState = {
   message: null,
 };
 
-/** Strip leading "v", whitespace, and build metadata for comparison. */
+/**
+ * Strips the leading "v", whitespace and build metadata (`+...`). A pre-release
+ * part is kept: "1.0.0-rc.1" is a different version from "1.0.0".
+ */
 export function normalizeVersion(v: string): string {
-  return v.trim().replace(/^[vV]/, "").split("+")[0].split("-")[0];
+  return v.trim().replace(/^[vV]/, "").split("+")[0];
 }
 
-function parseParts(v: string): number[] {
-  return normalizeVersion(v)
-    .split(".")
-    .map((p) => {
-      const n = parseInt(p.replace(/[^0-9]/g, ""), 10);
-      return Number.isFinite(n) ? n : 0;
-    });
+interface SemVer {
+  core: [number, number, number];
+  pre: Array<number | string>;
 }
 
-/** True when `latest` is strictly newer than `current` (semver-ish). */
-export function isNewerVersion(latest: string, current: string): boolean {
-  const a = parseParts(latest);
-  const b = parseParts(current);
-  const len = Math.max(a.length, b.length);
-  for (let i = 0; i < len; i++) {
-    const x = a[i] ?? 0;
-    const y = b[i] ?? 0;
-    if (x > y) return true;
-    if (x < y) return false;
+const IDENTIFIER = /^[0-9A-Za-z-]+$/;
+
+/**
+ * Parses `MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]` (a leading "v" allowed), or
+ * null. The same rules as the backend's check (src-tauri/src/update_verify.rs).
+ */
+export function parseSemver(v: string): SemVer | null {
+  const text = v.trim().replace(/^[vV]/, "");
+  const plus = text.indexOf("+");
+  if (plus >= 0) {
+    const build = text.slice(plus + 1);
+    if (!build || !build.split(".").every((p) => IDENTIFIER.test(p))) return null;
   }
-  return false;
+  const withoutBuild = plus >= 0 ? text.slice(0, plus) : text;
+  const dash = withoutBuild.indexOf("-");
+  const coreText = dash >= 0 ? withoutBuild.slice(0, dash) : withoutBuild;
+  const preText = dash >= 0 ? withoutBuild.slice(dash + 1) : null;
+  const parts = coreText.split(".");
+  if (parts.length !== 3 || !parts.every((p) => /^[0-9]+$/.test(p))) return null;
+  const pre: Array<number | string> = [];
+  if (preText !== null) {
+    for (const id of preText.split(".")) {
+      if (!IDENTIFIER.test(id)) return null;
+      pre.push(/^[0-9]+$/.test(id) ? Number(id) : id);
+    }
+  }
+  return { core: [Number(parts[0]), Number(parts[1]), Number(parts[2])], pre };
+}
+
+/** Semver precedence (semver.org, section 11): negative, zero or positive. */
+function compareSemver(a: SemVer, b: SemVer): number {
+  for (let i = 0; i < 3; i++) {
+    if (a.core[i] !== b.core[i]) return a.core[i] - b.core[i];
+  }
+  // A pre-release sorts before its release: 1.0.0-rc.1 < 1.0.0.
+  if (!a.pre.length || !b.pre.length) return b.pre.length - a.pre.length;
+  for (let i = 0; i < Math.min(a.pre.length, b.pre.length); i++) {
+    const x = a.pre[i];
+    const y = b.pre[i];
+    if (x === y) continue;
+    if (typeof x === "number" && typeof y === "number") return x - y;
+    if (typeof x === "number") return -1; // numeric identifiers sort first
+    if (typeof y === "number") return 1;
+    return x < y ? -1 : 1; // ASCII order
+  }
+  return a.pre.length - b.pre.length;
+}
+
+/** Whether `v` is a valid semantic version with a pre-release part ("1.0.0-rc.1"). */
+export function isPrereleaseVersion(v: string): boolean {
+  return (parseSemver(v)?.pre.length ?? 0) > 0;
+}
+
+/**
+ * True when `latest` is strictly newer than `current` by semver precedence
+ * (1.0.0-rc.1 < 1.0.0-rc.2 < 1.0.0 < 1.0.1). Anything unparseable is never newer.
+ */
+export function isNewerVersion(latest: string, current: string): boolean {
+  const a = parseSemver(latest);
+  const b = parseSemver(current);
+  return a !== null && b !== null && compareSemver(a, b) > 0;
+}
+
+/**
+ * Whether a release may be offered to an install running `current`: strictly
+ * newer, and a pre-release only to an install that is itself a pre-release (a
+ * tester's build). Stable installs see stable releases only. The backend applies
+ * the same rule again to what the release key signed.
+ */
+export function isOfferedVersion(candidate: string, current: string): boolean {
+  return (
+    isNewerVersion(candidate, current) &&
+    (!isPrereleaseVersion(candidate) || isPrereleaseVersion(current))
+  );
 }
 
 /** Best-effort app version: Tauri runtime when available, else fallback. */
@@ -122,6 +186,8 @@ export async function getAppVersion(): Promise<string> {
 
 interface GithubRelease {
   tag_name?: string;
+  draft?: boolean;
+  prerelease?: boolean;
   name?: string;
   html_url?: string;
   published_at?: string;
@@ -176,13 +242,17 @@ export async function checkForUpdates(
   };
   try {
     const timeoutMs = opts?.timeoutMs ?? 8000;
+    // A stable install asks for the latest stable release; a pre-release install
+    // (1.0.0-rc.1) looks through recent releases, pre-releases included.
+    const wantsPrereleases = isPrereleaseVersion(currentVersion);
+    const url = wantsPrereleases ? RECENT_RELEASES_API_URL : LATEST_RELEASE_API_URL;
     let res: Response;
     if (opts?.fetchFn) {
-      res = await opts.fetchFn(LATEST_RELEASE_API_URL, {
+      res = await opts.fetchFn(url, {
         headers: { Accept: "application/vnd.github+json" },
       });
     } else {
-      res = await fetchWithTimeout(LATEST_RELEASE_API_URL, timeoutMs);
+      res = await fetchWithTimeout(url, timeoutMs);
     }
     if (res.status === 404) {
       // No releases published yet — not an error for the user.
@@ -191,11 +261,14 @@ export async function checkForUpdates(
     if (!res.ok) {
       return { ...base, error: `Update check failed (HTTP ${res.status})` };
     }
-    const data = (await res.json()) as GithubRelease;
+    const body = (await res.json()) as GithubRelease | GithubRelease[];
+    const data = wantsPrereleases ? newestRelease(body, currentVersion) : (body as GithubRelease);
+    if (!data) return { ...base, error: "No releases published yet" };
     const tag = typeof data.tag_name === "string" ? data.tag_name.trim() : "";
     if (!tag) return { ...base, error: "Release tag missing" };
     const latest = normalizeVersion(tag);
-    const updateAvailable = isNewerVersion(tag, currentVersion);
+    // A pre-release is never offered to a stable install, even if an API answer says so.
+    const updateAvailable = data.draft !== true && isOfferedVersion(tag, currentVersion);
     // Releases are published by CI, so the API author is usually
     // "github-actions[bot]" — never show a bot as the author. Real users
     // keep their login; bots (and missing authors) fall back to the repo
@@ -229,6 +302,26 @@ export async function checkForUpdates(
   }
 }
 
+/**
+ * The newest published release in a `/releases` list that may be offered to
+ * `current` ({@link isOfferedVersion}), or the newest one at all when none is (so
+ * the UI still shows the latest version), or null for an empty list.
+ */
+function newestRelease(
+  body: GithubRelease | GithubRelease[],
+  current: string
+): GithubRelease | null {
+  const parsed: Array<{ release: GithubRelease; tag: string; version: SemVer }> = [];
+  for (const release of Array.isArray(body) ? body : [body]) {
+    if (!release || release.draft === true || typeof release.tag_name !== "string") continue;
+    const version = parseSemver(release.tag_name);
+    if (version) parsed.push({ release, tag: release.tag_name, version });
+  }
+  if (!parsed.length) return null;
+  parsed.sort((a, b) => compareSemver(b.version, a.version));
+  return (parsed.find((p) => isOfferedVersion(p.tag, current)) ?? parsed[0]).release;
+}
+
 // --- release asset selection (auto download + install) ---
 
 function parseReleaseAssets(raw: GithubRelease["assets"]): ReleaseAsset[] {
@@ -239,7 +332,7 @@ function parseReleaseAssets(raw: GithubRelease["assets"]): ReleaseAsset[] {
     const url = typeof a?.browser_download_url === "string" ? a.browser_download_url.trim() : "";
     if (!name || !url) continue;
     // Only installer artifacts — never source zips / checksums.
-    if (!/\.(exe|msi|dmg|deb|AppImage)$/i.test(name)) continue;
+    if (!/\.(exe|msi|dmg|deb|rpm|AppImage)$/i.test(name)) continue;
     if (!url.startsWith("https://")) continue;
     out.push({
       name,
@@ -372,6 +465,7 @@ export function describeAsset(a: ReleaseAsset): string {
   if (n.endsWith(".msi")) return "Windows installer (.msi)";
   if (n.endsWith(".dmg")) return "macOS disk image (.dmg)";
   if (n.endsWith(".deb")) return "Linux package (.deb)";
+  if (n.endsWith(".rpm")) return "Linux package (.rpm)";
   if (n.endsWith(".appimage")) return "Linux AppImage";
   return a.name;
 }
@@ -424,16 +518,22 @@ export async function launchUpdateInstaller(
 /**
  * Swaps the default pick for the installer that matches how this copy of Kai
  * was installed (`hint` from the backend): an AppImage run must update the
- * AppImage (a `.deb` would add a second system copy) and an MSI install
+ * AppImage (a `.deb` would add a second system copy), an MSI install
  * under Program Files must update through the MSI (the per-user `.exe`
- * would add a second copy). Falls back to `asset` when no match exists.
+ * would add a second copy), and a Fedora/RHEL/openSUSE system takes the
+ * `.rpm`. Falls back to `asset` when no match exists.
  */
 export function applyInstallHint(
   asset: ReleaseAsset,
   assets: ReleaseAsset[],
   hint: string | null
 ): ReleaseAsset {
-  const flavour = hint === "appimage" ? /\.appimage$/i : hint === "msi" ? /\.msi$/i : null;
+  const flavours: Record<string, RegExp> = {
+    appimage: /\.appimage$/i,
+    msi: /\.msi$/i,
+    rpm: /\.rpm$/i,
+  };
+  const flavour = hint ? (flavours[hint] ?? null) : null;
   if (!flavour) return asset;
   // Same CPU architecture as the default pick (which already matched this machine).
   const isArm = (name: string) => /aarch64|arm64/i.test(name);

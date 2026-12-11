@@ -15,6 +15,7 @@
 //! has not verified.
 
 use ring::{digest, signature};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::Read;
@@ -52,6 +53,9 @@ pub enum UpdateVerifyError {
     VersionMismatch { signed: String, tag: String },
     /// The signed version is not newer than the running app (a downgrade or a replay).
     NotNewer { signed: String, current: String },
+    /// The signed version is a pre-release (`1.0.0-rc.1`) and the running app is a
+    /// stable release: stable installs are offered stable releases only.
+    PrereleaseNotOffered { signed: String, current: String },
 }
 
 impl fmt::Display for UpdateVerifyError {
@@ -79,6 +83,10 @@ impl fmt::Display for UpdateVerifyError {
             Self::NotNewer { signed, current } => write!(
                 f,
                 "version {signed} is not newer than the running version ({current})"
+            ),
+            Self::PrereleaseNotOffered { signed, current } => write!(
+                f,
+                "version {signed} is a pre-release; the running version ({current}) takes stable releases only"
             ),
         }
     }
@@ -237,46 +245,177 @@ pub fn sha256_file(path: &Path) -> Result<[u8; 32], UpdateVerifyError> {
     Ok(stream.finish())
 }
 
-/// `[major, minor, patch]` of a version string or release tag (`v0.2.3`,
-/// `0.2.3-beta.1` ...): the numeric core only, `None` if it is not numeric.
-fn version_core(version: &str) -> Option<[u64; 3]> {
-    let trimmed = version.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed.split(['-', '+']).next().filter(|c| !c.is_empty())?;
-    let mut parts = [0u64; 3];
-    for (i, piece) in core.split('.').enumerate() {
-        if i >= 3 {
-            break;
-        }
-        parts[i] = piece.parse().ok()?;
-    }
-    Some(parts)
+/// One dot-separated pre-release identifier (semver 2.0.0, section 9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreId {
+    Numeric(u64),
+    Alpha(String),
 }
 
-/// True only when `candidate` is strictly newer than `current`. Unparseable
-/// input is never "newer", so a malformed tag can never authorise an install.
-/// (A pre-release suffix is ignored: `1.2.3-rc.1` equals `1.2.3`, which is not newer.)
+impl Ord for PreId {
+    /// Numeric identifiers compare numerically and sort before alphanumeric ones;
+    /// alphanumeric ones compare in ASCII order (semver 2.0.0, section 11.4).
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::Alpha(_)) => Ordering::Less,
+            (Self::Alpha(_), Self::Numeric(_)) => Ordering::Greater,
+            (Self::Alpha(a), Self::Alpha(b)) => a.as_bytes().cmp(b.as_bytes()),
+        }
+    }
+}
+
+impl PartialOrd for PreId {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A parsed semantic version: `MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]`. Build
+/// metadata is accepted and ignored for precedence, as semver requires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemVer {
+    core: [u64; 3],
+    pre: Vec<PreId>,
+}
+
+impl SemVer {
+    /// Parses a version or release tag (`v1.2.3`, `1.2.3-rc.1`, `1.2.3+build.5`).
+    /// Anything else, including fewer or more than three core numbers, is `None`.
+    fn parse(version: &str) -> Option<Self> {
+        let trimmed = version.trim().trim_start_matches(['v', 'V']);
+        let without_build = match trimmed.split_once('+') {
+            Some((v, build)) => {
+                if build.is_empty()
+                    || !build
+                        .split('.')
+                        .all(|p| !p.is_empty() && p.bytes().all(is_identifier_byte))
+                {
+                    return None;
+                }
+                v
+            }
+            None => trimmed,
+        };
+        let (core_text, pre_text) = match without_build.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (without_build, None),
+        };
+        let mut core = [0u64; 3];
+        let mut count = 0;
+        for piece in core_text.split('.') {
+            if count == 3 || piece.is_empty() || !piece.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            core[count] = piece.parse().ok()?;
+            count += 1;
+        }
+        if count != 3 {
+            return None;
+        }
+        let mut pre = Vec::new();
+        if let Some(pre_text) = pre_text {
+            for id in pre_text.split('.') {
+                if id.is_empty() || !id.bytes().all(is_identifier_byte) {
+                    return None;
+                }
+                pre.push(if id.bytes().all(|b| b.is_ascii_digit()) {
+                    PreId::Numeric(id.parse().ok()?)
+                } else {
+                    PreId::Alpha(id.to_string())
+                });
+            }
+        }
+        Some(Self { core, pre })
+    }
+
+    fn is_prerelease(&self) -> bool {
+        !self.pre.is_empty()
+    }
+}
+
+fn is_identifier_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-'
+}
+
+impl Ord for SemVer {
+    /// Semver precedence: the core numerically; then a pre-release sorts BEFORE the
+    /// release it precedes (`1.0.0-rc.1 < 1.0.0`); then identifier by identifier, a
+    /// shorter list first when all shared identifiers are equal.
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.core
+            .cmp(&other.core)
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            })
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// True only when `candidate` is strictly newer than `current` by semver
+/// precedence (`1.0.0-rc.1 < 1.0.0-rc.2 < 1.0.0 < 1.0.1`). Unparseable input is
+/// never "newer", so a malformed tag can never authorise an install.
 pub fn is_strictly_newer(candidate: &str, current: &str) -> bool {
-    match (version_core(candidate), version_core(current)) {
+    match (SemVer::parse(candidate), SemVer::parse(current)) {
         (Some(c), Some(cur)) => c > cur,
+        _ => false,
+    }
+}
+
+/// Whether `version` is a valid semantic version with a pre-release part.
+pub fn is_prerelease(version: &str) -> bool {
+    SemVer::parse(version).is_some_and(|v| v.is_prerelease())
+}
+
+/// Whether an app running `current` may be offered `candidate` at all: a stable
+/// app takes stable releases only; an app that is itself a pre-release (a tester
+/// build) takes pre-releases too. The version must still be strictly newer.
+pub fn release_is_offered(candidate: &str, current: &str) -> bool {
+    match (SemVer::parse(candidate), SemVer::parse(current)) {
+        (Some(c), Some(cur)) => (!c.is_prerelease() || cur.is_prerelease()) && c > cur,
         _ => false,
     }
 }
 
 /// The version in a release installer's file name, as the release workflow names
 /// them: `kai_<version>_<arch>...` (`.deb`, `.AppImage`, NSIS `.exe`, `.msi`,
-/// `.dmg`) or `kai-<version>-<release>.<arch>.rpm`. `None` for any other name or a
-/// version that is not numeric.
-pub fn installer_version(file_name: &str) -> Option<&str> {
-    let (rest, separator) = match file_name.strip_prefix("kai_") {
-        Some(rest) => (rest, '_'),
-        None => (file_name.strip_prefix("kai-")?, '-'),
+/// `.dmg`) or `kai-<version>-<release>.<arch>.rpm`. RPM versions cannot hold a `-`, so
+/// a pre-release there is spelled with `~` (`kai-1.0.0~rc.1-1.x86_64.rpm`, which also
+/// makes rpm order it before `1.0.0`); it is read back as `1.0.0-rc.1`. `None` for any
+/// other name or a version that is not a semantic version.
+pub fn installer_version(file_name: &str) -> Option<String> {
+    let version = match file_name.strip_prefix("kai_") {
+        Some(rest) => {
+            let version = rest.split('_').next()?;
+            // The name must go on after the version (arch, extension): a bare
+            // `kai_1.2.3` is no installer.
+            if version.len() == rest.len() {
+                return None;
+            }
+            version.to_string()
+        }
+        None => {
+            // kai-<version>-<release>.<arch>.rpm: the release number has no `-`.
+            let rest = file_name.strip_prefix("kai-")?;
+            let (version, release) = rest.rsplit_once('-')?;
+            let release_number = release.split('.').next().unwrap_or("");
+            if release_number.is_empty()
+                || !release_number.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                return None;
+            }
+            version.replace('~', "-")
+        }
     };
-    let version = rest.split(separator).next()?;
-    // The name must go on after the version (arch, extension): a bare `kai_1.2.3` is no installer.
-    if version.len() == rest.len() {
-        return None;
-    }
-    version_core(version)?;
+    SemVer::parse(&version)?;
     Some(version)
 }
 
@@ -298,13 +437,19 @@ pub fn check_update_version(
     let tag_version = url_tag.trim().trim_start_matches(['v', 'V']);
     if tag_version != signed {
         return Err(UpdateVerifyError::VersionMismatch {
-            signed: signed.to_string(),
+            signed,
             tag: url_tag.to_string(),
         });
     }
-    if !is_strictly_newer(signed, current) {
+    if !is_strictly_newer(&signed, current) {
         return Err(UpdateVerifyError::NotNewer {
-            signed: signed.to_string(),
+            signed,
+            current: current.to_string(),
+        });
+    }
+    if !release_is_offered(&signed, current) {
+        return Err(UpdateVerifyError::PrereleaseNotOffered {
+            signed,
             current: current.to_string(),
         });
     }
@@ -316,17 +461,37 @@ pub fn digest_hex(digest: &[u8; 32]) -> String {
     to_hex(digest)
 }
 
+/// Whether `segment` is a plain release tag or asset name: letters, digits and
+/// `. _ - + ~` only, and not `.` or `..`. No `%` (so nothing decodes into a
+/// separator or a dot segment later), no slash or backslash, no query or fragment.
+pub fn is_safe_release_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 255
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+' | b'~'))
+}
+
 /// The release tag in `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`.
+/// `None` unless exactly `<tag>/<file>` follow, both safe segments
+/// ([`is_safe_release_segment`]).
 pub fn release_tag(asset_url: &str) -> Option<&str> {
-    let rest = asset_url.split("/releases/download/").nth(1)?;
-    let tag = rest.split('/').next()?;
-    (!tag.is_empty()).then_some(tag)
+    let (_, rest) = asset_url.split_once("/releases/download/")?;
+    let (tag, file) = rest.split_once('/')?;
+    (is_safe_release_segment(tag) && is_safe_release_segment(file)).then_some(tag)
 }
 
 /// URL of `file_name` in the same release as `asset_url` (same directory).
+/// `None` when the URL is not a release download or `file_name` is not a safe
+/// asset name.
 pub fn companion_url(asset_url: &str, file_name: &str) -> Option<String> {
-    let base = asset_url.rsplit_once('/')?.0;
+    if !is_safe_release_segment(file_name) {
+        return None;
+    }
     release_tag(asset_url)?;
+    let base = asset_url.rsplit_once('/')?.0;
     Some(format!("{base}/{file_name}"))
 }
 

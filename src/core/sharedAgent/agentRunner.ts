@@ -9,13 +9,15 @@
  *  - No shell is used. Windows `.cmd`/`.ps1` launchers are run through the same
  *    quoted, no-shell path Kai uses elsewhere (`resolveSpawnTarget`).
  *  - Every value that does reach argv (model, session id) is validated first.
- *  - The agent always runs in an empty folder, read-only. There is no setting
- *    that widens this: a shared agent cannot read or change files.
+ *  - The agent always runs read-only, in an empty private folder made for that
+ *    run and deleted after it (one path per PC, see `runDirFor`). There is no
+ *    setting that widens this: a shared agent cannot read or change files.
  */
 import { spawn, execFile, type ChildProcess } from "child_process";
 import { systemToolPath } from "../spawnSafety";
 import crypto from "crypto";
 import fs from "fs";
+import path from "path";
 import { AGENT_REGISTRY, findAgentBinary } from "../agents";
 import { resolveSpawnTarget, type SpawnTarget } from "../codeModeWorkflow";
 import {
@@ -255,6 +257,12 @@ export interface RunInit {
   agent: SharedAgentId;
   prompt: string;
   cwd: string;
+  /**
+   * `cwd` belongs to this run alone: it is made fresh, empty and private when the run starts
+   * ({@link prepareRunDir}) and deleted when it ends, however it ends (done, failed, stopped,
+   * timed out, or never started).
+   */
+  ownsCwd?: boolean;
   /** Who asked (a remote PC, or "local" for this PC's own fallback). */
   deviceId: string;
   deviceName: string;
@@ -391,6 +399,8 @@ export class RunManager {
     const base = this.locate(init.agent);
     const { args, env } = buildCommand(init.agent, { resume: init.resume, model: init.model });
     const t = target(base, args);
+    // Only after every check: a refused run must not touch the folder of one still going.
+    if (init.ownsCwd) prepareRunDir(init.cwd);
     const run = new Run(init);
     this.runs.set(run.id, run);
     this.prune();
@@ -446,6 +456,9 @@ export class RunManager {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      // Every way a run ends comes through here, once: the process has exited (or never
+      // started), so nothing is still using its folder.
+      if (run.init.ownsCwd) removeRunDir(cwd);
       run.durationS = Math.round((Date.now() - run.createdMs) / 100) / 10;
       run.endedAt = new Date().toISOString();
       run.status = status; // set before "end" so a watcher never sees finished without it
@@ -550,10 +563,54 @@ export class RunManager {
   }
 }
 
-/** An empty folder owned by the app: where every shared / fallback chat runs. */
-export function ensureChatDir(dir: string): string {
+/**
+ * The folder one PC's runs happen in: `<root>/<hash of the PC's id>`, so no two PCs ever share
+ * one and nothing the PC sends becomes part of a path. The path stays the same for a PC because
+ * Claude Code files a conversation under the folder it ran in, and `--resume` finds it only from
+ * that same folder; the folder itself is new and empty for every run ({@link prepareRunDir}) and
+ * removed when the run ends ({@link removeRunDir}).
+ */
+export function runDirFor(root: string, owner: string): string {
+  return path.join(root, crypto.createHash("sha256").update(owner).digest("hex").slice(0, 32));
+}
+
+/** Makes `dir` a real folder (not a link) that only this user can open, creating it if needed. */
+function ensurePrivateDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory() || st.isSymbolicLink()) {
+    throw new AgentError("The shared chat folder is not a plain folder.");
+  }
+  // mkdir's mode applies only to a folder it creates (and is ignored on Windows, where the
+  // folder sits in the user's profile and inherits its owner-only access).
+  if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+}
+
+/**
+ * A fresh, empty, private folder at `dir` for one run: whatever an earlier run left (a crash
+ * skips {@link removeRunDir}) is deleted first. Throws {@link AgentError} when it can't be made.
+ */
+export function prepareRunDir(dir: string): string {
+  try {
+    ensurePrivateDir(path.dirname(dir));
+    removeRunDir(dir);
+    fs.mkdirSync(dir, { mode: 0o700 }); // fails if anything is still there
+    if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+  } catch (e) {
+    if (e instanceof AgentError) throw e;
+    throw new AgentError(`Could not prepare an empty folder for the chat: ${(e as Error).message}`);
+  }
   return dir;
+}
+
+/** Deletes a run's folder and everything in it; never throws (a later run deletes leftovers). */
+export function removeRunDir(dir: string): void {
+  try {
+    // Retries cover Windows, where a process that just ended can hold its folder for a moment.
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {
+    // prepareRunDir tries again before the next run in this folder.
+  }
 }
 
 export function addUsage(usage: UsageTotals, run: Run): void {

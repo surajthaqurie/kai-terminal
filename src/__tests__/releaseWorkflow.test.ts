@@ -50,7 +50,7 @@ const permissions = (text: string, indent: string) => {
 };
 
 describe("release workflow integrity", () => {
-  it("has the preflight, gate, build, smoke, updater-interop and publish jobs", () => {
+  it("has the preflight, gate, build, smoke, updater-interop, publish and npm jobs", () => {
     expect(Object.keys(job)).toEqual([
       "preflight",
       "gate",
@@ -58,6 +58,8 @@ describe("release workflow integrity", () => {
       "smoke",
       "updater-interop",
       "publish",
+      "npm-pack",
+      "npm-publish",
     ]);
   });
 
@@ -73,6 +75,8 @@ describe("release workflow integrity", () => {
     expect(needs("updater-interop").sort()).toEqual(["gate", "preflight"]);
     expect(needs("build").sort()).toEqual(["gate", "preflight"]);
     expect(needs("smoke").sort()).toEqual(["build", "preflight"]);
+    expect(needs("npm-pack")).toEqual(["gate"]);
+    expect(needs("npm-publish").sort()).toEqual(["npm-pack", "publish"]);
     // No job may treat a failure as success: nothing continues on error, nothing publishes on always().
     expect(workflow).not.toMatch(/continue-on-error:\s*true/);
     expect(job.publish).not.toMatch(/if: .*always\(\)/);
@@ -86,7 +90,8 @@ describe("release workflow integrity", () => {
       "id-token: write",
       "attestations: write",
     ]);
-    for (const id of ["preflight", "build", "smoke"]) {
+    expect(permissions(job["npm-publish"], "    ")).toEqual(["contents: read", "id-token: write"]);
+    for (const id of ["preflight", "build", "smoke", "updater-interop", "npm-pack"]) {
       expect(job[id], id).not.toMatch(/: write/);
     }
     // No job gives the GitHub token to the build tooling.
@@ -102,15 +107,32 @@ describe("release workflow integrity", () => {
     for (const secret of [
       "WINDOWS_CERTIFICATE",
       "WINDOWS_CERTIFICATE_PASSWORD",
+      "AZURE_SIGNING_TENANT_ID",
+      "AZURE_SIGNING_CLIENT_ID",
+      "AZURE_SIGNING_CLIENT_SECRET",
       "APPLE_CERTIFICATE",
       "APPLE_CERTIFICATE_PASSWORD",
       "APPLE_SIGNING_IDENTITY",
+      "APPLE_API_KEY",
+      "APPLE_API_KEY_ID",
+      "APPLE_API_ISSUER",
       "APPLE_ID",
       "APPLE_PASSWORD",
       "APPLE_TEAM_ID",
       "UPDATE_SIGNING_KEY",
     ]) {
       expect(check, secret).toContain(`${secret}: \${{ secrets.${secret} }}`);
+    }
+    // Public settings (the mode, signer pins, the Trusted Signing account) are variables.
+    for (const variable of [
+      "WINDOWS_SIGNING_MODE",
+      "WINDOWS_SIGNER_THUMBPRINT",
+      "WINDOWS_SIGNER_SUBJECT",
+      "AZURE_SIGNING_ENDPOINT",
+      "AZURE_SIGNING_ACCOUNT",
+      "AZURE_SIGNING_PROFILE",
+    ]) {
+      expect(check, variable).toContain(`${variable}: \${{ vars.${variable} }}`);
     }
     const require =
       "KAI_REQUIRE_SIGNING: ${{ (startsWith(github.ref, 'refs/tags/v') || needs.preflight.outputs.require_signing == 'true') && '1' || '0' }}";
@@ -121,21 +143,93 @@ describe("release workflow integrity", () => {
 
   it("signs Windows builds through the bundler and checks every signature afterwards", () => {
     const order = [
-      "Prepare Windows Authenticode signing",
-      "Build Tauri bundles",
+      "Compile the app (no signing credentials)",
+      "Bundle and sign (",
       "Verify Windows signatures",
-      "Remove the Windows signing certificate",
+      "Remove the Windows signing credentials",
     ].map((n) => job.build.indexOf(`- name: ${n}`));
     expect(order.every((i) => i > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(step(job.build, "Prepare Windows Authenticode signing")).toContain(
-      "windows-sign.ps1 -Prepare"
-    );
-    expect(step(job.build, "Build Tauri bundles")).toContain(
-      "--config ${{ env.KAI_TAURI_SIGN_CONFIG ||"
-    );
-    expect(step(job.build, "Remove the Windows signing certificate")).toContain(
+    const sign = step(job.build, "Bundle and sign (");
+    expect(sign).toContain("if: runner.os == 'Windows'");
+    expect(sign).toContain("./scripts/release/windows-sign.ps1 -Prepare");
+    expect(sign).toContain("npx tauri bundle --bundles ${{ matrix.bundles }} --config $config");
+    expect(sign).toContain("./scripts/release/windows-sign.ps1 -Cleanup");
+    expect(sign.indexOf("-Prepare")).toBeLessThan(sign.indexOf("npx tauri bundle"));
+    expect(step(job.build, "Remove the Windows signing credentials")).toContain(
       "if: always() && runner.os == 'Windows'"
+    );
+    expect(step(job.build, "Remove the Windows signing credentials")).toContain(
+      "windows-sign.ps1 -Cleanup"
+    );
+  });
+
+  it("D5: compiles without signing secrets; the certificate reaches only the bundle-and-sign step", () => {
+    const compile = step(job.build, "Compile the app (no signing credentials)");
+    expect(compile).toContain(
+      "npx tauri build --no-bundle --config src-tauri/tauri.bundled-node.conf.json -- --locked"
+    );
+    expect(compile).not.toMatch(/secrets\./);
+    // The bundler for Linux/macOS packages only; nothing compiles after the compile step.
+    expect(step(job.build, "Bundle (${{ matrix.bundles }})")).toContain("npx tauri bundle");
+    expect(job.build).not.toContain("tauri-apps/tauri-action");
+    // Every step of the build job that reads a secret, by name.
+    const steps = job.build.split(/\n(?= {6}- name: )/).slice(1);
+    const withSecrets = steps
+      .filter((s) => s.includes("secrets."))
+      .map((s) => /- name: ([^\n]+)/.exec(s)![1]);
+    expect(withSecrets).toEqual([
+      "Bundle and sign (${{ matrix.bundles }}, Windows)",
+      "Sign, notarize and package (macOS)",
+    ]);
+    const windows = step(job.build, "Bundle and sign (");
+    expect(windows).not.toMatch(/secrets\.APPLE_/);
+    expect(windows).not.toMatch(/npm (ci|run)|cargo /);
+    const mac = step(job.build, "Sign, notarize and package (macOS)");
+    expect(mac).not.toMatch(/secrets\.(WINDOWS|AZURE)_/);
+    // No job-level env hands a secret to every step.
+    const jobEnv = /\n {4}env:\n((?: {6}[^\n]*\n)+)/.exec(job.build)?.[1] ?? "";
+    expect(jobEnv).not.toMatch(/secrets\./);
+  });
+
+  it("D3: signing jobs run in the protected release environment, and only when they sign", () => {
+    expect(job.preflight).toContain(
+      "environment: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.require_signing) && 'release' || '' }}"
+    );
+    expect(job.build).toContain(
+      "environment: ${{ needs.preflight.outputs.require_signing == 'true' && matrix.signs && 'release' || '' }}"
+    );
+    // Only the legs that sign get the environment (and its secrets): Windows and macOS.
+    const legs = [...job.build.matchAll(/- os: (\S+)\n((?: {12}[^\n]*\n)+)/g)].map((m) => ({
+      os: m[1],
+      signs: m[2].includes("signs: true"),
+    }));
+    expect(legs.filter((l) => l.signs).map((l) => l.os)).toEqual([
+      "windows-latest",
+      "windows-11-arm",
+      "macos-15",
+      "macos-15-intel",
+    ]);
+    for (const id of ["updater-interop", "publish", "npm-publish"]) {
+      expect(job[id], id).toMatch(/\n {4}environment: release\n/);
+    }
+    // The interop job (the real updater key) still runs only when signing is required.
+    expect(job["updater-interop"]).toContain(
+      "if: startsWith(github.ref, 'refs/tags/v') || needs.preflight.outputs.require_signing == 'true'"
+    );
+    for (const id of ["gate", "smoke", "npm-pack"]) {
+      expect(job[id], id).not.toMatch(/\n {4}environment:/);
+      expect(job[id], id).not.toMatch(/secrets\.(WINDOWS|AZURE|APPLE|UPDATE)/);
+    }
+  });
+
+  it("L9: artifact names use one sanitised label, never a raw branch name", () => {
+    const label = step(job.preflight, "Label for the workflow artifacts");
+    expect(label).toContain("tr -c 'A-Za-z0-9._-' '-'");
+    expect(job.preflight).toContain("artifact_label: ${{ steps.label.outputs.label }}");
+    expect(workflow).not.toContain("github.ref_name || inputs.version");
+    expect(job.build).toContain(
+      "name: kai-${{ needs.preflight.outputs.artifact_label }}-${{ matrix.artifact-suffix }}"
     );
   });
 
@@ -176,10 +270,16 @@ describe("release workflow integrity", () => {
     expect(job.smoke).toContain("fail-fast: false");
     // The installers under test are the ones the build uploaded, not something rebuilt.
     expect(job.smoke).toContain(
-      "name: kai-${{ github.ref_name || inputs.version }}-${{ matrix.artifact }}"
+      "name: kai-${{ needs.preflight.outputs.artifact_label }}-${{ matrix.artifact }}"
     );
     expect(job.smoke).toContain("RequireSignature");
     expect(job.smoke).toContain("--require-signature");
+    // L8: pinned to the expected signer, not any valid signature.
+    const win = step(job.smoke, "Smoke test (Windows)");
+    expect(win).toContain("WINDOWS_SIGNER_THUMBPRINT: ${{ vars.WINDOWS_SIGNER_THUMBPRINT }}");
+    expect(win).toContain("WINDOWS_SIGNER_SUBJECT: ${{ vars.WINDOWS_SIGNER_SUBJECT }}");
+    expect(win).toContain('ExpectedThumbprint = "$env:WINDOWS_SIGNER_THUMBPRINT"');
+    expect(win).toContain('ExpectedSubject = "$env:WINDOWS_SIGNER_SUBJECT"');
   });
 
   it("never changes a published release and makes a release public only after checking the draft", () => {
@@ -206,6 +306,64 @@ describe("release workflow integrity", () => {
     );
     expect(step(job.publish, "Publish the release")).toContain("--draft=false");
     expect(job.publish).not.toContain("delete-asset");
+  });
+
+  it("a tag with a suffix (v1.0.0-rc.1) is published as a prerelease and never as latest", () => {
+    expect(step(job.publish, "Create the draft release with the verified artifacts")).toContain(
+      "prerelease: ${{ contains(github.ref_name, '-') }}"
+    );
+    const publish = step(job.publish, "Publish the release");
+    expect(publish).toContain(
+      '*-*) gh release edit "$TAG" --draft=false --prerelease --latest=false ;;'
+    );
+    expect(publish).toContain('*) gh release edit "$TAG" --draft=false --latest ;;');
+  });
+
+  it("L7: the draft's assets are downloaded and compared byte for byte before publishing", () => {
+    const confirm = step(
+      job.publish,
+      "Confirm the draft holds exactly this version's verified assets"
+    );
+    expect(confirm).toContain('gh release download "$TAG" --dir draft-check');
+    expect(confirm).toContain(
+      "find release-artifacts release-signing release-sbom -type f -print0"
+    );
+    expect(confirm).toContain(
+      'KAI_RELEASE_VERSION="$VERSION" bash scripts/release/verify-release-signing.sh draft-check draft-check src-tauri/update-public-key.hex'
+    );
+    expect(confirm).toContain("sha256sum --check --strict SHA256SUMS");
+  });
+
+  it("the release notes show how to check SHA256SUMS.sig with OpenSSL and the release key", () => {
+    const notes = step(job.publish, "Generate release notes from the staged artifacts");
+    expect(notes).toContain(
+      "openssl pkeyutl -verify -pubin -inkey kai-release-key.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig"
+    );
+    expect(notes).toContain('openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/release-key.der"');
+    expect(notes).toContain("src-tauri/update-public-key.hex");
+  });
+
+  it("M6: npm publishing is opt-in, builds without credentials and publishes with provenance", () => {
+    const optIn = "if: startsWith(github.ref, 'refs/tags/v') && vars.KAI_PUBLISH_NPM == 'true'";
+    expect(job["npm-pack"]).toContain(optIn);
+    expect(job["npm-publish"]).toContain(optIn);
+    // Third-party code (npm ci, the CLI build) runs only where no token can be minted.
+    expect(job["npm-pack"]).toContain("run: npm ci");
+    expect(job["npm-pack"]).toContain("npm pack --pack-destination npm-package");
+    expect(job["npm-pack"]).not.toMatch(/id-token|secrets\./);
+    expect(step(job["npm-pack"], "The package version is the tag's")).toContain(
+      'VERSION="${GITHUB_REF_NAME#v}"'
+    );
+    const publish = job["npm-publish"];
+    expect(publish).not.toMatch(/npm ci|npm install|npm run|actions\/checkout/);
+    expect(publish).not.toMatch(/NODE_AUTH_TOKEN|NPM_TOKEN|secrets\./); // trusted publishing: no token
+    expect(step(publish, "Check the package before publishing")).toContain(
+      '[ "$version" = "$VERSION" ]'
+    );
+    expect(step(publish, "Publish with provenance")).toContain(
+      '--provenance --access public --tag "$dist_tag" --ignore-scripts'
+    );
+    expect(step(publish, "Publish with provenance")).toContain("*-*) dist_tag=next ;;");
   });
 
   it("verifies the updater signature with the key compiled into the app", () => {

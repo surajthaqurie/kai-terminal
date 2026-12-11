@@ -14,6 +14,7 @@ import { TASK_TEMPLATES, DEFAULT_RENDERED_OMISSIONS } from "./templates";
 import { estimateTokens, truncateToTokenBudget } from "./tokenCounter";
 import { detectStaleIndexEntries } from "./indexer";
 import { jsonEscapedBytes, clipEscapedBytes } from "./mcpResponse";
+import { redactSecrets } from "./securityPolicy";
 
 const MIN_BUDGET = 200;
 const MAX_BUDGET = 20000;
@@ -155,7 +156,8 @@ export function assembleContext(
   for (const rawRule of index.rules) {
     const match = /^\[Rule File:\s*([^\]]+)\]\n([\s\S]*)$/.exec(rawRule);
     const source = match ? match[1] : "project-rules";
-    const content = match ? match[2] : rawRule;
+    // Rules are redacted when indexed; again here for an index written before that (S1).
+    const content = redactSecrets(match ? match[2] : rawRule, { path: source });
 
     // Deduplicate identical rules from multiple rule files
     const ruleHash = crypto.createHash("sha256").update(content.trim()).digest("hex");

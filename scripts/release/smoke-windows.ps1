@@ -1,11 +1,15 @@
 <#
 Installer smoke test for one Windows installer (CI2-02), on a fresh GitHub-hosted runner.
 
-  pwsh scripts/release/smoke-windows.ps1 -Format nsis|msi -Installer <file> -Version <x.y.z> [-RequireSignature]
+  pwsh scripts/release/smoke-windows.ps1 -Format nsis|msi -Installer <file> -Version <x.y.z>
+      [-RequireSignature -ExpectedThumbprint <sha1> | -ExpectedSubject <subject>] [-SignatureOnly]
 
 Uses the real release artifact and checks, in order:
-  1. the installer's Authenticode signature (must be Valid with -RequireSignature,
-     which the release workflow passes whenever signing is required);
+  1. the installer's Authenticode signature: with -RequireSignature (the release workflow
+     passes it whenever signing is required) it must be Valid AND made by the expected signer,
+     the pinned certificate thumbprint (pfx mode) or certificate subject (Azure Trusted
+     Signing, whose certificate is renewed daily). Any valid signature from someone else
+     fails. -SignatureOnly stops after this check (nothing is installed);
   2. it installs silently (NSIS: per-user /S; MSI: per-machine msiexec /qn);
   3. kai.exe, the bundled Node.js and the bundled CLI are in the install folder, and
      the uninstall entry is registered (kai.exe signature checked with -RequireSignature);
@@ -20,6 +24,9 @@ param(
   [Parameter(Mandatory = $true)][string]$Installer,
   [Parameter(Mandatory = $true)][string]$Version,
   [switch]$RequireSignature,
+  [string]$ExpectedThumbprint = '',
+  [string]$ExpectedSubject = '',
+  [switch]$SignatureOnly,
   [int]$WindowTimeout = 90,
   [int]$StayUp = 10
 )
@@ -57,11 +64,26 @@ function Get-KaiUninstallEntry {
   return $null
 }
 
+$ExpectedThumbprint = ($ExpectedThumbprint -replace '[\s:]', '').ToUpperInvariant()
+$ExpectedSubject = $ExpectedSubject.Trim()
+
 function Assert-Signed([string]$Path) {
   $sig = Get-AuthenticodeSignature -LiteralPath $Path
-  Write-Host "$(Split-Path -Leaf $Path): signature $($sig.Status) $($sig.SignerCertificate.Subject)"
-  if ($RequireSignature -and $sig.Status -ne 'Valid') {
-    Stop-Smoke "$(Split-Path -Leaf $Path) is not validly signed ($($sig.Status)): signing is required for this build"
+  $cert = $sig.SignerCertificate
+  Write-Host "$(Split-Path -Leaf $Path): signature $($sig.Status) $($cert.Subject) $($cert.Thumbprint)"
+  if (-not $RequireSignature) { return }
+  $name = Split-Path -Leaf $Path
+  if ($sig.Status -ne 'Valid') {
+    Stop-Smoke "$name is not validly signed ($($sig.Status)): signing is required for this build"
+  }
+  if (-not $ExpectedThumbprint -and -not $ExpectedSubject) {
+    Stop-Smoke 'signing is required, but no expected signer was given (-ExpectedThumbprint or -ExpectedSubject; repository variable WINDOWS_SIGNER_THUMBPRINT or WINDOWS_SIGNER_SUBJECT)'
+  }
+  if ($ExpectedThumbprint -and $cert.Thumbprint.ToUpperInvariant() -ne $ExpectedThumbprint) {
+    Stop-Smoke "$name is signed by certificate $($cert.Thumbprint), not the expected $ExpectedThumbprint"
+  }
+  if ($ExpectedSubject -and $cert.Subject -ne $ExpectedSubject) {
+    Stop-Smoke "$name is signed by '$($cert.Subject)', not the expected '$ExpectedSubject'"
   }
 }
 
@@ -76,6 +98,10 @@ $Installer = (Resolve-Path -LiteralPath $Installer).Path
 
 Write-Step 'Signature of the installer'
 Assert-Signed $Installer
+if ($SignatureOnly) {
+  Write-Host "SIGNATURE CHECK PASSED: $(Split-Path -Leaf $Installer) (nothing installed: -SignatureOnly)"
+  exit 0
+}
 
 Write-Step 'Clean machine'
 if (Get-KaiUninstallEntry) { Stop-Smoke 'Kai is already installed on this runner; the test needs a clean machine' }

@@ -66,6 +66,7 @@ import { openExternalUrl } from "../../services/updateService";
 import {
   MusicTrack,
   MUSIC_PROGRESS_EVENT,
+  PLAYER_FRAME_SANDBOX,
   canControlEmbed,
   isYouTubeEmbedOrigin,
   YOUTUBE_LISTENING_HANDSHAKE,
@@ -1784,6 +1785,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
                 aria-hidden={pipActive || undefined}
                 tabIndex={pipActive ? -1 : undefined}
                 referrerPolicy="no-referrer-when-downgrade"
+                sandbox={PLAYER_FRAME_SANDBOX}
                 onLoad={() => {
                   frameRef.current?.contentWindow?.postMessage(YOUTUBE_LISTENING_HANDSHAKE, "*");
                   sendCommand("setVolume", [volume]);

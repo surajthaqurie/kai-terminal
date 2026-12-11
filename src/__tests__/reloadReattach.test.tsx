@@ -303,6 +303,86 @@ describe("how the reloaded page rebuilds its tabs", () => {
     ]);
   });
 
+  // P3-N1: a reload in the moment between the backend creating a shell and the pane learning
+  // its id. The pane saved the token it gave `create_pty`; the backend kept it with the session.
+  describe("a shell that was still starting when the page went away (P3-N1)", () => {
+    const starting: TerminalTab[] = [tab("t9", "new tab", [{ id: "p9", status: "connecting" }])];
+    const spawning: ReloadCapturable = {
+      reloadCapture: () => null,
+      reloadSpawnToken: () => "tok-9",
+    };
+
+    it("the old page saves the pane's spawn token instead of a session id", () => {
+      const seed = buildReloadSeed(starting, "t9", { p9: spawning });
+      expect(seed.tabs[0].panes[0]).toMatchObject({ id: "p9", spawnToken: "tok-9" });
+      expect(seed.tabs[0].panes[0].adopt).toBeUndefined();
+      // Round-trips through sessionStorage.
+      const store = memoryStorage();
+      saveReloadSeed(seed, store);
+      expect(takeReloadSeed(store)!.tabs[0].panes[0].spawnToken).toBe("tok-9");
+    });
+
+    it("the new page puts that shell back in its pane: no extra Recovered tab", () => {
+      const saved = buildReloadSeed(starting, "t9", { p9: spawning });
+      const seed = buildReattachSeed(saved, [
+        detached("pty-started", { spawn_token: "tok-9", cols: 100, rows: 31 }),
+      ]);
+      const tabs = seed!.reattach.tabs;
+      expect(tabs.map((t) => t.title)).toEqual(["new tab"]);
+      expect(tabs[0].panes[0].adopt).toEqual({
+        ptyId: "pty-started",
+        snapshot: "",
+        cols: 100,
+        rows: 31,
+      });
+      // The token has done its job; it is not carried into the new page's tabs.
+      expect(tabs[0].panes[0].spawnToken).toBeUndefined();
+    });
+
+    it("a token no kept session carries starts the pane fresh; strangers are still recovered", () => {
+      const saved = buildReloadSeed(starting, "t9", { p9: spawning });
+      const seed = buildReattachSeed(saved, [detached("pty-other", { spawn_token: "tok-x" })]);
+      const tabs = seed!.reattach.tabs;
+      expect(tabs.map((t) => t.title)).toEqual(["new tab", "Recovered"]);
+      expect(tabs[0].panes[0].adopt).toBeUndefined();
+      expect(tabs[1].panes[0].adopt?.ptyId).toBe("pty-other");
+    });
+
+    it("a session id wins over a token, and one session is never attached twice", () => {
+      const saved: SavedReload = {
+        version: 1,
+        activeIndex: 0,
+        tabs: [
+          {
+            title: "two",
+            splitDirection: "vertical",
+            activePaneId: "a",
+            panes: [
+              { id: "a", adopt: { ptyId: "pty-1", snapshot: "", cols: 80, rows: 24 } },
+              { id: "b", spawnToken: "tok-1" },
+            ],
+          },
+        ],
+      };
+      const seed = buildReattachSeed(saved, [detached("pty-1", { spawn_token: "tok-1" })]);
+      const panes = seed!.reattach.tabs[0].panes;
+      expect(panes.map((p) => p.adopt?.ptyId)).toEqual(["pty-1", undefined]);
+    });
+
+    it("a damaged token in the saved copy is not trusted", () => {
+      const store = memoryStorage();
+      store.setItem(
+        RELOAD_SEED_KEY,
+        JSON.stringify({
+          version: 1,
+          activeIndex: 0,
+          tabs: [{ title: "x", splitDirection: "none", panes: [{ id: "p", spawnToken: 42 }] }],
+        })
+      );
+      expect(takeReloadSeed(store)!.tabs).toEqual([]);
+    });
+  });
+
   it("takes the sessions exactly once: a second mount of the page gets an ordinary start", async () => {
     const store = memoryStorage();
     saveReloadSeed(saved, store);

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -99,9 +100,12 @@ describe.skipIf(!usable)("UPDATE_SIGNING_KEY format (sign-release-checksums.sh)"
     const r = sign(k.pem, "good", k.publicFile);
     expect(r.status, r.stderr).toBe(0);
     const sums = readFileSync(join(r.out, "SHA256SUMS"), "utf8");
-    // sha256sum writes "<hash>  <name>" (Ubuntu, where the release signs) or "<hash> *<name>"
-    // (binary mode, Git Bash); the app accepts both.
-    expect(sums).toMatch(/^[0-9a-f]{64} [ *]kai_9\.9\.9_x64-setup\.exe\n$/);
+    // Always "<hash>  <name>" (two spaces), whichever sha256sum ran: Git Bash's own writes
+    // "<hash> *<name>". The app accepts both; the published file has one documented form.
+    expect(sums).toMatch(/^[0-9a-f]{64} {2}kai_9\.9\.9_x64-setup\.exe\n$/);
+    expect(sums).not.toContain("*");
+    const digest = createHash("sha256").update("installer bytes").digest("hex");
+    expect(sums).toBe(`${digest}  kai_9.9.9_x64-setup.exe\n`);
     expect(readFileSync(join(r.out, "SHA256SUMS.sig")).length).toBe(64);
     expect(r.stdout).toContain(k.publicHex); // the log names the public half only
     expect(r.stdout).not.toContain("PRIVATE KEY");

@@ -122,6 +122,27 @@ export function useCloseGuard({
     [ask]
   );
 
+  /**
+   * Closing the window (its last tab, its close button, the system asking). The backend checks
+   * again when it closes (R4: closing the last window quits Kai and ends every session, also
+   * ones no pane shows): it gets the sessions the user agreed to end, and refuses when more is
+   * at risk by then, which asks again. So this always goes through the policy, even with no
+   * live pane here. In a browser (no window to close) `fallback` runs instead.
+   */
+  const closeWindowProtected = useCallback(
+    (paneIds: string[], fallback: () => void) => {
+      void protect(
+        "window",
+        paneIds,
+        () => checkWork((ids) => PtyService.workReport(ids), liveSessionIds(paneIds, backendIdOf)),
+        async (acknowledged) => {
+          if (!(await closeAppWindow(acknowledged))) fallback();
+        }
+      ).catch((err: unknown) => console.warn("Close failed:", err));
+    },
+    [backendIdOf, protect]
+  );
+
   const guard = useCallback(
     (paneIds: string[], kind: CloseKind, proceed: () => void) => {
       if (busy.current) return;
@@ -145,14 +166,15 @@ export function useCloseGuard({
     (id: string) => {
       const tab = tabsRef.current.find((t) => t.id === id);
       if (!tab) return;
-      const kind: CloseKind = tabsRef.current.length <= 1 ? "window" : "tab";
-      guard(
-        tab.panes.map((p) => p.id),
-        kind,
-        () => closeTab(id)
-      );
+      const paneIds = tab.panes.map((p) => p.id);
+      if (tabsRef.current.length <= 1) {
+        // The last tab: closing it closes the window.
+        closeWindowProtected(paneIds, () => closeTab(id));
+        return;
+      }
+      guard(paneIds, "tab", () => closeTab(id));
     },
-    [tabsRef, guard, closeTab]
+    [tabsRef, guard, closeTab, closeWindowProtected]
   );
 
   const requestCloseActivePane = useCallback(() => {
@@ -174,8 +196,8 @@ export function useCloseGuard({
 
   /** Closing the whole window (its close button, or the system asking): every shell in it ends. */
   const requestCloseWindow = useCallback(() => {
-    guard(allPaneIds(), "window", () => void closeAppWindow());
-  }, [allPaneIds, guard]);
+    closeWindowProtected(allPaneIds(), () => {});
+  }, [allPaneIds, closeWindowProtected]);
 
   /**
    * Installing an update (REL2-02): Kai quits so the installer can replace it, which ends every

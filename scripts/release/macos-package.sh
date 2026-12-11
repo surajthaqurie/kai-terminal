@@ -29,10 +29,18 @@
 # value. When it is not required and no Apple credential is set (a development build), the
 # DMG is built unsigned and the script says so. A half-configured set always fails.
 #
-# Credentials (GitHub Actions secrets): APPLE_CERTIFICATE (base64 .p12, Developer ID
-# Application), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD
-# (app-specific password), APPLE_TEAM_ID. Never echoed; never written anywhere but a 0600
-# file deleted right after import, and the temporary keychain deleted on exit.
+# Credentials (GitHub Actions secrets in the `release` environment): APPLE_CERTIFICATE (base64
+# .p12, Developer ID Application), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+# APPLE_TEAM_ID, and for notarization ONE of:
+#   - an App Store Connect API key (preferred): APPLE_API_KEY (the AuthKey_<id>.p8 file's
+#     contents), APPLE_API_KEY_ID, APPLE_API_ISSUER. The key is written to a 0600 file, handed
+#     to `notarytool store-credentials --key <file>` and deleted at once: no secret is ever on
+#     a command line;
+#   - an Apple ID: APPLE_ID and APPLE_PASSWORD (an app-specific password). notarytool takes that
+#     password only as an argument (`--password`), so for the second or so that
+#     `store-credentials` runs it is visible in the process list of the (single-use) runner.
+# Never echoed; never written anywhere but 0600 files deleted right after use, and the temporary
+# keychain (which then holds the notary credentials) deleted on exit.
 set -euo pipefail
 
 APP="${1:?path to the .app bundle}"
@@ -52,13 +60,30 @@ case "${GITHUB_REF:-}" in refs/tags/v*) REQUIRE=1 ;; esac
 [ -d "$APP" ] || fail "no .app bundle at $APP"
 case "$ARCH" in aarch64 | x64) ;; *) fail "arch label must be aarch64 or x64, not '$ARCH'" ;; esac
 
-SIGNING_VARS=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY)
-NOTARY_VARS=(APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID)
+SIGNING_VARS=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID)
+API_KEY_VARS=(APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER)
+APPLE_ID_VARS=(APPLE_ID APPLE_PASSWORD)
+any_set() { local v; for v in "$@"; do [ -n "${!v:-}" ] && return 0; done; return 1; }
+if any_set "${API_KEY_VARS[@]}" && any_set "${APPLE_ID_VARS[@]}"; then
+  fail "notarization credentials for both an API key (APPLE_API_KEY...) and an Apple ID (APPLE_ID, APPLE_PASSWORD) are set; keep one (the API key is preferred; see RELEASE_GUIDE.md, section 1.2)."
+elif any_set "${API_KEY_VARS[@]}"; then
+  NOTARY_MODE=api-key
+  NOTARY_VARS=("${API_KEY_VARS[@]}")
+elif any_set "${APPLE_ID_VARS[@]}"; then
+  NOTARY_MODE=apple-id
+  NOTARY_VARS=("${APPLE_ID_VARS[@]}")
+else
+  NOTARY_MODE=none
+  NOTARY_VARS=()
+fi
 missing=()
 present=0
-for v in "${SIGNING_VARS[@]}" "${NOTARY_VARS[@]}"; do
+for v in "${SIGNING_VARS[@]}" ${NOTARY_VARS[@]+"${NOTARY_VARS[@]}"}; do
   if [ -n "${!v:-}" ]; then present=$((present + 1)); else missing+=("$v"); fi
 done
+if [ "$NOTARY_MODE" = none ]; then
+  missing+=("and either APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER (preferred) or APPLE_ID APPLE_PASSWORD")
+fi
 if [ "$present" -eq 0 ] && [ "$REQUIRE" -eq 0 ]; then
   SIGN=0
   echo "::warning::macOS packaging: no Apple signing credentials and signing is not required: building an UNSIGNED, un-notarized disk image (development build; Gatekeeper will block it on other Macs)."
@@ -66,7 +91,7 @@ elif [ "${#missing[@]}" -gt 0 ]; then
   if [ "$REQUIRE" -eq 1 ]; then
     fail "signing and notarization are required for this build, but these secrets are not set: ${missing[*]} (see RELEASE_GUIDE.md, section 1.2)."
   fi
-  fail "Apple signing credentials are only partly configured (missing: ${missing[*]}); set all six or none (see RELEASE_GUIDE.md, section 1.2)."
+  fail "Apple signing credentials are only partly configured (missing: ${missing[*]}); set all of them or none (see RELEASE_GUIDE.md, section 1.2)."
 else
   SIGN=1
 fi
@@ -150,9 +175,25 @@ if [ "$SIGN" -eq 1 ]; then
   security find-identity -v -p codesigning "$KC" | grep -qF "$APPLE_SIGNING_IDENTITY" ||
     fail "APPLE_SIGNING_IDENTITY does not name a valid code-signing identity in APPLE_CERTIFICATE"
   echo "signing identity found in the temporary keychain"
-  xcrun notarytool store-credentials kai-notary --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
-    --password "$APPLE_PASSWORD" --keychain "$KC" >/dev/null ||
-    fail "the notary service refused APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID"
+  if [ "$NOTARY_MODE" = api-key ]; then
+    (
+      umask 077
+      printf '%s\n' "$APPLE_API_KEY" >"$WORK/notary-key.p8"
+    )
+    xcrun notarytool store-credentials kai-notary --key "$WORK/notary-key.p8" --key-id "$APPLE_API_KEY_ID" \
+      --issuer "$APPLE_API_ISSUER" --keychain "$KC" >/dev/null || {
+      rm -f "$WORK/notary-key.p8"
+      fail "the notary service refused APPLE_API_KEY / APPLE_API_KEY_ID / APPLE_API_ISSUER"
+    }
+    rm -f "$WORK/notary-key.p8"
+    echo "notarization: App Store Connect API key $APPLE_API_KEY_ID"
+  else
+    # notarytool has no other way to take an Apple ID password (RELEASE_GUIDE.md 1.2).
+    xcrun notarytool store-credentials kai-notary --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+      --password "$APPLE_PASSWORD" --keychain "$KC" >/dev/null ||
+      fail "the notary service refused APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID"
+    echo "notarization: Apple ID (app-specific password)"
+  fi
 
   SIGN_ARGS=(--force --timestamp --options runtime --keychain "$KC" --sign "$APPLE_SIGNING_IDENTITY")
 

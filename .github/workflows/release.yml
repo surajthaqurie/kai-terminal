@@ -17,8 +17,22 @@ name: Release Packages
 #   independently, uploads into a draft and makes the release public only after checking it.
 #   A published release is never modified: a new build needs a new version.
 # - Least privilege: the workflow grants `contents: read`; `gate` may also read Actions runs;
-#   only `publish` writes (releases, attestations). Secrets reach only the steps that use them.
-#   Every job has a timeout. src/__tests__/workflowPolicy.test.ts fails if any of this drifts.
+#   only `publish` writes (releases, attestations) and only `publish` and `npm-publish` may
+#   mint an OIDC token. Secrets reach only the steps that use them: the Windows certificate
+#   reaches the bundle-and-sign step, never the compile step that runs npm scripts and cargo
+#   build scripts. Every job has a timeout.
+# - Protected environment (D3): every job that receives a signing secret runs in the
+#   `release` environment, whose protection rules (required reviewers; deployments only from
+#   v* tags and the default branch) are MANDATORY (RELEASE_GUIDE.md 1.6). The secrets live in
+#   that environment, so a run the rules do not admit gets none of them. Jobs that sign only
+#   when signing is required name the environment only then (an unsigned development build
+#   needs no approval and gets no secret).
+#   src/__tests__/workflowPolicy.test.ts and releaseWorkflow.test.ts fail if any of this drifts.
+# - Releases are immutable: a tag with a `-` suffix (v1.0.0-rc.1) is published as a
+#   prerelease, never as "latest"; nothing re-tags or replaces a published release.
+# - npm (opt-in, repository variable KAI_PUBLISH_NPM=true): `npm-pack` builds the CLI package
+#   from the tag with no credential; `npm-publish` publishes that tarball with npm trusted
+#   publishing (OIDC) and provenance.
 # - Reproducible inputs: every cargo command uses --locked (the committed Cargo.lock) and every
 #   installed tool is pinned to a version.
 
@@ -66,9 +80,29 @@ jobs:
     name: Signing preflight (KAI_REQUIRE_SIGNING)
     runs-on: ubuntu-22.04
     timeout-minutes: 10
+    # The signing secrets live in the protected environment; it is entered only when this run
+    # must sign (a tag, or a manual run with require_signing ticked).
+    environment: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.require_signing) && 'release' || '' }}
     outputs:
       require_signing: ${{ steps.check.outputs.require_signing }}
+      artifact_label: ${{ steps.label.outputs.label }}
     steps:
+      # L9: a manual run on a branch such as feature/x would put a "/" into every artifact name,
+      # which upload-artifact refuses. One sanitised label, used by every job.
+      - name: Label for the workflow artifacts
+        id: label
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then raw="$REF_NAME"; else raw="${INPUT_VERSION:-$REF_NAME}"; fi
+          label="$(printf '%s' "$raw" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-80)"
+          [ -n "$label" ] || label="manual"
+          echo "artifact label: $label"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+
       - name: Checkout the preflight check and the updater public key
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,14 +122,28 @@ jobs:
         id: check
         env:
           KAI_REQUIRE_SIGNING: ${{ inputs.require_signing && '1' || '' }}
+          # Windows: one of two modes (RELEASE_GUIDE.md 1.1). Public settings are variables.
+          WINDOWS_SIGNING_MODE: ${{ vars.WINDOWS_SIGNING_MODE }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_SIGNER_THUMBPRINT: ${{ vars.WINDOWS_SIGNER_THUMBPRINT }}
+          AZURE_SIGNING_TENANT_ID: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
+          AZURE_SIGNING_CLIENT_ID: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}
+          AZURE_SIGNING_CLIENT_SECRET: ${{ secrets.AZURE_SIGNING_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          WINDOWS_SIGNER_SUBJECT: ${{ vars.WINDOWS_SIGNER_SUBJECT }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Notarization: an App Store Connect API key (preferred) or an Apple ID.
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: node scripts/release/signing-preflight.mjs --scope all
 
@@ -275,6 +323,9 @@ jobs:
     needs: [gate, preflight]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    # Only the legs that sign (Windows, macOS), and only when signing is required, enter the
+    # protected environment that holds the certificates.
+    environment: ${{ needs.preflight.outputs.require_signing == 'true' && matrix.signs && 'release' || '' }}
     env:
       # 1 on every tag (also checked again inside each signing script) or when a manual run asked.
       KAI_REQUIRE_SIGNING: ${{ (startsWith(github.ref, 'refs/tags/v') || needs.preflight.outputs.require_signing == 'true') && '1' || '0' }}
@@ -294,12 +345,14 @@ jobs:
             target-name: windows-x86_64
             artifact-suffix: windows-x86_64
             bundles: nsis,msi
+            signs: true
           # Windows ARM64: NSIS installer only. The MSI (WiX) toolchain is not
           # supported on ARM64 hosts, and the x64 .msi already ships.
           - os: windows-11-arm
             target-name: windows-aarch64
             artifact-suffix: windows-aarch64
             bundles: nsis
+            signs: true
           # macOS: Tauri builds the .app only; scripts/release/macos-package.sh signs it,
           # notarizes and staples it, and only then builds, signs and notarizes the .dmg from it.
           - os: macos-15
@@ -307,11 +360,13 @@ jobs:
             artifact-suffix: macos-aarch64
             bundles: app
             dmg-arch: aarch64
+            signs: true
           - os: macos-15-intel
             target-name: macos-x86_64
             artifact-suffix: macos-x86_64
             bundles: app
             dmg-arch: x64
+            signs: true
 
     steps:
       - name: Checkout repository
@@ -350,35 +405,59 @@ jobs:
       - name: Fetch Node.js for the bundle
         run: node scripts/fetch-node.mjs
 
-      # Fails when signing is required and the certificate is missing; otherwise makes the
-      # bundler sign kai.exe, the NSIS installer and uninstaller and the MSI as it builds them.
-      - name: Prepare Windows Authenticode signing
+      # D5: compile and bundle are separate steps. This one runs every third-party build step
+      # (the frontend build, npm scripts, cargo build scripts and proc macros) and has NO signing
+      # credential in its environment. Everything after `--` goes to cargo: build exactly the
+      # committed Cargo.lock.
+      - name: Compile the app (no signing credentials)
+        shell: bash
+        run: npx tauri build --no-bundle --config src-tauri/tauri.bundled-node.conf.json -- --locked
+
+      # Linux and macOS: package the compiled app. Nothing is signed here (macOS is signed by
+      # macos-package.sh below, from the bundled .app).
+      - name: Bundle (${{ matrix.bundles }})
+        if: runner.os != 'Windows'
+        shell: bash
+        run: npx tauri bundle --bundles ${{ matrix.bundles }} --config src-tauri/tauri.bundled-node.conf.json
+
+      # Windows: the ONLY step that holds the signing credentials. It compiles nothing:
+      # `tauri bundle` packages the already-built kai.exe and, through bundle.windows.signCommand
+      # (windows-sign.ps1 -Sign), signs kai.exe, then the NSIS installer and its uninstaller and the
+      # MSI as it builds them. -Prepare fails when signing is required and no mode is configured.
+      # The decoded certificate is deleted at the end of the step and again by the always() step.
+      - name: Bundle and sign (${{ matrix.bundles }}, Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
+          WINDOWS_SIGNING_MODE: ${{ vars.WINDOWS_SIGNING_MODE }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: ./scripts/release/windows-sign.ps1 -Prepare
+          WINDOWS_SIGNER_THUMBPRINT: ${{ vars.WINDOWS_SIGNER_THUMBPRINT }}
+          AZURE_SIGNING_TENANT_ID: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
+          AZURE_SIGNING_CLIENT_ID: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}
+          AZURE_SIGNING_CLIENT_SECRET: ${{ secrets.AZURE_SIGNING_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          WINDOWS_SIGNER_SUBJECT: ${{ vars.WINDOWS_SIGNER_SUBJECT }}
+        run: |
+          ./scripts/release/windows-sign.ps1 -Prepare
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $config = if ($env:KAI_TAURI_SIGN_CONFIG) { $env:KAI_TAURI_SIGN_CONFIG } else { 'src-tauri/tauri.bundled-node.conf.json' }
+          npx tauri bundle --bundles ${{ matrix.bundles }} --config $config
+          $code = $LASTEXITCODE
+          ./scripts/release/windows-sign.ps1 -Cleanup
+          exit $code
 
-      - name: Build Tauri bundles (${{ matrix.bundles }})
-        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
-        env:
-          # Read by scripts/release/windows-sign.ps1, which the bundler runs per file (Windows only).
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ runner.os == 'Windows' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
-        with:
-          projectPath: .
-          # Everything after `--` goes to cargo: build exactly the committed Cargo.lock.
-          args: --bundles ${{ matrix.bundles }} --config ${{ env.KAI_TAURI_SIGN_CONFIG || 'src-tauri/tauri.bundled-node.conf.json' }} -- --locked
-
-      - name: Verify Windows signatures
+      - name: Verify Windows signatures (valid, and by the pinned signer)
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/release/windows-sign.ps1 -Verify src-tauri/target/release/bundle
 
-      - name: Remove the Windows signing certificate
+      - name: Remove the Windows signing credentials
         if: always() && runner.os == 'Windows'
         shell: pwsh
-        run: if ($env:KAI_SIGN_PFX) { Remove-Item -LiteralPath $env:KAI_SIGN_PFX -Force -ErrorAction SilentlyContinue }
+        run: ./scripts/release/windows-sign.ps1 -Cleanup
 
       - name: Sign, notarize and package (macOS)
         if: runner.os == 'macOS'
@@ -387,9 +466,12 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
@@ -454,7 +536,7 @@ jobs:
       - name: Upload workflow artifacts (version, OS, arch in name)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kai-${{ github.ref_name || inputs.version }}-${{ matrix.artifact-suffix }}
+          name: kai-${{ needs.preflight.outputs.artifact_label }}-${{ matrix.artifact-suffix }}
           # Upload only final installers. Do NOT use bundle/**/*: that captures
           # intermediates (AppDir contents, deb control/data.tar.gz,
           # dmg support files, share/create-dmg, .app directories) which then
@@ -508,7 +590,7 @@ jobs:
       - name: Download the installers built for this platform
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: kai-${{ github.ref_name || inputs.version }}-${{ matrix.artifact }}
+          name: kai-${{ needs.preflight.outputs.artifact_label }}-${{ matrix.artifact }}
           path: artifacts
 
       - name: Find the installer under test
@@ -533,12 +615,19 @@ jobs:
           docker run --rm -v "$PWD/artifacts:/artifacts:ro" -v "$PWD/scripts/release:/smoke:ro" "${{ matrix.image }}" \
             bash /smoke/smoke-linux.sh "${{ matrix.format }}" "/${{ steps.find.outputs.file }}" "${{ steps.find.outputs.version }}"
 
+      # L8: with signing required, the installer and kai.exe must be signed by the PINNED signer
+      # (public repository variables), not merely carry some valid signature.
       - name: Smoke test (Windows)
         if: matrix.kind == 'windows'
         shell: pwsh
+        env:
+          WINDOWS_SIGNER_THUMBPRINT: ${{ vars.WINDOWS_SIGNER_THUMBPRINT }}
+          WINDOWS_SIGNER_SUBJECT: ${{ vars.WINDOWS_SIGNER_SUBJECT }}
         run: |
           $require = @{}
-          if ($env:KAI_REQUIRE_SIGNING -eq '1') { $require = @{ RequireSignature = $true } }
+          if ($env:KAI_REQUIRE_SIGNING -eq '1') {
+            $require = @{ RequireSignature = $true; ExpectedThumbprint = "$env:WINDOWS_SIGNER_THUMBPRINT"; ExpectedSubject = "$env:WINDOWS_SIGNER_SUBJECT" }
+          }
           ./scripts/release/smoke-windows.ps1 -Format ${{ matrix.format }} -Installer "${{ steps.find.outputs.file }}" -Version "${{ steps.find.outputs.version }}" @require
 
       - name: Smoke test (macOS)
@@ -551,16 +640,14 @@ jobs:
           bash scripts/release/smoke-macos.sh "${{ steps.find.outputs.file }}" "${{ steps.find.outputs.version }}" $flag
 
   # ------------------------------------------------------------------
-  # Publish verified artifacts to GitHub Releases. Runs only when the
-  # preflight, gate, every bundle and every smoke test succeeded.
-  # ------------------------------------------------------------------
-  # ------------------------------------------------------------------
   # Updater interop (CI2-06): signs stand-in installers with the REAL
   # UPDATE_SIGNING_KEY through the real release script, then runs the app's
   # own verifier (update_verify.rs, ring) on the result with the public key
   # compiled into the app. ci.yml runs the same check with a throwaway key;
   # this one proves the production key, the script and the shipped verifier
-  # agree before anything is published. Read-only; the key reaches one step.
+  # agree before anything is published. Read-only; the key reaches one step,
+  # and only in the protected environment (a run its rules do not admit,
+  # e.g. a manual run from another branch, never gets the key).
   # ------------------------------------------------------------------
   updater-interop:
     name: Updater signature interop (release key -> app verifier)
@@ -568,6 +655,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || needs.preflight.outputs.require_signing == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    environment: release
     permissions:
       contents: read
     steps:
@@ -620,12 +708,17 @@ jobs:
             --ignored --exact verifies_the_openssl_signed_release_files --nocapture 2>&1 | tee interop-test.log
           grep -q "test result: ok. 1 passed" interop-test.log
 
+  # ------------------------------------------------------------------
+  # Publish verified artifacts to GitHub Releases. Runs only when the
+  # preflight, gate, every bundle and every smoke test succeeded.
+  # ------------------------------------------------------------------
   publish:
     name: Publish GitHub Release
     needs: [preflight, gate, build, smoke, updater-interop]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment: release
     # Job permissions replace the workflow's. contents: write creates the release; id-token and
     # attestations let this job have GitHub sign build provenance for the release files.
     permissions:
@@ -745,8 +838,10 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          # .deb/.exe/.msi/.dmg embed "_<version>_"; .rpm uses "-<version>-<release>".
-          bad=$(find release-artifacts -type f ! -name "*_${VERSION}_*" ! -name "*-${VERSION}-*.rpm" | sort)
+          # .deb/.exe/.msi/.dmg embed "_<version>_"; .rpm uses "-<version>-<release>", where a
+          # pre-release may be spelled with "~" (rpm versions hold no "-": 1.0.0~rc.1).
+          RPM_VERSION="$(printf '%s' "$VERSION" | tr '-' '~')"
+          bad=$(find release-artifacts -type f ! -name "*_${VERSION}_*" ! -name "*-${VERSION}-*.rpm" ! -name "*-${RPM_VERSION}-*.rpm" | sort)
           if [ -n "$bad" ]; then
             echo "Files not built for version $VERSION (would pollute release $GITHUB_REF_NAME):"
             echo "$bad"
@@ -831,7 +926,8 @@ jobs:
             echo
             cat <<'NOTES'
           ### What was checked before publishing
-          - Windows installers and `kai.exe` carry a valid Authenticode signature.
+          - Windows installers and `kai.exe` carry a valid Authenticode signature by the pinned
+            publisher certificate.
           - macOS apps and disk images are signed with a Developer ID, notarized by Apple and stapled.
           - Every installer was installed, launched until its window showed, and uninstalled on a
             clean machine: Windows (NSIS x64 and ARM64, MSI), macOS (Apple Silicon and Intel),
@@ -843,8 +939,32 @@ jobs:
           Every installer and SBOM has a build-provenance attestation signed by GitHub. With the
           GitHub CLI: `gh attestation verify <downloaded file> --repo surajthaqurie/kai-terminal`
           confirms it was built by this repository's release workflow and names the commit.
-          `sha256sum --check --ignore-missing SHA256SUMS` checks a download against the signed list.
 
+          `SHA256SUMS` is signed with the Kai release key, the Ed25519 key whose public half is
+          built into the app (`src-tauri/update-public-key.hex` at this tag; compare it there, not
+          only here). Save the public key below as `kai-release-key.pem`, download
+          `SHA256SUMS` and `SHA256SUMS.sig` next to the installer, then (OpenSSL 3; macOS's
+          LibreSSL cannot verify raw Ed25519 signatures):
+
+          ```
+          openssl pkeyutl -verify -pubin -inkey kai-release-key.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+          sha256sum --check --ignore-missing SHA256SUMS
+          ```
+
+          The first must print "Signature Verified Successfully", the second "OK" for your file
+          (macOS: `shasum -a 256 --check --ignore-missing SHA256SUMS`).
+
+          ### Release key (Ed25519 public key)
+          NOTES
+            echo
+            echo '```'
+            hex="$(tr -d '[:space:]' < src-tauri/update-public-key.hex)"
+            printf '%b' "$(printf '302a300506032b6570032100%s' "$hex" | sed 's/../\\x&/g')" > "$RUNNER_TEMP/release-key.der"
+            openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/release-key.der"
+            echo '```'
+            echo "(hex, as built into the app: \`$hex\`)"
+            echo
+            cat <<'NOTES'
           ### AI CLI policy
           - The app works with or without Codex CLI, Claude Code, or Gemini CLI installed.
           - Presence detection is optional, local-only (PATH probe, never executes
@@ -873,7 +993,9 @@ jobs:
             release-signing/SHA256SUMS.sig
             release-sbom/*.cdx.json
           draft: true
-          prerelease: false
+          # A tag with a suffix (v1.0.0-rc.1) is a prerelease: never "latest", and installed
+          # stable versions never offer it (the app reads /releases/latest).
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           body_path: release-body.md
           fail_on_unmatched_files: true
@@ -889,7 +1011,8 @@ jobs:
           assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)
           echo "Assets on $TAG:"
           echo "$assets"
-          foreign=$(echo "$assets" | grep -v -x -E 'SHA256SUMS(\.sig)?' | grep -v "_${VERSION}_" | grep -v -E -- "-${VERSION}-[^/]*\.rpm$" || true)
+          RPM_VERSION="$(printf '%s' "$VERSION" | tr '-' '~')"
+          foreign=$(echo "$assets" | grep -v -x -E 'SHA256SUMS(\.sig)?' | grep -v -F "_${VERSION}_" | grep -v -E -- "-(${VERSION//./\\.}|${RPM_VERSION//./\\.})-[^/]*\.rpm$" || true)
           if [ -n "$foreign" ]; then
             echo "::error::Release $TAG contains assets from another version:"
             echo "$foreign"
@@ -904,10 +1027,146 @@ jobs:
             diff <(echo "$expected") <(echo "$assets") || true
             exit 1
           fi
-          echo "Release $TAG holds exactly the verified version $VERSION assets."
+          # L7: the right names are not enough. Download what the draft actually serves and
+          # require every byte to be the verified file's.
+          rm -rf draft-check
+          mkdir draft-check
+          gh release download "$TAG" --dir draft-check
+          bad=0
+          while IFS= read -r -d '' verified; do
+            name="$(basename "$verified")"
+            want="$(sha256sum "$verified" | cut -d ' ' -f 1)"
+            got="$(sha256sum "draft-check/$name" | cut -d ' ' -f 1)"
+            if [ "$want" != "$got" ]; then
+              echo "::error::$name: the draft serves sha256 $got, the verified file is $want"
+              bad=1
+            fi
+          done < <(find release-artifacts release-signing release-sbom -type f -print0)
+          [ "$bad" -eq 0 ] || exit 1
+          # And the downloaded files check out on their own, as an installed app will check them.
+          KAI_RELEASE_VERSION="$VERSION" bash scripts/release/verify-release-signing.sh draft-check draft-check src-tauri/update-public-key.hex
+          (cd draft-check && sha256sum --check --strict SHA256SUMS)
+          echo "Release $TAG holds exactly the verified version $VERSION assets, byte for byte."
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "${{ github.ref_name }}" --draft=false --latest
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            *-*) gh release edit "$TAG" --draft=false --prerelease --latest=false ;;
+            *) gh release edit "$TAG" --draft=false --latest ;;
+          esac
+
+  # ------------------------------------------------------------------
+  # npm (M6), opt-in: the repository variable KAI_PUBLISH_NPM=true. The npm
+  # package (the `kai` CLI) is built from the tagged commit by `npm-pack`,
+  # which runs npm ci and the CLI build (third-party code) WITHOUT any
+  # publishing credential or OIDC permission. `npm-publish` only publishes
+  # that tarball, after the GitHub release is out, through npm trusted
+  # publishing (OIDC, no token stored anywhere) with a provenance statement.
+  # The maintainer configures the trusted publisher on npmjs.com
+  # (RELEASE_GUIDE.md 4.1).
+  # ------------------------------------------------------------------
+  npm-pack:
+    name: Pack the kai CLI for npm (opt-in)
+    needs: [gate]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.KAI_PUBLISH_NPM == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js v24 environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: "npm"
+          cache-dependency-path: "package-lock.json"
+
+      - name: The package version is the tag's
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          if [ "$pkg" != "$VERSION" ]; then
+            echo "::error::package.json is version $pkg, the tag is $GITHUB_REF_NAME."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      # prepack builds the CLI (npm run build:cli); the tarball holds bin/ and dist/cli/ only.
+      - name: Pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p npm-package
+          npm pack --pack-destination npm-package
+          ls -l npm-package
+          [ "$(find npm-package -name '*.tgz' | wc -l)" -eq 1 ] || { echo "::error::expected exactly one tarball"; exit 1; }
+
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: npm-package/*.tgz
+          if-no-files-found: error
+
+  npm-publish:
+    name: Publish the kai CLI to npm (trusted publishing, provenance)
+    needs: [publish, npm-pack]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.KAI_PUBLISH_NPM == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    environment: release
+    # id-token lets npm exchange this job's OIDC token for a one-off publish credential; the
+    # job runs no install script, build or package code, only `npm publish <tarball>`.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Setup Node.js v24 environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Download the package built from the tag
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: npm-package
+
+      - name: Check the package before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          tarball="$(find npm-package -name '*.tgz' | head -n 1)"
+          manifest="$(tar -xzOf "$tarball" package/package.json)"
+          name="$(printf '%s' "$manifest" | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).name")"
+          version="$(printf '%s' "$manifest" | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")"
+          echo "package $name@$version ($tarball)"
+          [ "$version" = "$VERSION" ] || { echo "::error::the tarball is version $version, the tag is $GITHUB_REF_NAME"; exit 1; }
+          # Trusted publishing needs npm 11.5.1 or newer.
+          npm_version="$(npm --version)"
+          if [ "$(printf '%s\n11.5.1\n' "$npm_version" | sort -V | head -n 1)" != "11.5.1" ]; then
+            echo "::error::npm $npm_version cannot use trusted publishing (needs 11.5.1 or newer)."
+            exit 1
+          fi
+
+      - name: Publish with provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          dist_tag=latest
+          case "$VERSION" in *-*) dist_tag=next ;; esac
+          npm publish "$(find npm-package -name '*.tgz' | head -n 1)" --provenance --access public --tag "$dist_tag" --ignore-scripts

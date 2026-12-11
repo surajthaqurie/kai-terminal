@@ -222,9 +222,11 @@ export async function sessionIds(s: Session): Promise<string[]> {
 
 /**
  * Ends the shell the app started with, as a quit would, so the next page load is a clean
- * start. Since REL2-04 a reload keeps a window's shells and rebuilds its tabs around them; a
- * setup reload while the first shell is still starting (its id not yet known to its pane)
- * would add a "Recovered" tab and every test would start from two (Phase 3 report, P3-N1).
+ * start. Since REL2-04 a reload keeps a window's shells and rebuilds its tabs around them, so
+ * without this every test would start with the previous test's shell. A setup reload while the
+ * first shell is still starting used to add a "Recovered" tab (Phase 3 report, P3-N1); the pane's
+ * spawn token now puts that shell back in its own pane, but a reload before the backend has even
+ * created the session still leaves one the page does not show, so the setup does not rely on it.
  * Waits for the backend to have the session (the frontend's spawn has registered it), ends it,
  * and waits until none is left.
  */

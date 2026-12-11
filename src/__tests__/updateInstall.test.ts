@@ -84,6 +84,17 @@ describe("applyInstallHint", () => {
   it("falls back to the default pick when the matching installer is missing", () => {
     expect(applyInstallHint(deb, [deb], "appimage")).toBe(deb);
     expect(applyInstallHint(exe, [exe], "msi")).toBe(exe);
+    expect(applyInstallHint(deb, [deb], "rpm")).toBe(deb);
+  });
+
+  it("D9: an rpm-based system updates through the .rpm of the same architecture", () => {
+    const rpm = asset("kai-9.9.9-1.x86_64.rpm");
+    const rpmArm = asset("kai-9.9.9-1.aarch64.rpm");
+    const withRpm = [...all, debArm, rpm, rpmArm];
+    expect(applyInstallHint(deb, withRpm, "rpm")).toBe(rpm);
+    expect(applyInstallHint(debArm, withRpm, "rpm")).toBe(rpmArm);
+    // An unknown hint changes nothing.
+    expect(applyInstallHint(deb, withRpm, "something")).toBe(deb);
   });
 });
 

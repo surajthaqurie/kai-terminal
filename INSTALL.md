@@ -125,9 +125,8 @@ Manifests for non-Debian formats are located in the `packaging/` folder. Snap an
 
 1. Download the `.dmg` file from [GitHub Releases](https://github.com/surajthaqurie/kai-terminal/releases/latest).
 2. Open the `.dmg` file and drag **Kai** into your **Applications** folder.
-3. **First launch note:** Unsigned release builds will display a macOS Gatekeeper prompt. To open:
-   - Right-click (or Control-click) the app in Applications and click **Open**.
-   - Or clear the quarantine attribute via terminal:
+3. **First launch:** releases after v0.2.3 are signed with a Developer ID and notarized by Apple, so Kai opens normally (macOS may ask once whether to open an app downloaded from the internet). Never clear the quarantine flag of a release that should be signed: if a release after v0.2.3 is reported as "damaged" or "unverified", do not open it; download it again from the release page and report it.
+   - **v0.2.3 and earlier only** (they were published unsigned and not notarized): right-click (or Control-click) the app in Applications and click **Open**, or clear the quarantine attribute:
      ```bash
      xattr -cr /Applications/"Kai.app"
      ```
@@ -227,7 +226,7 @@ npm run tauri build
 | **"WebView2 runtime not found" (Windows)** | Install Microsoft WebView2 runtime, then rerun the installer. |
 | **Missing `.deb` dependencies on Linux** | Run `sudo apt-get install -f` to fetch missing GTK/WebKit libraries. |
 | **AppImage fails with FUSE error** | Install `libfuse2` package, or launch with `--appimage-extract`. |
-| **"Developer cannot be verified" on macOS** | Right-click the app > click Open, or run `xattr -cr /Applications/"Kai.app"`. |
+| **"Developer cannot be verified" on macOS** | v0.2.3 and earlier (unsigned): right-click the app > click Open, or run `xattr -cr /Applications/"Kai.app"`. Later releases are signed and notarized: this message means the download is not a genuine release; delete it and download again from the release page. |
 | **PTY creation or directory error** | Verify shell executable exists on system; leave working directory empty to default to `$HOME`. |
 | **CLI reports stale results after editing files** | Re-index with `kai graph update <path>` (incremental detection compares mtime, ctime, and size). |
 | **CLI reports "No project registered" after disk changes** | The index under `~/.kai/projects/` may be corrupt or deleted; rerun `kai graph init <path>`. |

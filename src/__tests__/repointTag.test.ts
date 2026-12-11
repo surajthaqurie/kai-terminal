@@ -15,6 +15,25 @@ let root: string;
 let origin: string;
 let work: string;
 let env: NodeJS.ProcessEnv;
+let curlLog: string;
+let fakeBin: string;
+
+/**
+ * Stand-in for curl (the script's only network call: GET /repos/<repo>/releases/tags/<tag>).
+ * FAKE_CURL_STATUS is the HTTP status it answers ("fail" = no connection), FAKE_CURL_BODY the
+ * body; every URL asked for is appended to FAKE_CURL_LOG.
+ */
+const FAKE_CURL = [
+  "#!/bin/sh",
+  'out=""; prev=""; url=""',
+  'for a; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; url="$a"; done',
+  'printf \'%s\\n\' "$url" >> "$FAKE_CURL_LOG"',
+  '[ "$FAKE_CURL_STATUS" = "fail" ] && exit 6',
+  '[ -n "$out" ] && printf \'%s\' "$FAKE_CURL_BODY" > "$out"',
+  "printf '%s' \"$FAKE_CURL_STATUS\"",
+  "",
+].join("\n");
+const RELEASE = (draft: boolean) => `{"tag_name":"v1.0.0","draft": ${draft},"prerelease":false}`;
 
 function git(args: string[], cwd = work): string {
   const r = spawnSync("git", args, { cwd, env, encoding: "utf8" });
@@ -22,8 +41,26 @@ function git(args: string[], cwd = work): string {
   return r.stdout.trim();
 }
 
+/** Runs the script; `--repo owner/kai` is added unless the arguments name a repository. */
 function repoint(...args: string[]): { status: number | null; out: string } {
-  const r = spawnSync(BASH, [SCRIPT, ...args], { cwd: work, env, encoding: "utf8" });
+  return repointWith({}, ...args);
+}
+
+function repointWith(
+  extraEnv: Record<string, string>,
+  ...args: string[]
+): { status: number | null; out: string } {
+  const withRepo =
+    args.includes("--repo") || args.includes("--no-repo") ? args : [...args, "--repo", "owner/kai"];
+  // Put the stand-in curl first on PATH inside bash (Git for Windows' bash.exe prepends its own
+  // directories to whatever PATH it is given, so it cannot be set from here).
+  const prelude = 'PATH="$(cd "$1" && pwd):$PATH"; shift; exec bash "$@"';
+  const scriptArgs = withRepo.filter((a) => a !== "--no-repo");
+  const r = spawnSync(BASH, ["-c", prelude, "repoint", fakeBin, SCRIPT, ...scriptArgs], {
+    cwd: work,
+    env: { ...env, ...extraEnv },
+    encoding: "utf8",
+  });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
@@ -35,8 +72,19 @@ beforeEach(() => {
   work = path.join(root, "work");
   const emptyConfig = path.join(root, "gitconfig");
   fs.writeFileSync(emptyConfig, "");
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "curl"), FAKE_CURL, { mode: 0o755 });
+  curlLog = path.join(root, "curl.log");
+  fs.writeFileSync(curlLog, "");
+  fakeBin = toPosix(bin);
   env = {
     ...process.env,
+    FAKE_CURL_LOG: toPosix(curlLog),
+    FAKE_CURL_STATUS: "404",
+    FAKE_CURL_BODY: '{"message":"Not Found"}',
+    GITHUB_TOKEN: "",
+    GH_TOKEN: "",
     GIT_CONFIG_GLOBAL: emptyConfig,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_AUTHOR_NAME: "t",
@@ -137,5 +185,68 @@ describe.runIf(enabled)("scripts/repoint-tag.sh", () => {
   it("rejects a missing tag argument and unknown flags", () => {
     expect(repoint().status).toBe(1);
     expect(repoint("v1.0.0", "--bogus").status).toBe(1);
+  });
+
+  it("asks GitHub, read-only, whether the tag has a release", () => {
+    expect(repoint("v1.0.0", "--yes").status).toBe(0);
+    expect(fs.readFileSync(curlLog, "utf8").trim()).toBe(
+      "https://api.github.com/repos/owner/kai/releases/tags/v1.0.0"
+    );
+  });
+
+  it("D8: never moves a tag whose release is published, whatever the flags", () => {
+    fs.writeFileSync(path.join(work, "tracked.txt"), "two\n");
+    const oldTag = remoteTag("v1.0.0");
+    const head = git(["rev-parse", "HEAD"]);
+    for (const flags of [["--yes"], ["--yes", "--assume-no-release"], ["--dry-run"]]) {
+      const run = repointWith(
+        { FAKE_CURL_STATUS: "200", FAKE_CURL_BODY: RELEASE(false) },
+        "v1.0.0",
+        ...flags
+      );
+      expect(run.status, run.out).toBe(1);
+      expect(run.out).toContain("has a published GitHub release");
+    }
+    // Refused before anything changed: no commit, no push, the tag where it was.
+    expect(git(["rev-parse", "HEAD"])).toBe(head);
+    expect(git(["status", "--porcelain"])).toContain("M tracked.txt");
+    expect(remoteTag("v1.0.0")).toBe(oldTag);
+  });
+
+  it("a tag with only a draft release (a failed publish) may be moved", () => {
+    fs.writeFileSync(path.join(work, "tracked.txt"), "two\n");
+    const run = repointWith(
+      { FAKE_CURL_STATUS: "200", FAKE_CURL_BODY: RELEASE(true) },
+      "v1.0.0",
+      "--yes"
+    );
+    expect(run.status, run.out).toBe(0);
+    expect(run.out).toContain("only a draft");
+    expect(remoteTag("v1.0.0")).toBe(git(["rev-parse", "HEAD"]));
+  });
+
+  it("refuses when the release state cannot be found out, unless told no release exists", () => {
+    const oldTag = remoteTag("v1.0.0");
+    for (const extra of [{ FAKE_CURL_STATUS: "fail" }, { FAKE_CURL_STATUS: "403" }]) {
+      const run = repointWith(extra, "v1.0.0", "--yes");
+      expect(run.status, run.out).toBe(1);
+      expect(run.out).toContain("could not confirm that v1.0.0 has no published release");
+      expect(run.out).toContain("--assume-no-release");
+      expect(remoteTag("v1.0.0")).toBe(oldTag);
+    }
+    // Not a GitHub origin and no --repo: the state cannot be known either.
+    const noRepo = repoint("v1.0.0", "--yes", "--no-repo");
+    expect(noRepo.status).toBe(1);
+    expect(noRepo.out).toContain("origin is not a GitHub repository");
+    // The documented override, for a tag the user checked has no release.
+    fs.writeFileSync(path.join(work, "tracked.txt"), "two\n");
+    const forced = repointWith(
+      { FAKE_CURL_STATUS: "fail" },
+      "v1.0.0",
+      "--yes",
+      "--assume-no-release"
+    );
+    expect(forced.status, forced.out).toBe(0);
+    expect(remoteTag("v1.0.0")).toBe(git(["rev-parse", "HEAD"]));
   });
 });

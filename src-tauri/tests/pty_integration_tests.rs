@@ -68,6 +68,76 @@ impl TerminalEventEmitter for TestEventEmitter {
     }
 }
 
+/// The prompt marker Kai's shell integration draws (OSC 133;A, see `kai::pty::PromptState`).
+const PROMPT_MARKER: &str = "\x1b]133;A";
+
+/// How long a shell may go without printing anything before a wait gives up. Generous on
+/// purpose: these are progress-based waits (P2-11), so a slow, busy machine only makes them
+/// take longer; they fail only when nothing happens at all for this long.
+const STALL_LIMIT: Duration = Duration::from_secs(90);
+
+/// Waits until the shell whose output `text` returns is at its first prompt: the prompt marker
+/// has been drawn, or (a shell without Kai's integration, e.g. `sh`) it has printed a prompt
+/// character and then stopped printing for a moment. Replaces fixed start-up sleeps, which
+/// were too short on a busy machine.
+fn wait_for_shell_ready(text: impl Fn() -> String) {
+    let start = Instant::now();
+    let mut last_len = 0;
+    let mut last_change = Instant::now();
+    loop {
+        let now_text = text();
+        if now_text.contains(PROMPT_MARKER) {
+            return;
+        }
+        if now_text.len() != last_len {
+            last_len = now_text.len();
+            last_change = Instant::now();
+        } else if last_change.elapsed() >= Duration::from_millis(800)
+            && now_text.contains(['>', '$', '#', '%'])
+        {
+            return; // printed a prompt, then went quiet (the console set-up alone is not one)
+        }
+        assert!(
+            start.elapsed() < STALL_LIMIT,
+            "the shell printed no prompt within {STALL_LIMIT:?}: {now_text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Waits until `done()`; fails only when `progress()` (a byte count, a line count) has not
+/// changed for [`STALL_LIMIT`]. A flood on a loaded machine is slow, not stuck; a fixed overall
+/// deadline cannot tell the two apart.
+fn wait_while_progressing(what: &str, done: impl Fn() -> bool, progress: impl Fn() -> u64) {
+    let mut last = progress();
+    let mut last_change = Instant::now();
+    while !done() {
+        let now = progress();
+        if now != last {
+            last = now;
+            last_change = Instant::now();
+        }
+        assert!(
+            last_change.elapsed() < STALL_LIMIT,
+            "{what}: no progress for {STALL_LIMIT:?} (stuck at {last})"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Waits until `done()`, with a generous ceiling for something that has no progress to watch
+/// (a process exiting, a state change).
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < STALL_LIMIT,
+            "{what}: not within {STALL_LIMIT:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn default_test_shell() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
@@ -445,7 +515,7 @@ fn test_08_high_volume_output_and_memory() {
         )
         .expect("Failed to spawn PTY session");
 
-    std::thread::sleep(Duration::from_millis(500));
+    wait_for_shell_ready(|| emitter.get_text());
 
     // Generate high-volume loop output (500 iterations yielding ~25 KB output)
     #[cfg(not(target_os = "windows"))]
@@ -456,9 +526,12 @@ fn test_08_high_volume_output_and_memory() {
 
     manager.write_to_pty(&session.id, high_vol_cmd).unwrap();
 
-    assert!(
-        emitter.wait_for_output("HIGH_VOL_LINE_500_", 20),
-        "High-volume terminal output (500 lines) must be streamed completely without loss or memory crashes"
+    // High-volume terminal output (500 lines) must be streamed completely without loss or
+    // memory crashes. Progress-based: a busy machine is slower, not a failure (P2-11).
+    wait_while_progressing(
+        "500 lines of output",
+        || emitter.get_text().contains("HIGH_VOL_LINE_500_"),
+        || emitter.get_text().len() as u64,
     );
 
     manager.close_pty(&session.id).unwrap();
@@ -1366,7 +1439,7 @@ fn test_18_busy_sessions_reports_running_commands_only() {
     let ids = vec![session.id.clone(), "no-such-session".to_string()];
 
     // Let the prompt settle: an idle shell is not "running something".
-    std::thread::sleep(Duration::from_millis(1500));
+    wait_for_shell_ready(|| emitter.get_text());
     assert!(
         manager.busy_sessions(&ids).is_empty(),
         "an idle shell prompt must not be reported as busy"
@@ -1455,6 +1528,13 @@ struct FlowSession {
     peak_in_flight: Arc<Mutex<u64>>,
 }
 
+impl FlowSession {
+    /// Waits for the shell's first prompt (see [`wait_for_shell_ready`]).
+    fn wait_ready(&self) {
+        wait_for_shell_ready(|| self.text.lock().unwrap().clone());
+    }
+}
+
 /// Starts a shell whose output goes to a simulated frontend. With `ack_delay`, the
 /// frontend takes that long per chunk to hand it to the emulator and then
 /// acknowledges it; with `None` it never acknowledges (a stalled consumer).
@@ -1526,7 +1606,7 @@ fn test_19_flood_is_delivered_byte_exact_in_order_with_bounded_in_flight() {
     let manager = Arc::new(PtyManager::new());
     // A consumer far slower than the shell (~1.6 MB/s): without flow control the bytes in flight would pile up.
     let s = start_flow_session(&manager, Some(Duration::from_millis(40)));
-    std::thread::sleep(Duration::from_millis(1200));
+    s.wait_ready();
 
     const LINES: usize = 30_000; // ~2.4 MB: more than twice the 1 MiB high-water mark
     let file = write_numbered_file("exact", LINES);
@@ -1534,11 +1614,12 @@ fn test_19_flood_is_delivered_byte_exact_in_order_with_bounded_in_flight() {
         .write_to_pty(&s.info.id, &cat_command(&file))
         .expect("write");
 
-    let deadline = Instant::now() + Duration::from_secs(120);
     let last = format!("L{LINES:07}");
-    while Instant::now() < deadline && !s.text.lock().unwrap().contains(&last) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_while_progressing(
+        "the flood",
+        || s.text.lock().unwrap().contains(&last),
+        || s.bytes.load(Ordering::SeqCst),
+    );
     let got = s.text.lock().unwrap().clone();
     assert!(got.contains(&last), "the last line never arrived");
 
@@ -1566,16 +1647,24 @@ fn test_20_stalled_consumer_stops_the_producer_and_close_returns_promptly() {
     let manager = Arc::new(PtyManager::new());
     // A consumer that never acknowledges anything.
     let s = start_flow_session(&manager, None);
-    std::thread::sleep(Duration::from_millis(1200));
+    s.wait_ready();
 
     let file = write_numbered_file("stall", 250_000); // ~20 MB, far above the mark
     manager
         .write_to_pty(&s.info.id, &cat_command(&file))
         .expect("write");
 
-    // The shell is held at the bound instead of being drained into memory.
-    std::thread::sleep(Duration::from_secs(4));
+    // The shell is held at the bound instead of being drained into memory. Wait for the output
+    // to reach it (however slowly the machine produces it), then check that it stays there:
+    // it used to sleep 4 s and compare, which failed on a busy machine still ramping up.
+    wait_while_progressing(
+        "output reaching the high-water mark",
+        || manager.output_in_flight(&s.info.id).unwrap_or(0) >= kai::pty::FLOW_HIGH_WATER_BYTES,
+        || s.bytes.load(Ordering::SeqCst),
+    );
     let settled = s.bytes.load(Ordering::SeqCst);
+    // Long enough for more output to show if it were still flowing; far below the 30 s after
+    // which a session with no acknowledgement at all is given its credit back.
     std::thread::sleep(Duration::from_secs(2));
     let later = s.bytes.load(Ordering::SeqCst);
     let ceiling = kai::pty::FLOW_HIGH_WATER_BYTES + 512 * 1024;
@@ -1626,7 +1715,7 @@ fn test_20_stalled_consumer_stops_the_producer_and_close_returns_promptly() {
 fn test_21_a_session_that_ends_while_paused_still_reports_its_exit() {
     let manager = Arc::new(PtyManager::new());
     let s = start_flow_session(&manager, None);
-    std::thread::sleep(Duration::from_millis(1200));
+    s.wait_ready();
 
     let file = write_numbered_file("exit", 120_000);
     #[cfg(target_os = "windows")]
@@ -1636,17 +1725,25 @@ fn test_21_a_session_that_ends_while_paused_still_reports_its_exit() {
     manager.write_to_pty(&s.info.id, &command).expect("write");
 
     // The consumer never acknowledges; the shell is blocked mid-output and so cannot exit.
-    std::thread::sleep(Duration::from_secs(3));
+    // (Waits for the output to reach the bound rather than a fixed 3 s, P2-11.)
+    wait_while_progressing(
+        "output reaching the high-water mark",
+        || manager.output_in_flight(&s.info.id).unwrap_or(0) >= kai::pty::FLOW_HIGH_WATER_BYTES,
+        || s.bytes.load(Ordering::SeqCst),
+    );
     assert!(s.bytes.load(Ordering::SeqCst) > 0);
     assert!(!s.exited.load(Ordering::SeqCst), "it is blocked on output");
 
     // The consumer comes back and acknowledges everything it was sent.
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while Instant::now() < deadline && !s.exited.load(Ordering::SeqCst) {
-        let in_flight = manager.output_in_flight(&s.info.id).unwrap_or(0);
-        manager.ack_output(&s.info.id, in_flight);
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_while_progressing(
+        "the shell finishing once acknowledged",
+        || {
+            let in_flight = manager.output_in_flight(&s.info.id).unwrap_or(0);
+            manager.ack_output(&s.info.id, in_flight);
+            s.exited.load(Ordering::SeqCst)
+        },
+        || s.bytes.load(Ordering::SeqCst),
+    );
     assert!(
         s.exited.load(Ordering::SeqCst),
         "after the consumer resumed, the shell finished and its exit was reported"
@@ -1860,7 +1957,7 @@ fn test_23c_close_ends_a_shell_that_ignores_sighup() {
 fn flood_prompt_consumer(tag: &str) -> (bool, f64, Duration) {
     let manager = Arc::new(PtyManager::new());
     let s = start_flow_session(&manager, Some(Duration::ZERO));
-    std::thread::sleep(Duration::from_millis(1200));
+    s.wait_ready();
 
     const LINES: usize = 30_000; // ~2.4 MB
     let file = write_numbered_file(tag, LINES);
@@ -1870,11 +1967,12 @@ fn flood_prompt_consumer(tag: &str) -> (bool, f64, Duration) {
         .expect("write");
 
     let last = format!("L{LINES:07}");
-    // Functional bound only: a stalled flow-control loop never completes at all.
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while Instant::now() < deadline && !s.text.lock().unwrap().contains(&last) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    // Functional bound only: a stalled flow-control loop stops making progress at all.
+    wait_while_progressing(
+        "the flood",
+        || s.text.lock().unwrap().contains(&last),
+        || s.bytes.load(Ordering::SeqCst),
+    );
     let elapsed = started.elapsed();
     let completed = s.text.lock().unwrap().contains(&last);
     let rate = s.bytes.load(Ordering::SeqCst) as f64 / elapsed.as_secs_f64();
@@ -1889,7 +1987,7 @@ fn test_24_a_prompt_consumer_receives_a_whole_flood() {
     println!(
         "flood with a prompt consumer: {rate:.0} bytes/s over {elapsed:?} (not asserted here)"
     );
-    assert!(completed, "the flood never completed within 120 s");
+    assert!(completed, "the flood never completed");
 }
 
 /// Perf tier. Measured on the development machine (Windows 11, ConPTY): about 1.3 MB/s. The
@@ -2104,7 +2202,8 @@ fn test_running_work_report_follows_a_real_command() {
     };
 
     // At its prompt the shell is idle: nothing to protect, and never "unknown".
-    let idle = wait_for("idle", &|r| r.sessions == 1 && !r.at_risk(), 15);
+    wait_for_shell_ready(|| emitter.get_text());
+    let idle = wait_for("idle", &|r| r.sessions == 1 && !r.at_risk(), 90);
     assert!(idle.unknown.is_empty());
 
     #[cfg(not(target_os = "windows"))]
@@ -2123,6 +2222,202 @@ fn test_running_work_report_follows_a_real_command() {
     // A closed session cannot lose any work.
     manager.close_pty(&session.id).unwrap();
     assert_eq!(manager.work_report(Some(&ids)), WorkReport::default());
+}
+
+// ---------------------------------------------------------------------------
+// Running-work protection, R1: work the shell does in its own process. No child process
+// shows it (a cmd built-in loop, a PowerShell cmdlet, everything inside `wsl.exe`), so the
+// prompt markers Kai's shell integration draws decide: a command submitted after the last
+// prompt is running until the next prompt appears.
+// ---------------------------------------------------------------------------
+
+/// Spawns `shell` (`args`, `env`) and waits for its first prompt.
+fn spawn_shell(
+    manager: &PtyManager,
+    shell: &str,
+    args: Option<Vec<String>>,
+    env: Option<HashMap<String, String>>,
+) -> (kai::pty::PtySessionInfo, TestEventEmitter) {
+    let (emitter, _, _) = TestEventEmitter::new();
+    let info = manager
+        .create_pty(
+            Arc::new(emitter.clone()),
+            PtyCreateOptions {
+                shell_path: Some(shell.to_string()),
+                args,
+                cwd: None,
+                cols: 120,
+                rows: 30,
+                env,
+            },
+        )
+        .unwrap_or_else(|e| panic!("could not start {shell}: {e:?}"));
+    (info, emitter)
+}
+
+/// Waits for the prompt marker itself (a shell that is expected to have Kai's integration).
+fn wait_for_marker(emitter: &TestEventEmitter) {
+    wait_while_progressing(
+        "the first prompt marker",
+        || emitter.get_text().contains(PROMPT_MARKER),
+        || emitter.get_text().len() as u64,
+    );
+}
+
+/// Runs `command` (which prints `start` before its in-process work and `done` after it) and
+/// checks that the session is running work the whole time in between, then idle again.
+/// `start` and `done` must not appear in the echo of the typed command itself.
+fn assert_running_until_done(
+    manager: &PtyManager,
+    emitter: &TestEventEmitter,
+    id: &str,
+    command: &str,
+    start: &str,
+    done: &str,
+) {
+    let ids = vec![id.to_string()];
+    let report = || manager.work_report(Some(&ids));
+    wait_until("idle at the prompt", || {
+        let r = report();
+        r.sessions == 1 && !r.at_risk()
+    });
+    manager.write_to_pty(id, command).unwrap();
+    wait_while_progressing(
+        "the command starting",
+        || emitter.get_text().contains(start),
+        || emitter.get_text().len() as u64,
+    );
+    // From here until `done`, the shell is busy in its own process: no child to see.
+    let mut seen_running = 0;
+    while !emitter.get_text().contains(done) {
+        let r = report();
+        if emitter.get_text().contains(done) {
+            break; // finished between the two reads
+        }
+        assert_eq!(
+            r.running,
+            ids,
+            "in-process work must be running work, got {r:?}; output: {:?}",
+            emitter.get_text()
+        );
+        seen_running += 1;
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        seen_running > 0,
+        "the command finished before it could be checked; make it longer"
+    );
+    // Back at the prompt: idle again (the next prompt marker ends it).
+    wait_until("idle after the command", || {
+        let r = report();
+        r.sessions == 1 && !r.at_risk()
+    });
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn test_running_work_sees_cmd_builtins_and_children() {
+    let manager = PtyManager::new();
+    let shell = default_test_shell().unwrap();
+    let (session, emitter) = spawn_shell(&manager, &shell, None, None);
+    wait_for_marker(&emitter);
+    // A built-in loop runs inside cmd.exe itself; its last round prints the end word. `^`
+    // keeps the words whole in the output only, not in cmd's echo of the typed line.
+    assert_running_until_done(
+        &manager,
+        &emitter,
+        &session.id,
+        "echo R1_^START & for /l %i in (1,1,400000) do @if %i==400000 echo R1_^DONE\r\n",
+        "R1_START",
+        "R1_DONE",
+    );
+    // A child process (`ping`) is running work too, then idle again.
+    assert_running_until_done(
+        &manager,
+        &emitter,
+        &session.id,
+        "echo R1_^PING & ping -n 4 127.0.0.1 >nul & echo R1_^PONG\r\n",
+        "R1_PING",
+        "R1_PONG",
+    );
+    manager.close_pty(&session.id).unwrap();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn test_running_work_sees_powershell_cmdlets() {
+    // Windows PowerShell 5.1 is part of every supported Windows; a machine without it is a
+    // broken test machine, not a reason to pass.
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let powershell = format!("{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    assert!(
+        Path::new(&powershell).is_file(),
+        "test prerequisite missing: {powershell}"
+    );
+    let manager = PtyManager::new();
+    let (session, emitter) = spawn_shell(&manager, &powershell, Some(vec!["-NoLogo".into()]), None);
+    wait_for_marker(&emitter);
+    // `Start-Sleep` is a cmdlet: it runs inside powershell.exe, with no child process.
+    assert_running_until_done(
+        &manager,
+        &emitter,
+        &session.id,
+        "Write-Output ('R1_' + 'SLEEPING'); Start-Sleep -Seconds 5; Write-Output ('R1_' + 'AWAKE')\r",
+        "R1_SLEEPING",
+        "R1_AWAKE",
+    );
+    manager.close_pty(&session.id).unwrap();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn test_a_windows_shell_without_prompt_markers_is_unknown_never_idle() {
+    // A caller-supplied PROMPT replaces Kai's integration (the same as a shell Kai cannot
+    // instrument): no markers ever appear. The process check would call it idle, but it cannot
+    // see in-process work, so the state is unknown, protected like running work.
+    let manager = PtyManager::new();
+    let shell = default_test_shell().unwrap();
+    let env = HashMap::from([("PROMPT".to_string(), "$P$G".to_string())]);
+    let (session, emitter) = spawn_shell(&manager, &shell, None, Some(env));
+    wait_for_shell_ready(|| emitter.get_text());
+    assert!(
+        !emitter.get_text().contains(PROMPT_MARKER),
+        "this shell must have no integration"
+    );
+    let ids = vec![session.id.clone()];
+    let report = manager.work_report(Some(&ids));
+    assert_eq!(report.unknown, ids, "no markers: unknown, got {report:?}");
+    assert!(report.running.is_empty());
+    manager.close_pty(&session.id).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn test_running_work_sees_a_bash_builtin_loop() {
+    // `--norc`: the user's own rc file cannot replace Kai's PROMPT_COMMAND in this test.
+    assert!(
+        Path::new("/bin/bash").is_file(),
+        "test prerequisite missing: /bin/bash"
+    );
+    let manager = PtyManager::new();
+    let (session, emitter) = spawn_shell(
+        &manager,
+        "/bin/bash",
+        Some(vec!["--norc".into(), "--noprofile".into()]),
+        None,
+    );
+    wait_for_marker(&emitter);
+    // A loop of builtins keeps bash itself in the foreground: the foreground check alone
+    // says idle.
+    assert_running_until_done(
+        &manager,
+        &emitter,
+        &session.id,
+        "echo R1_''START; i=0; while [ $i -lt 2000000 ]; do i=$((i+1)); done; echo R1_''DONE\n",
+        "R1_START",
+        "R1_DONE",
+    );
+    manager.close_pty(&session.id).unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -2176,7 +2471,7 @@ fn collect_held_until(manager: &PtyManager, id: &str, marker: &str, secs: u64) -
 fn test_27_reload_with_an_idle_terminal_keeps_and_reattaches_it() {
     let manager = PtyManager::new();
     let (info, emitter) = spawn_in(&manager, "main");
-    std::thread::sleep(Duration::from_millis(1500)); // its prompt reaches the old page
+    wait_for_shell_ready(|| emitter.get_text()); // its prompt reaches the old page
 
     assert_eq!(manager.detach_for_reload("main"), 1);
     assert_eq!(manager.detached_count("main"), 1);
@@ -2186,7 +2481,17 @@ fn test_27_reload_with_an_idle_terminal_keeps_and_reattaches_it() {
     manager
         .write_to_pty(&info.id, &line("echo RELOAD_IDLE_MARK_27"))
         .unwrap();
-    std::thread::sleep(Duration::from_millis(2000));
+    // The command has run once the shell is back at its prompt. Prompt markers are seen while
+    // the output is held, so that is visible without releasing anything; a shell without
+    // Kai's integration gets a fixed pause instead.
+    if before.contains(PROMPT_MARKER) {
+        let ids = vec![info.id.clone()];
+        wait_until("the echo finishing", || {
+            !manager.work_report(Some(&ids)).at_risk()
+        });
+    } else {
+        std::thread::sleep(Duration::from_millis(2000));
+    }
     assert_eq!(
         emitter.get_text(),
         before,
@@ -2202,11 +2507,12 @@ fn test_27_reload_with_an_idle_terminal_keeps_and_reattaches_it() {
         "handed over exactly once (a duplicate mount gets nothing)"
     );
 
-    let released = manager.handoff_finish(&info.id);
+    let seen = collect_held_until(&manager, &info.id, "RELOAD_IDLE_MARK_27", 90);
     assert!(
-        released.data.concat().contains("RELOAD_IDLE_MARK_27"),
+        seen.contains("RELOAD_IDLE_MARK_27"),
         "output produced during the reload is handed to the new page"
     );
+    let released = manager.handoff_finish(&info.id);
     assert!(!released.exited);
 
     // Live again for the new page.
@@ -2220,8 +2526,8 @@ fn test_27_reload_with_an_idle_terminal_keeps_and_reattaches_it() {
 #[test]
 fn test_28_reload_with_a_running_process_keeps_it_running_and_protected() {
     let manager = PtyManager::new();
-    let (info, _emitter) = spawn_in(&manager, "main");
-    std::thread::sleep(Duration::from_millis(1500));
+    let (info, emitter) = spawn_in(&manager, "main");
+    wait_for_shell_ready(|| emitter.get_text());
     #[cfg(not(target_os = "windows"))]
     let long_cmd = "sleep 4; echo RUNNING_DONE_28";
     #[cfg(target_os = "windows")]
@@ -2255,7 +2561,7 @@ fn test_29_reload_while_output_is_arriving_loses_and_duplicates_nothing() {
     let manager = Arc::new(PtyManager::new());
     let s = start_flow_session(&manager, Some(Duration::from_millis(1)));
     manager.set_owner(&s.info.id, "main");
-    std::thread::sleep(Duration::from_millis(1200));
+    s.wait_ready();
 
     const LINES: usize = 20_000;
     let file = write_numbered_file("reload", LINES);
@@ -2263,14 +2569,11 @@ fn test_29_reload_while_output_is_arriving_loses_and_duplicates_nothing() {
         .write_to_pty(&s.info.id, &cat_command(&file))
         .unwrap();
     // Reload mid-flood.
-    let start = Instant::now();
-    while !s.text.lock().unwrap().contains("L0000500") {
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "the flood never started"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_while_progressing(
+        "the flood starting",
+        || s.text.lock().unwrap().contains("L0000500"),
+        || s.bytes.load(Ordering::SeqCst),
+    );
     assert_eq!(manager.detach_for_reload("main"), 1);
     std::thread::sleep(Duration::from_millis(1500)); // the flood keeps going, held
 
@@ -2279,11 +2582,11 @@ fn test_29_reload_while_output_is_arriving_loses_and_duplicates_nothing() {
     let shown_by_old_page = s.text.lock().unwrap().clone();
     let released = manager.handoff_finish(&s.info.id).data.concat();
     let last = format!("L{LINES:07}");
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while !released.contains(&last) && !s.text.lock().unwrap().contains(&last) {
-        assert!(Instant::now() < deadline, "the last line never arrived");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_while_progressing(
+        "the last line arriving",
+        || released.contains(&last) || s.text.lock().unwrap().contains(&last),
+        || s.bytes.load(Ordering::SeqCst),
+    );
     let live_after = s.text.lock().unwrap()[shown_by_old_page.len()..].to_string();
     let combined = format!("{shown_by_old_page}{released}{live_after}");
     let numbers = line_numbers(&combined);
@@ -2300,10 +2603,12 @@ fn test_29_reload_while_output_is_arriving_loses_and_duplicates_nothing() {
 #[test]
 fn test_30_reload_detaches_only_the_reloaded_windows_sessions() {
     let manager = PtyManager::new();
-    let (a, _) = spawn_in(&manager, "main");
-    let (b, _) = spawn_in(&manager, "main");
+    let (a, a_emitter) = spawn_in(&manager, "main");
+    let (b, b_emitter) = spawn_in(&manager, "main");
     let (other, other_emitter) = spawn_in(&manager, "term-2");
-    std::thread::sleep(Duration::from_millis(1500));
+    for e in [&a_emitter, &b_emitter, &other_emitter] {
+        wait_for_shell_ready(|| e.get_text());
+    }
 
     assert_eq!(manager.detach_for_reload("main"), 2);
     // A second reload before the page attached keeps them (and lists nothing twice).
@@ -2336,21 +2641,25 @@ fn test_30_reload_detaches_only_the_reloaded_windows_sessions() {
 #[test]
 fn test_31_closed_or_ended_sessions_and_a_page_that_never_attaches() {
     let manager = PtyManager::new();
-    let (closed, _) = spawn_in(&manager, "main");
-    let (ends, _) = spawn_in(&manager, "main");
-    let (never, _) = spawn_in(&manager, "main");
-    std::thread::sleep(Duration::from_millis(1500));
+    let (closed, closed_emitter) = spawn_in(&manager, "main");
+    let (ends, ends_emitter) = spawn_in(&manager, "main");
+    let (never, never_emitter) = spawn_in(&manager, "main");
+    for e in [&closed_emitter, &ends_emitter, &never_emitter] {
+        wait_for_shell_ready(|| e.get_text());
+    }
     assert_eq!(manager.detach_for_reload("main"), 3);
 
     // Closed on purpose meanwhile: nothing to attach to.
     manager.close_pty(&closed.id).unwrap();
     // Ends by itself during the reload: kept, so the new page shows it ended.
     manager.write_to_pty(&ends.id, &line("exit 3")).unwrap();
-    let start = Instant::now();
-    while manager.get_session_info(&ends.id).is_some() {
-        assert!(start.elapsed() < Duration::from_secs(15), "never exited");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    // Wait for the exit to have been reported (held), not only for the session to be gone: the
+    // waiter removes the session first, then flushes the reader and reports the exit, and only
+    // then forgets the session's route. Waiting for the session alone raced that report.
+    wait_until("the shell exiting and its exit being reported", || {
+        manager.get_session_info(&ends.id).is_none()
+            && manager.routes().owner_of(&ends.id).is_none()
+    });
 
     let taken: Vec<String> = manager
         .take_detached("main")
@@ -2388,9 +2697,11 @@ fn test_31_closed_or_ended_sessions_and_a_page_that_never_attaches() {
 #[test]
 fn test_32_quitting_after_a_reload_ends_every_session() {
     let manager = PtyManager::new();
-    let (a, _) = spawn_in(&manager, "main");
-    let (b, _) = spawn_in(&manager, "term-3");
-    std::thread::sleep(Duration::from_millis(1500));
+    let (a, a_emitter) = spawn_in(&manager, "main");
+    let (b, b_emitter) = spawn_in(&manager, "term-3");
+    for e in [&a_emitter, &b_emitter] {
+        wait_for_shell_ready(|| e.get_text());
+    }
     manager.detach_for_reload("main");
     manager.detach_for_reload("term-3");
     let pids: Vec<u32> = [&a.id, &b.id]

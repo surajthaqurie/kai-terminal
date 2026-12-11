@@ -77,6 +77,7 @@ platform checks, not by this mechanism; the skip list shows them with their reas
 | `test_13_real_ai_cli_compatibility` | a real AI CLI on PATH (`agy`, `claude`, `gemini`, `codex`) | `cargo test ... --test pty_integration_tests -- --ignored --exact test_13_real_ai_cli_compatibility` | not run (no AI CLI on runners) |
 | `test_16_wsl_shell_round_trip` | Windows with a WSL distribution | `cargo test ... --test pty_integration_tests -- --ignored --exact test_16_wsl_shell_round_trip` | ci.yml `wsl` job |
 | `verifies_the_openssl_signed_release_files` (update_verify) | `KAI_TEST_SIGNED_RELEASE_DIR`: output of `scripts/sign-release-checksums.sh` | `RELEASE_GUIDE.md` section 1.3 | ci.yml (throwaway key), release.yml `updater-interop` (real key) |
+| `updates_n_minus_1_to_n_from_a_signed_local_release` (update_flow, Linux) | `KAI_TEST_UPDATE_FIXTURE_DIR` (a `kai_<version>_amd64.AppImage` stand-in with the `SHA256SUMS`/`.sig` that `scripts/sign-release-checksums.sh` wrote for it) and `KAI_TEST_SIGNED_RELEASE_PUBLIC_KEY_FILE` | the ci.yml step "Updater end to end" shows the commands | ci.yml, Linux (throwaway key) |
 | `perf_*` | a quiet machine (perf tier) | `npm run test:perf` | perf.yml |
 
 Every CI step that selects an ignored test by name also checks the output says `1 passed`:

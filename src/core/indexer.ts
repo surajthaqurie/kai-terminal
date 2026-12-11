@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import type {
+  IndexedDependency,
   IndexedFile,
   IndexedSymbol,
   ProjectIndex,
@@ -31,7 +32,7 @@ import { resolveAllDependencies } from "./importResolver";
 import { buildAliasLookup } from "./tsconfigAliases";
 import { buildPythonLayout } from "./pythonRoots";
 import { buildGoModules, buildRustCrates } from "./rustGoModules";
-import { ProjectIgnoreMatcher } from "./gitignore";
+import { IGNORE_FILE_NAMES, ProjectIgnoreMatcher, readIgnoreFileWithinRoot } from "./gitignore";
 import {
   DEFAULT_EXCLUDED_DIRS,
   classifyRelPath,
@@ -43,6 +44,7 @@ import {
   isSensitiveFileName,
   matchesIgnorePattern,
   readVerifiedFile,
+  redactSecrets,
   relativeWithinRoot,
   safeErrorMessage,
   toPosixRel,
@@ -69,8 +71,14 @@ const MAX_FILE_SIZE_BYTES = 512 * 1024; // 512 KB
 export const DEFAULT_MAX_TOTAL_FILES = 10000;
 /** Bounds for `KAI_MAX_INDEX_FILES`: a value outside is clamped, not rejected. */
 export const MIN_ENV_MAX_TOTAL_FILES = 100;
-/** Ceiling for any cap (env or option): the index is one JSON snapshot loaded whole. */
-export const HARD_MAX_TOTAL_FILES = 50000;
+/**
+ * Ceiling for any cap (env or option): the index is one JSON snapshot loaded whole, and
+ * `index.json` may not exceed `MAX_INDEX_FILE_BYTES` (256 MB; registry.ts). Measured in
+ * format 2: 2.3-5.8 KB per file on real repositories, 8.0 KB on the heaviest seen, 3.6 KB
+ * on a synthetic TypeScript project. 30,000 files at 8 KB is 240 MB, under the ceiling.
+ * (50,000 in the older format, 10-21 KB per file, went past V8's 512 MB string limit.)
+ */
+export const HARD_MAX_TOTAL_FILES = 30000;
 const MAX_TRAVERSAL_DEPTH = 20;
 
 /**
@@ -262,11 +270,10 @@ export function loadIgnorePatterns(projectRoot: string): string[] {
       if (!isWithinProjectBoundary(realTarget, canonicalRoot)) {
         continue; // Symlink points outside project boundary
       }
-      const stat = fs.statSync(realTarget);
-      if (!stat.isFile() || stat.size > MAX_FILE_SIZE_BYTES) {
-        continue;
-      }
-      const content = fs.readFileSync(realTarget, "utf-8");
+      // Opened, checked and read through the verified reader, up to the size cap (S5).
+      const read = readVerifiedFile(realTarget, MAX_FILE_SIZE_BYTES, { root: canonicalRoot });
+      if (!read.ok) continue;
+      const content = read.buf.toString("utf-8");
       const lines = content
         .split("\n")
         .map((l) => l.trim())
@@ -304,19 +311,24 @@ export function loadProjectRules(projectRoot: string): string[] {
       if (targetRel === null) continue; // Symlink points outside project boundary
       const verdict = classifyRelPath(targetRel, "file");
       if (!verdict.allowed && verdict.reason === "sensitive") continue;
-      const read = readVerifiedFile(realTarget, MAX_FILE_SIZE_BYTES);
+      const read = readVerifiedFile(realTarget, MAX_FILE_SIZE_BYTES, { root: canonicalRoot });
       if (!read.ok) continue; // Missing, oversized, not a file, or swapped meanwhile
       const content = read.buf.toString("utf-8");
       if (isSensitiveContent(content)) {
         continue; // Exclude rule files containing credentials or secrets
       }
-      rules.push(`[Rule File: ${file}]\n${content.trim()}`);
+      // Stored in the index and returned by kai_get_context: secret values go (S1).
+      rules.push(`[Rule File: ${file}]\n${redactSecrets(content.trim(), { path: file })}`);
     } catch {
       // Ignore missing or unreadable rule file
     }
   }
   return rules;
 }
+
+// ---------------------------------------------------------------------------
+// Freshness check (detectStaleIndexEntries): runs before every graph read
+// ---------------------------------------------------------------------------
 
 /**
  * Files whose mtime/ctime fall within this window before the index snapshot
@@ -328,18 +340,18 @@ export function loadProjectRules(projectRoot: string): string[] {
  */
 const RACY_TIMESTAMP_WINDOW_MS = 5000;
 const RACY_REHASH_MAX_FILES = 200;
-
 /**
- * Fast detection of stale index entries after external filesystem changes.
- *
- * Covers modified/deleted tracked files (mtime/size/ctime, plus a content
- * re-hash for racily-clean files so a same-size edit with a preserved or
- * coarse timestamp is still caught), case-only renames (realpath basename
- * mismatch on case-insensitive filesystems), and untracked new files
- * (bounded readdir-only walk with the same exclusion rules as the indexer,
- * so excluded files never mark stale).
+ * A directory listing is reused while the directory's mtime and ctime are unchanged
+ * (creating, deleting or renaming an entry updates them on NTFS, ext4, APFS, ...), but
+ * never for longer than this: past it every directory is listed again, for filesystems
+ * that do not keep a directory's timestamps up to date (FAT/exFAT volumes, some network
+ * shares). The tracked files themselves are stat'ed on every check, whatever this says.
  */
-export function detectStaleIndexEntries(index: ProjectIndex): {
+export const FRESHNESS_RELIST_INTERVAL_MS = 30_000;
+/** Tracked files stat'ed concurrently by the asynchronous check. */
+const STAT_CONCURRENCY = 64;
+
+export interface StaleIndexReport {
   isStale: boolean;
   staleFiles: string[];
   deletedFiles: string[];
@@ -357,100 +369,227 @@ export function detectStaleIndexEntries(index: ProjectIndex): {
    * carries the current revision and the check then settles.
    */
   extractorOutdated: boolean;
-} {
-  const canonicalRoot = resolveCanonicalPath(index.meta.canonicalPath);
-  const staleFiles: string[] = [];
-  const deletedFiles: string[] = [];
-  const snapshotMs = Date.parse(index.generatedAt);
-  let racyRehashes = 0;
+}
 
-  // Directory listings, read once per directory, for the case-only-rename check
-  // below (a realpath per file costs ~7x a stat on Windows and dominated the
-  // whole freshness check).
-  const dirListings = new Map<string, Set<string> | null>();
+/** One entry of a remembered directory listing. */
+interface ListedEntry {
+  name: string;
+  isLink: boolean;
+  isDir: boolean;
+  isFile: boolean;
+  /** The shared policy's verdict on an ordinary (non-link) entry, decided when it was listed. */
+  allowed?: boolean;
+}
+
+/** What the freshness walk remembers about a directory between checks (P1). */
+interface DirListing {
+  mtimeMs: number;
+  ctimeMs: number;
+  /**
+   * Listed long enough after its last change that an unchanged mtime/ctime proves an
+   * unchanged listing (a listing taken in the same timestamp tick as a change is not).
+   */
+  settled: boolean;
+  /** The root-relative path the walk reached the directory by (verdicts depend on it). */
+  reachedAs: string;
+  entries: ListedEntry[];
+  /** Entry names exactly as on disk (the case-only-rename check needs the spelling). */
+  names: Set<string>;
+  /** The ignore files (`.gitignore`, `.ignore`) the directory holds, as a sorted key. */
+  ignoreFiles: string;
+}
+
+interface FreshnessMemo {
+  /** By identity key of the canonical directory. */
+  listings: Map<string, DirListing>;
+  /** Ignore files the walk read: path -> stat signature. Any change discards every listing. */
+  ignoreFiles: Map<string, string>;
+  /** When every directory was last listed afresh. */
+  listedAllAt: number;
+  /** Racily clean files whose bytes were verified after their timestamps settled: rel -> `sig|sha`. */
+  verified: Map<string, string>;
+}
+
+const freshnessMemos = new Map<string, FreshnessMemo>();
+const MAX_MEMO_ROOTS = 16;
+const MAX_VERIFIED_FILES = 200_000;
+
+function freshnessMemoFor(canonicalRoot: string): FreshnessMemo {
+  const key = normalizeCanonicalForIdentity(canonicalRoot);
+  let memo = freshnessMemos.get(key);
+  if (!memo) {
+    if (freshnessMemos.size >= MAX_MEMO_ROOTS) {
+      const oldest = freshnessMemos.keys().next().value;
+      if (oldest !== undefined) freshnessMemos.delete(oldest);
+    }
+    memo = { listings: new Map(), ignoreFiles: new Map(), listedAllAt: 0, verified: new Map() };
+    freshnessMemos.set(key, memo);
+  }
+  return memo;
+}
+
+/**
+ * Forget what the freshness check remembers about a project, so its next check lists
+ * every directory again (`changedRel` given: only the directories that path touches).
+ * Called on every write signal Kai sees: `kai_sync_graph`, `kai_refresh_index` and the
+ * `--watch` watcher's change events. Correctness never depends on it (directory
+ * timestamps already reveal created, deleted and renamed entries); it only makes a
+ * known change cost nothing to notice.
+ */
+export function invalidateFreshnessMemo(canonicalRoot?: string, changedRel?: string): void {
+  if (canonicalRoot === undefined) {
+    freshnessMemos.clear();
+    return;
+  }
+  const key = normalizeCanonicalForIdentity(canonicalRoot);
+  const memo = freshnessMemos.get(key);
+  if (!memo) return;
+  const rel = changedRel ? toPosixRel(changedRel).replace(/^\/+|\/+$/g, "") : "";
+  const base = rel.split("/").pop() ?? "";
+  if (!rel || (IGNORE_FILE_NAMES as readonly string[]).includes(base.toLowerCase())) {
+    freshnessMemos.delete(key);
+    return;
+  }
+  // The changed entry (if it is a directory) and the directory that holds it.
+  for (const r of [rel, rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : ""]) {
+    memo.listings.delete(
+      normalizeCanonicalForIdentity(r ? path.join(canonicalRoot, r) : canonicalRoot)
+    );
+  }
+}
+
+function statSignature(st: { size: number; mtimeMs: number; ctimeMs?: number }): string {
+  return `${st.size}:${st.mtimeMs}:${st.ctimeMs ?? ""}`;
+}
+
+/**
+ * The sha256 the indexer would compute for the file now, or null when it cannot be read
+ * as indexed (missing, changed while read, a link where none was, grown past the cap).
+ * Read through the verified reader with the indexer's own size cap, anchored at the root:
+ * every folder between the root and the file is checked not to be a link, so no
+ * realpath per file is needed.
+ */
+function liveContentHash(
+  canonicalRoot: string,
+  file: IndexedFile,
+  fullPath: string
+): string | null {
+  const target =
+    file.canonicalPath && relativeWithinRoot(canonicalRoot, file.canonicalPath) !== null
+      ? file.canonicalPath
+      : fullPath;
+  try {
+    const read = readVerifiedFile(target, MAX_FILE_SIZE_BYTES, { root: canonicalRoot });
+    if (!read.ok) return null;
+    return crypto.createHash("sha256").update(read.buf.toString("utf-8")).digest("hex");
+  } catch {
+    return null; // Unreadable now (a lock): reported stale, retried on the next check.
+  }
+}
+
+interface TrackedContext {
+  canonicalRoot: string;
+  snapshotMs: number;
+  memo: FreshnessMemo;
+  racyRehashes: number;
+  onDiskNameMatches: (full: string) => boolean;
+}
+
+/** One tracked file against its stat (null: it could not be stat'ed). */
+function judgeTrackedFile(
+  rel: string,
+  file: IndexedFile,
+  fullPath: string,
+  stat: fs.Stats | null,
+  c: TrackedContext
+): "ok" | "stale" | "deleted" {
+  if (!stat) return "deleted";
+  if (stat.mtimeMs !== file.mtimeMs || stat.size !== file.sizeBytes) return "stale";
+  // ctime cannot be set by user-space tools, so it exposes edits that
+  // restored mtime (e.g. `touch -r`, utimes) at the same size.
+  if (file.ctimeMs !== undefined && stat.ctimeMs !== undefined && stat.ctimeMs !== file.ctimeMs) {
+    return "stale";
+  }
+  // Racily clean: timestamps too close to the snapshot to prove the content is
+  // unchanged, so compare the actual bytes. A file verified once its timestamps had
+  // settled (RACY_TIMESTAMP_WINDOW_MS after them) needs no second look while its stat
+  // is the same: any later write moves mtime past the old tick, and restoring mtime
+  // moves ctime. Before, the same files were re-hashed on every check forever.
+  if (
+    Number.isFinite(c.snapshotMs) &&
+    c.snapshotMs - Math.max(file.mtimeMs, file.ctimeMs ?? 0) < RACY_TIMESTAMP_WINDOW_MS
+  ) {
+    const sig = `${statSignature(stat)}|${file.sha256}`;
+    if (c.memo.verified.get(rel) !== sig && c.racyRehashes < RACY_REHASH_MAX_FILES) {
+      c.racyRehashes++;
+      const live = liveContentHash(c.canonicalRoot, file, fullPath);
+      if (live !== file.sha256) return "stale";
+      if (Date.now() - Math.max(stat.mtimeMs, stat.ctimeMs) >= RACY_TIMESTAMP_WINDOW_MS) {
+        if (c.memo.verified.size >= MAX_VERIFIED_FILES) c.memo.verified.clear();
+        c.memo.verified.set(rel, sig);
+      }
+    }
+  }
+  // Case-only rename on case-insensitive filesystems: the old key still
+  // stats but the on-disk spelling differs. (Comparing against the real
+  // directory listing also means a symlinked file is not mistaken for a
+  // rename, which a basename-of-realpath comparison did.)
+  if (!c.onDiskNameMatches(fullPath)) return "stale";
+  return "ok";
+}
+
+/** Everything a check needs before the tracked files are judged. */
+function prepareFreshnessCheck(index: ProjectIndex) {
+  const canonicalRoot = resolveCanonicalPath(index.meta.canonicalPath);
+  const memo = freshnessMemoFor(canonicalRoot);
+  const scanIncomplete = index.scan?.fileLimitReached === true;
+  // New files first: the walk lists (or re-validates) every directory, and the
+  // case-only-rename check below reads the names it already has.
+  const namesByDir = new Map<string, Set<string> | null>();
+  let newFiles: string[] = [];
+  if (!scanIncomplete) {
+    try {
+      newFiles = detectUntrackedNewFiles(canonicalRoot, index, memo, namesByDir);
+    } catch {
+      newFiles = [];
+    }
+  }
+  // Directory listings, read once per directory, for the case-only-rename check (a
+  // realpath per file costs ~7x a stat on Windows and dominated the whole check).
   const onDiskNameMatches = (full: string): boolean => {
     const dir = path.dirname(full);
-    let names = dirListings.get(dir);
+    let names = namesByDir.get(dir);
     if (names === undefined) {
       try {
         names = new Set(fs.readdirSync(dir));
       } catch {
         names = null;
       }
-      dirListings.set(dir, names);
+      namesByDir.set(dir, names);
     }
-    // An unreadable directory cannot disprove the name (the stat above already succeeded).
+    // An unreadable directory cannot disprove the name (the stat already succeeded).
     return names === null || names.has(path.basename(full));
   };
+  const ctx: TrackedContext = {
+    canonicalRoot,
+    snapshotMs: Date.parse(index.generatedAt),
+    memo,
+    racyRehashes: 0,
+    onDiskNameMatches,
+  };
+  const tracked = Object.entries(index.files).map(
+    ([rel, file]) => [rel, file, path.join(canonicalRoot, rel)] as const
+  );
+  return { ctx, tracked, newFiles, scanIncomplete };
+}
 
-  for (const [relPath, file] of Object.entries(index.files)) {
-    const fullPath = path.join(canonicalRoot, relPath);
-    try {
-      let stat: fs.Stats;
-      try {
-        stat = fs.statSync(fullPath);
-      } catch {
-        deletedFiles.push(relPath);
-        continue;
-      }
-      if (stat.mtimeMs !== file.mtimeMs || stat.size !== file.sizeBytes) {
-        staleFiles.push(relPath);
-        continue;
-      }
-      // ctime cannot be set by user-space tools, so it exposes edits that
-      // restored mtime (e.g. `touch -r`, utimes) at the same size.
-      if (
-        file.ctimeMs !== undefined &&
-        stat.ctimeMs !== undefined &&
-        stat.ctimeMs !== file.ctimeMs
-      ) {
-        staleFiles.push(relPath);
-        continue;
-      }
-      // Racily clean: timestamps too close to the snapshot to prove the
-      // content is unchanged, so compare the actual bytes.
-      if (
-        Number.isFinite(snapshotMs) &&
-        snapshotMs - Math.max(file.mtimeMs, file.ctimeMs ?? 0) < RACY_TIMESTAMP_WINDOW_MS &&
-        racyRehashes < RACY_REHASH_MAX_FILES
-      ) {
-        racyRehashes++;
-        try {
-          const live = crypto
-            .createHash("sha256")
-            .update(fs.readFileSync(fullPath, "utf-8"))
-            .digest("hex");
-          if (live !== file.sha256) {
-            staleFiles.push(relPath);
-            continue;
-          }
-        } catch {
-          staleFiles.push(relPath);
-          continue;
-        }
-      }
-      // Case-only rename on case-insensitive filesystems: the old key still
-      // stats but the on-disk spelling differs. (Comparing against the real
-      // directory listing also means a symlinked file is not mistaken for a
-      // rename, which a basename-of-realpath comparison did.)
-      if (!onDiskNameMatches(fullPath)) {
-        staleFiles.push(relPath);
-      }
-    } catch {
-      deletedFiles.push(relPath);
-    }
-  }
-
-  let newFiles: string[] = [];
-  const scanIncomplete = index.scan?.fileLimitReached === true;
-  if (!scanIncomplete) {
-    try {
-      newFiles = detectUntrackedNewFiles(canonicalRoot, index);
-    } catch {
-      newFiles = [];
-    }
-  }
-
+function finishFreshnessCheck(
+  index: ProjectIndex,
+  staleFiles: string[],
+  deletedFiles: string[],
+  newFiles: string[],
+  scanIncomplete: boolean
+): StaleIndexReport {
   const extractorOutdated = index.extractorVersion !== EXTRACTOR_VERSION;
   // A capped snapshot is rebuilt once when the user has since raised the cap
   // through KAI_MAX_INDEX_FILES (an explicit setting only: the default cannot
@@ -470,20 +609,168 @@ export function detectStaleIndexEntries(index: ProjectIndex): {
 }
 
 /**
- * Bounded readdir-only scan for files present on disk that the index does
- * not track. Mirrors the indexer's exclusion rules (excluded dirs, dot
- * dirs, .gitignore patterns, sensitive names, binary extensions, size cap)
- * without reading file contents, so excluded files never report stale.
- * Collects at most 50 entries; finding even one proves staleness.
+ * Detection of stale index entries after external filesystem changes.
+ *
+ * Covers modified/deleted tracked files (mtime/size/ctime of EVERY tracked file on every
+ * call, plus a content re-hash for racily-clean files so a same-size edit with a
+ * preserved or coarse timestamp is still caught), case-only renames (on-disk spelling on
+ * case-insensitive filesystems), and untracked new files (a readdir-only walk with the
+ * same exclusion rules as the indexer, so excluded files never mark stale).
+ *
+ * What is remembered between calls in this process, and why nothing is hidden by it:
+ * a directory's listing (and the policy's verdict on its ordinary entries) is reused
+ * only while the directory's mtime and ctime are unchanged, it was listed after they
+ * settled, no ignore file changed, and it is younger than FRESHNESS_RELIST_INTERVAL_MS;
+ * a racily clean file's verified hash is reused only while its stat is unchanged.
+ * Tracked files are stat'ed on every call, so an edit is seen by the very next check.
+ */
+export function detectStaleIndexEntries(index: ProjectIndex): StaleIndexReport {
+  const { ctx, tracked, newFiles, scanIncomplete } = prepareFreshnessCheck(index);
+  const staleFiles: string[] = [];
+  const deletedFiles: string[] = [];
+  for (const [rel, file, fullPath] of tracked) {
+    let stat: fs.Stats | null;
+    try {
+      stat = fs.statSync(fullPath);
+    } catch {
+      stat = null;
+    }
+    let verdict: "ok" | "stale" | "deleted";
+    try {
+      verdict = judgeTrackedFile(rel, file, fullPath, stat, ctx);
+    } catch {
+      verdict = "deleted";
+    }
+    if (verdict === "stale") staleFiles.push(rel);
+    else if (verdict === "deleted") deletedFiles.push(rel);
+  }
+  return finishFreshnessCheck(index, staleFiles, deletedFiles, newFiles, scanIncomplete);
+}
+
+/** `fs.stat` of every path, at most `concurrency` at a time; null where it failed. */
+function statMany(paths: readonly string[], concurrency: number): Promise<Array<fs.Stats | null>> {
+  const out: Array<fs.Stats | null> = new Array<fs.Stats | null>(paths.length).fill(null);
+  if (paths.length === 0) return Promise.resolve(out);
+  return new Promise((resolve) => {
+    let next = 0;
+    let done = 0;
+    const launch = (): void => {
+      const i = next++;
+      fs.stat(paths[i], (err, st) => {
+        out[i] = err ? null : st;
+        done++;
+        if (next < paths.length) launch();
+        else if (done === paths.length) resolve(out);
+      });
+    };
+    for (let k = 0; k < Math.min(concurrency, paths.length); k++) launch();
+  });
+}
+
+/**
+ * The same check as `detectStaleIndexEntries`, with the tracked files stat'ed
+ * concurrently instead of one after another (the freshness gate of every graph read
+ * uses this: on Windows a synchronous stat per file was most of the gate's cost).
+ * Same answers; the event loop stays free while the stats run.
+ */
+export async function detectStaleIndexEntriesAsync(index: ProjectIndex): Promise<StaleIndexReport> {
+  const { ctx, tracked, newFiles, scanIncomplete } = prepareFreshnessCheck(index);
+  const stats = await statMany(
+    tracked.map((t) => t[2]),
+    STAT_CONCURRENCY
+  );
+  const staleFiles: string[] = [];
+  const deletedFiles: string[] = [];
+  for (let i = 0; i < tracked.length; i++) {
+    const [rel, file, fullPath] = tracked[i];
+    let verdict: "ok" | "stale" | "deleted";
+    try {
+      verdict = judgeTrackedFile(rel, file, fullPath, stats[i], ctx);
+    } catch {
+      verdict = "deleted";
+    }
+    if (verdict === "stale") staleFiles.push(rel);
+    else if (verdict === "deleted") deletedFiles.push(rel);
+  }
+  return finishFreshnessCheck(index, staleFiles, deletedFiles, newFiles, scanIncomplete);
+}
+
+const foldsNameCase = process.platform === "win32" || process.platform === "darwin";
+
+function ignoreFilesKey(names: Iterable<string>): string {
+  const found: string[] = [];
+  for (const n of names) {
+    const k = foldsNameCase ? n.toLowerCase() : n;
+    if ((IGNORE_FILE_NAMES as readonly string[]).includes(k)) found.push(k);
+  }
+  return found.sort().join("\n");
+}
+
+/**
+ * Readdir-only scan for files present on disk that the index does not track. Mirrors
+ * the indexer's exclusion rules (excluded dirs, dot dirs, .gitignore patterns, sensitive
+ * names, binary extensions, size cap) without reading file contents, so excluded files
+ * never report stale. Collects at most 50 entries; finding even one proves staleness.
+ *
+ * Each directory is stat'ed; its listing is read again only when its mtime/ctime moved
+ * (see `detectStaleIndexEntries` for what is remembered). `namesByDir` receives the
+ * listing of every directory visited, by its reached path.
  */
 function detectUntrackedNewFiles(
   canonicalRoot: string,
   index: ProjectIndex,
+  memo: FreshnessMemo,
+  namesByDir: Map<string, Set<string> | null>,
   limit: number = 50
 ): string[] {
   const found: string[] = [];
+  const now = Date.now();
+  // An ignore file edited in place changes no directory timestamp: every verdict may
+  // then be wrong, so all listings go.
+  for (const [file, sig] of memo.ignoreFiles) {
+    let current: string;
+    try {
+      current = statSignature(fs.statSync(file));
+    } catch {
+      current = "";
+    }
+    if (current !== sig) {
+      memo.listings.clear();
+      memo.ignoreFiles.clear();
+      break;
+    }
+  }
+  const relistAll = now - memo.listedAllAt > FRESHNESS_RELIST_INTERVAL_MS;
+  if (relistAll) {
+    memo.listings.clear();
+    memo.ignoreFiles.clear();
+  }
+
+  const listingsByRel = new Map<string, DirListing>();
   // The same ignore rules as the indexer's walk, nested `.gitignore` files included.
-  const ignore = new ProjectIgnoreMatcher(canonicalRoot);
+  // The listing already says whether a directory has an ignore file, so absent ones
+  // cost nothing (a realpath per directory and name did before).
+  const ignore = new ProjectIgnoreMatcher(canonicalRoot, {
+    readIgnoreFile: (dirRel, name) => {
+      const listing = listingsByRel.get(dirRel);
+      if (
+        listing &&
+        !listing.ignoreFiles.split("\n").includes(foldsNameCase ? name.toLowerCase() : name)
+      ) {
+        return null;
+      }
+      const text = readIgnoreFileWithinRoot(canonicalRoot, dirRel, name);
+      // Remembered even when refused (a link leading out, over the size cap): an edit
+      // in place that makes it readable must discard the listings too.
+      const full = path.join(canonicalRoot, dirRel, name);
+      try {
+        memo.ignoreFiles.set(full, statSignature(fs.statSync(full)));
+      } catch {
+        memo.ignoreFiles.set(full, "");
+      }
+      return text;
+    },
+  });
   // Visit directories in the same order, and dedupe them under the same
   // identity key, as the indexer's own walk. A directory reachable by two
   // paths (a link into the project) is then claimed by the same path in both
@@ -492,37 +779,82 @@ function detectUntrackedNewFiles(
   const visited = new Set<string>();
   visited.add(normalizeCanonicalForIdentity(canonicalRoot));
 
-  const walk = (dir: string, canonicalDir: string, depth: number): void => {
+  const walk = (
+    dir: string,
+    canonicalDir: string,
+    rel: string,
+    depth: number,
+    verdictsValid: boolean
+  ): void => {
     if (depth > MAX_TRAVERSAL_DEPTH) return;
-    let entries: fs.Dirent[];
+    const key = normalizeCanonicalForIdentity(canonicalDir);
+    let dirStat: fs.Stats;
     try {
-      // Listed through the canonical path, so a link swapped in after it was judged is
-      // not followed (for an ordinary directory the two paths are the same).
-      entries = fs.readdirSync(canonicalDir, { withFileTypes: true });
+      dirStat = fs.statSync(canonicalDir);
     } catch {
+      memo.listings.delete(key);
       return;
     }
-    for (const entry of entries) {
+    let listing = memo.listings.get(key);
+    let reuse =
+      listing !== undefined &&
+      listing.settled &&
+      listing.mtimeMs === dirStat.mtimeMs &&
+      listing.ctimeMs === dirStat.ctimeMs;
+    if (!reuse || !listing) {
+      let dirents: fs.Dirent[];
+      try {
+        // Listed through the canonical path, so a link swapped in after it was judged is
+        // not followed (for an ordinary directory the two paths are the same).
+        dirents = fs.readdirSync(canonicalDir, { withFileTypes: true });
+      } catch {
+        memo.listings.delete(key);
+        return;
+      }
+      const names = new Set(dirents.map((d) => d.name));
+      const fresh: DirListing = {
+        mtimeMs: dirStat.mtimeMs,
+        ctimeMs: dirStat.ctimeMs,
+        settled: now - Math.max(dirStat.mtimeMs, dirStat.ctimeMs) >= RACY_TIMESTAMP_WINDOW_MS,
+        reachedAs: rel,
+        entries: dirents.map((d) => ({
+          name: d.name,
+          isLink: d.isSymbolicLink(),
+          isDir: d.isDirectory(),
+          isFile: d.isFile(),
+        })),
+        names,
+        ignoreFiles: ignoreFilesKey(names),
+      };
+      // An ignore file that appeared or went away changes the verdicts below this directory.
+      if (listing && listing.ignoreFiles !== fresh.ignoreFiles) verdictsValid = false;
+      listing = fresh;
+      memo.listings.set(key, listing);
+      reuse = false;
+    } else if (listing.reachedAs !== rel) {
+      listing.reachedAs = rel;
+      reuse = false;
+    }
+    listingsByRel.set(rel, listing);
+    namesByDir.set(rel ? path.join(canonicalRoot, rel) : canonicalRoot, listing.names);
+    const reuseVerdicts = reuse && verdictsValid;
+
+    for (const entry of listing.entries) {
       if (found.length >= limit) return;
       const fullPath = path.join(dir, entry.name);
-      let rel: string;
-      try {
-        rel = toPosixRel(path.relative(canonicalRoot, fullPath));
-      } catch {
-        continue;
-      }
-      if (!rel || rel.startsWith("..")) continue;
+      const entryRel = rel ? `${rel}/${entry.name}` : entry.name;
       // Only a symlink (a junction counts as one) can lead somewhere else, so only
-      // its target is resolved, exactly as the indexer does. A real entry of a
-      // directory already verified is where its parent is, and its canonical path is
-      // the parent's plus its own name: no realpath (the dominant cost of this walk).
-      // Both walks then ask the shared policy whether the entry (and, for a link, the
-      // place it resolves to) may be indexed, so they can never disagree.
-      const isLink = entry.isSymbolicLink();
+      // its target is resolved, exactly as the indexer does, and on every check. A
+      // real entry of a directory already verified is where its parent is, and its
+      // canonical path is the parent's plus its own name: no realpath (the dominant
+      // cost of this walk). Both walks then ask the shared policy whether the entry
+      // (and, for a link, the place it resolves to) may be indexed, so they can
+      // never disagree.
       let canonical: string;
-      let isDir = entry.isDirectory();
-      let isFile = entry.isFile();
-      if (isLink) {
+      let isDir = entry.isDir;
+      let isFile = entry.isFile;
+      let allowed: boolean | undefined;
+      if (entry.isLink) {
         try {
           canonical = fs.realpathSync(fullPath);
           const st = fs.statSync(canonical);
@@ -533,26 +865,30 @@ function detectUntrackedNewFiles(
         }
       } else {
         canonical = path.join(canonicalDir, entry.name);
+        if (reuseVerdicts) allowed = entry.allowed;
       }
       if (!isDir && !isFile) continue;
-      const verdict = evaluateWalkEntry({
-        canonicalRoot,
-        relPath: rel,
-        name: entry.name,
-        isSymlink: isLink,
-        canonical,
-        kind: isDir ? "dir" : "file",
-        ignore,
-      });
-      if (!verdict.allowed) continue;
+      if (allowed === undefined) {
+        allowed = evaluateWalkEntry({
+          canonicalRoot,
+          relPath: entryRel,
+          name: entry.name,
+          isSymlink: entry.isLink,
+          canonical,
+          kind: isDir ? "dir" : "file",
+          ignore,
+        }).allowed;
+        if (!entry.isLink) entry.allowed = allowed;
+      }
+      if (!allowed) continue;
       if (isDir) {
-        const key = normalizeCanonicalForIdentity(canonical);
-        if (visited.has(key)) continue;
-        visited.add(key);
-        walk(fullPath, canonical, depth + 1);
+        const dirKey = normalizeCanonicalForIdentity(canonical);
+        if (visited.has(dirKey)) continue;
+        visited.add(dirKey);
+        walk(fullPath, canonical, entryRel, depth + 1, verdictsValid);
       } else if (isFile) {
-        // Tracked files were already stat-checked above; only unknown files need a look.
-        if (Object.prototype.hasOwnProperty.call(index.files, rel)) continue;
+        // Tracked files are stat-checked by the caller; only unknown files need a look.
+        if (Object.prototype.hasOwnProperty.call(index.files, entryRel)) continue;
         if (isBinaryFile(entry.name) || isBinaryFile(path.basename(canonical))) continue;
         let st: fs.Stats;
         try {
@@ -565,16 +901,145 @@ function detectUntrackedNewFiles(
         // (secret, binary, unreadable) is not "new" while its stat metadata
         // is unchanged; any change makes it new again so it is reconsidered.
         const rec =
-          index.skipped && Object.prototype.hasOwnProperty.call(index.skipped, rel)
-            ? index.skipped[rel]
+          index.skipped && Object.prototype.hasOwnProperty.call(index.skipped, entryRel)
+            ? index.skipped[entryRel]
             : undefined;
         if (skipRecordMatches(rec, st)) continue;
-        found.push(rel);
+        found.push(entryRel);
       }
     }
   };
-  walk(canonicalRoot, canonicalRoot, 0);
+  walk(canonicalRoot, canonicalRoot, "", 0, true);
+  if (relistAll && found.length < limit) memo.listedAllAt = now;
   return found;
+}
+
+// ---------------------------------------------------------------------------
+// Incremental import resolution (P4)
+// ---------------------------------------------------------------------------
+
+/**
+ * Files whose addition, removal or edit can change how imports resolve anywhere: the
+ * configs the resolver reads (tsconfig/jsconfig aliases, package manifests, Go and Rust
+ * module files, Python package layout). Any of them changing means a full resolution.
+ */
+const RESOLUTION_CONFIG_FILE =
+  /^(?:[tj]sconfig(?:\..*)?\.json|package\.json|go\.(?:mod|work)|cargo\.toml|pyproject\.toml|setup\.(?:cfg|py)|__init__\.py)$/i;
+
+/** The resolver inputs of the last build of each project in this process, by snapshot. */
+const resolutionLayouts = new Map<string, { generatedAt: string; layout: string }>();
+
+function rememberResolutionLayout(projectId: string, generatedAt: string, layout: string): void {
+  if (resolutionLayouts.size >= 64 && !resolutionLayouts.has(projectId)) resolutionLayouts.clear();
+  resolutionLayouts.set(projectId, { generatedAt, layout });
+}
+
+/** The project-wide resolver inputs, as one comparable string. */
+function resolutionLayoutSignature(
+  canonicalRoot: string,
+  python: unknown,
+  rust: unknown,
+  go: unknown
+): string {
+  // The root configs are read even when they are not indexed files.
+  const rootConfigs = ["tsconfig.json", "jsconfig.json"].map((name) => {
+    try {
+      return statSignature(fs.statSync(path.join(canonicalRoot, name)));
+    } catch {
+      return "";
+    }
+  });
+  return JSON.stringify({ python, rust, go, rootConfigs }, (_key, value: unknown) =>
+    value instanceof Map ? Array.from(value.entries()) : value
+  );
+}
+
+/** Lower-case words of a specifier and its imported names: `../lib/foo.js` -> lib, foo, js. */
+function specifierWords(dep: IndexedDependency): string[] {
+  const words = dep.targetSpecifier
+    .split(/[^A-Za-z0-9_$@-]+/)
+    .filter(Boolean)
+    .map((w) => w.toLowerCase());
+  for (const name of dep.importedSymbols ?? []) words.push(name.toLowerCase());
+  return words;
+}
+
+/**
+ * Which files' imports an incremental build must resolve again, or null for all of them.
+ *
+ * Every resolver (relative paths, aliases, Python, Rust, Go) maps a specifier to files
+ * whose path ends in one of the specifier's words, or its imported names (Python's
+ * `from pkg import mod`): a file's stem, or its folder's name for `index.ts`,
+ * `__init__.py`, `mod.rs` and Go packages. So an added or removed file can only change
+ * the answer for an import naming its stem or its folder, or one already resolved to a
+ * removed file. Re-read files are always resolved. Anything that would change the
+ * resolvers themselves (a config file, a different Python/Rust/Go layout, no record of
+ * the previous build in this process) resolves everything.
+ */
+function importResolutionScope(a: {
+  projectId: string;
+  existingIndex: ProjectIndex | null;
+  extractorCurrent: boolean;
+  layoutSignature: string;
+  indexedFiles: Record<string, IndexedFile>;
+  extracted: ReadonlySet<string>;
+  added: readonly string[];
+  removed: readonly string[];
+}): { files: Set<string> | null; reason: string } {
+  if (!a.existingIndex || !a.extractorCurrent) return { files: null, reason: "full build" };
+  const memo = resolutionLayouts.get(a.projectId);
+  if (!memo || memo.generatedAt !== a.existingIndex.generatedAt) {
+    return { files: null, reason: "previous build not made by this process" };
+  }
+  if (memo.layout !== a.layoutSignature) return { files: null, reason: "module layout changed" };
+  for (const rel of [...a.added, ...a.removed, ...a.extracted]) {
+    if (RESOLUTION_CONFIG_FILE.test(path.posix.basename(rel))) {
+      return { files: null, reason: `resolver config changed (${rel})` };
+    }
+  }
+  const files = new Set(a.extracted);
+  const keys = new Set<string>();
+  for (const rel of [...a.added, ...a.removed]) {
+    const base = path.posix.basename(rel);
+    const dot = base.indexOf(".");
+    keys.add((dot > 0 ? base.slice(0, dot) : base).toLowerCase());
+    const dir = path.posix.dirname(rel);
+    if (dir !== ".") keys.add(path.posix.basename(dir).toLowerCase());
+  }
+  const removed = new Set(a.removed);
+  if (keys.size === 0) return { files, reason: "no files added or removed" };
+  for (const [rel, file] of Object.entries(a.indexedFiles)) {
+    if (files.has(rel)) continue;
+    for (const dep of file.dependencies) {
+      const words = specifierWords(dep);
+      if (
+        (dep.resolvedPath && removed.has(dep.resolvedPath)) ||
+        dep.resolvedPaths?.some((p) => removed.has(p)) ||
+        // `.`, `..`: a folder's index, named by no word
+        words.length === 0 ||
+        words.some((w) => keys.has(w))
+      ) {
+        files.add(rel);
+        break;
+      }
+    }
+  }
+  return { files, reason: `${a.added.length} added, ${a.removed.length} removed` };
+}
+
+let lastResolution: { mode: "full" | "incremental"; filesResolved: number; reason: string } = {
+  mode: "full",
+  filesResolved: 0,
+  reason: "no build yet",
+};
+
+/** How the last build in this process resolved imports (diagnostics and tests). */
+export function lastImportResolutionStats(): {
+  mode: "full" | "incremental";
+  filesResolved: number;
+  reason: string;
+} {
+  return { ...lastResolution };
 }
 
 /**
@@ -681,10 +1146,23 @@ export async function indexProject(
 
     // Every directory's `.gitignore` / `.ignore`, read once as the walk reaches it and
     // compiled once (REL2-05); the caller's exclude patterns take precedence over them.
+    // The walk's own listings say which directories hold an ignore file, so absent ones
+    // are not looked up (a realpath per directory and name was a sixth of a refresh).
+    const listedIgnoreFiles = new Map<string, string>();
     const ignore = new ProjectIgnoreMatcher(canonicalRoot, {
       extraPatterns: options.excludePatterns,
+      readIgnoreFile: (dirRel, name) => {
+        const present = listedIgnoreFiles.get(dirRel);
+        if (present !== undefined) {
+          const key = foldsNameCase ? name.toLowerCase() : name;
+          if (!present.split("\n").includes(key)) return null;
+        }
+        return readIgnoreFileWithinRoot(canonicalRoot, dirRel, name);
+      },
     });
     const rules = loadProjectRules(canonicalRoot);
+    /** Files whose content was read and extracted in this build. */
+    const extractedFiles = new Set<string>();
 
     const visitedDirs = new Set<string>();
     visitedDirs.add(normalizePathForIdentity(canonicalRoot));
@@ -711,6 +1189,10 @@ export async function indexProject(
         unreadableDirs++;
         return; // Unreadable directory
       }
+      listedIgnoreFiles.set(
+        toPosixRel(path.relative(canonicalRoot, dirPath)),
+        ignoreFilesKey(entries.map((e) => e.name))
+      );
 
       for (const entry of entries) {
         if (totalFilesSeen >= fileCap) {
@@ -868,7 +1350,9 @@ export async function indexProject(
           // link swapped in after the checks above is never followed.
           let content: string;
           try {
-            const read = readVerifiedFile(entryCanonical, MAX_FILE_SIZE_BYTES);
+            const read = readVerifiedFile(entryCanonical, MAX_FILE_SIZE_BYTES, {
+              root: canonicalRoot,
+            });
             if (!read.ok) {
               if (read.reason === "too_large" || read.reason === "not_file") continue;
               recordSkip("unreadable"); // missing, or replaced while being read: retried later
@@ -907,6 +1391,7 @@ export async function indexProject(
             newFiles.push(relPath);
           }
 
+          extractedFiles.add(relPath);
           const { symbols, dependencies } = extractSymbolsAndDeps(content, relPath, language);
           // A trailing newline ends the last line; it does not start another.
           const lineCount =
@@ -947,20 +1432,48 @@ export async function indexProject(
 
     scanDir(canonicalRoot, 0, canonicalRoot);
 
-    // Import targets depend on which other files exist, so they are resolved
-    // for every file on every build (also for reused cache entries): a target
-    // added or deleted elsewhere changes the answer.
-    const pythonLayout = buildPythonLayout(canonicalRoot, Object.keys(indexedFiles));
+    // Import targets depend on which other files exist, so a reused cache entry's
+    // answers can change when a target is added or deleted elsewhere. A full build
+    // resolves every file; an incremental one resolves the files it re-read and the files
+    // whose imports could name an added or removed path (`importResolutionScope`), and
+    // keeps the proven-unchanged answers of the rest.
+    const indexedRels = Object.keys(indexedFiles);
+    const pythonLayout = buildPythonLayout(canonicalRoot, indexedRels);
+    const rustCrates = buildRustCrates(canonicalRoot, indexedRels);
+    const goModules = buildGoModules(canonicalRoot, indexedRels);
+    const layoutSignature = resolutionLayoutSignature(
+      canonicalRoot,
+      pythonLayout,
+      rustCrates,
+      goModules
+    );
+    const scope = importResolutionScope({
+      projectId: meta.id,
+      existingIndex,
+      extractorCurrent,
+      layoutSignature,
+      indexedFiles,
+      extracted: extractedFiles,
+      added: newFiles,
+      removed: Array.from(deletedCandidates.keys()),
+    });
     resolveAllDependencies(
       indexedFiles,
-      buildAliasLookup(canonicalRoot, Object.keys(indexedFiles)),
+      buildAliasLookup(canonicalRoot, indexedRels),
       pythonLayout.roots,
-      {
-        rustCrates: buildRustCrates(canonicalRoot, Object.keys(indexedFiles)),
-        go: buildGoModules(canonicalRoot, Object.keys(indexedFiles)),
-        pythonPackages: pythonLayout.packageDirs,
-      }
+      { rustCrates, go: goModules, pythonPackages: pythonLayout.packageDirs },
+      scope.files
+        ? {
+            shouldResolve: (rel, dep) =>
+              (scope.files as Set<string>).has(rel) || dep.resolvedPaths !== undefined,
+          }
+        : {}
     );
+    lastResolution = {
+      mode: scope.files ? "incremental" : "full",
+      filesResolved: scope.files ? scope.files.size : indexedRels.length,
+      reason: scope.reason,
+    };
 
     // Rename and deletion detection: one pass over the deletion candidates
     // keyed by content hash (first candidate in scan order wins, as before).
@@ -1026,6 +1539,7 @@ export async function indexProject(
     // and the top-level index so saveProjectIndex can pair both
     // persistence copies unambiguously (timestamps alone are not robust).
     const snapshotId = newProjectIncarnation();
+    rememberResolutionLayout(meta.id, nowIso, layoutSignature);
     const updatedMeta: ProjectMeta = {
       ...meta,
       // A rebuild normalizes the schema: a persisted snapshot with an

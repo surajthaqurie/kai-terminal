@@ -2,6 +2,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import {
   isNewerVersion,
+  isOfferedVersion,
+  isPrereleaseVersion,
   normalizeVersion,
   checkForUpdates,
   openReleasePage,
@@ -28,10 +30,46 @@ function asset(name: string): ReleaseAsset {
 }
 
 describe("updateService version compare", () => {
-  it("normalizes v prefix and pre-release/build suffixes", () => {
+  it("normalizes the v prefix and build metadata, keeping a pre-release part", () => {
     expect(normalizeVersion("v0.1.1")).toBe("0.1.1");
     expect(normalizeVersion("V1.2.3")).toBe("1.2.3");
-    expect(normalizeVersion("  v2.0.0-beta+build ")).toBe("2.0.0");
+    // 1.0.0-rc.1 is not 1.0.0: dismissing or reporting one must not mean the other.
+    expect(normalizeVersion("  v2.0.0-beta+build ")).toBe("2.0.0-beta");
+    expect(normalizeVersion("v1.0.0+build.5")).toBe("1.0.0");
+  });
+
+  it("orders pre-releases by semver precedence", () => {
+    const chain = [
+      "1.0.0-alpha",
+      "1.0.0-alpha.1",
+      "1.0.0-alpha.beta",
+      "1.0.0-beta",
+      "1.0.0-beta.2",
+      "1.0.0-beta.11",
+      "1.0.0-rc.1",
+      "1.0.0",
+    ];
+    for (let i = 1; i < chain.length; i++) {
+      expect(isNewerVersion(chain[i], chain[i - 1]), `${chain[i]} > ${chain[i - 1]}`).toBe(true);
+      expect(isNewerVersion(chain[i - 1], chain[i]), `${chain[i - 1]} < ${chain[i]}`).toBe(false);
+    }
+    expect(isNewerVersion("v1.0.0-rc.10", "1.0.0-rc.9")).toBe(true);
+    expect(isNewerVersion("1.0.0-rc.1", "1.0.0")).toBe(false);
+    expect(isNewerVersion("1.0.0+b2", "1.0.0+b1")).toBe(false);
+    // Unparseable input is never newer.
+    for (const bad of ["", "latest", "1.0", "1.0.0.0", "v1.x.0", "1.0.0-", "1.0.0-rc..1"]) {
+      expect(isNewerVersion(bad, "0.0.1"), bad).toBe(false);
+    }
+    expect(isPrereleaseVersion("1.0.0-rc.1")).toBe(true);
+    expect(isPrereleaseVersion("1.0.0+build")).toBe(false);
+  });
+
+  it("offers pre-releases only to an install that is itself a pre-release", () => {
+    expect(isOfferedVersion("1.0.0", "0.2.3")).toBe(true);
+    expect(isOfferedVersion("1.0.0-rc.1", "0.2.3")).toBe(false);
+    expect(isOfferedVersion("1.0.0-rc.2", "1.0.0-rc.1")).toBe(true);
+    expect(isOfferedVersion("1.0.0", "1.0.0-rc.2")).toBe(true);
+    expect(isOfferedVersion("1.0.0-rc.1", "1.0.0-rc.1")).toBe(false);
   });
 
   it("detects newer versions", () => {
@@ -100,6 +138,54 @@ describe("checkForUpdates", () => {
     const res = await checkForUpdates("0.1.1", { fetchFn });
     expect(res.updateAvailable).toBe(false);
     expect(res.error).toBeNull();
+  });
+
+  it("a stable install asks for /releases/latest and never takes a pre-release", async () => {
+    const asked: string[] = [];
+    const fetchFn = (async (url: string) => {
+      asked.push(url);
+      return new Response(JSON.stringify({ tag_name: "v1.0.0-rc.1", prerelease: true }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+    const res = await checkForUpdates("0.2.3", { fetchFn });
+    expect(asked).toEqual([
+      "https://api.github.com/repos/surajthaqurie/kai-terminal/releases/latest",
+    ]);
+    expect(res.updateAvailable).toBe(false);
+  });
+
+  it("a pre-release install looks through recent releases, pre-releases included", async () => {
+    const asked: string[] = [];
+    const releases = [
+      { tag_name: "v1.0.0-rc.1", prerelease: true },
+      { tag_name: "v1.0.0-rc.3", draft: true }, // drafts are never offered
+      { tag_name: "v1.0.0-rc.2", prerelease: true, name: "RC 2" },
+      { tag_name: "v0.2.3" },
+      { tag_name: "nightly" },
+    ];
+    const fetchFn = (async (url: string) => {
+      asked.push(url);
+      return new Response(JSON.stringify(releases), { status: 200 });
+    }) as unknown as typeof fetch;
+    const res = await checkForUpdates("1.0.0-rc.1", { fetchFn });
+    expect(asked).toEqual([
+      "https://api.github.com/repos/surajthaqurie/kai-terminal/releases?per_page=30",
+    ]);
+    expect(res.updateAvailable).toBe(true);
+    expect(res.latestVersion).toBe("1.0.0-rc.2");
+    expect(res.releaseName).toBe("RC 2");
+
+    // Once 1.0.0 is out, the tester moves to it.
+    releases.push({ tag_name: "v1.0.0" });
+    const final = await checkForUpdates("1.0.0-rc.2", { fetchFn });
+    expect(final.latestVersion).toBe("1.0.0");
+    expect(final.updateAvailable).toBe(true);
+
+    // Nothing newer: the newest release is shown, no update.
+    const none = await checkForUpdates("1.0.1-rc.1", { fetchFn });
+    expect(none.updateAvailable).toBe(false);
+    expect(none.latestVersion).toBe("1.0.0");
   });
 
   it("never throws on network failure", async () => {
@@ -251,5 +337,24 @@ describe("selectUpdateAsset", () => {
     expect(res.assets.length).toBe(1);
     expect(res.assets[0].name).toContain(".exe");
     expect(describeAsset(res.assets[0])).toContain("Windows");
+  });
+
+  it("keeps .rpm installers (D9) and still drops checksums and archives", async () => {
+    const fetchFn = (async () =>
+      new Response(
+        JSON.stringify({
+          tag_name: "v9.9.9",
+          assets: ["kai-9.9.9-1.x86_64.rpm", "SHA256SUMS", "SHA256SUMS.sig", "src.tar.gz"].map(
+            (name) => ({
+              name,
+              browser_download_url: `https://github.com/surajthaqurie/kai-terminal/releases/download/v9.9.9/${name}`,
+            })
+          ),
+        }),
+        { status: 200 }
+      )) as unknown as typeof fetch;
+    const res = await checkForUpdates("0.1.1", { fetchFn });
+    expect(res.assets.map((x) => x.name)).toEqual(["kai-9.9.9-1.x86_64.rpm"]);
+    expect(describeAsset(res.assets[0])).toBe("Linux package (.rpm)");
   });
 });

@@ -14,9 +14,11 @@ import { dependencyTargets } from "./importResolver";
 import { isBinaryFile } from "./indexer";
 import {
   classifyRelPath,
+  classifyResolvedRelPath,
   isSensitiveContent,
   isSensitiveFileName,
   readVerifiedFile,
+  redactSecretsDetailed,
   relativeWithinRoot,
 } from "./securityPolicy";
 import {
@@ -199,7 +201,14 @@ export type SourceReadStatus =
 
 export interface SourceRead {
   status: SourceReadStatus;
+  /**
+   * The live content with secret values replaced by `<redacted>` (`redactSecrets`): every
+   * snippet, excerpt and range is cut from this, never from the raw bytes. Line numbers are
+   * those of the file.
+   */
   content?: string;
+  /** 1-based lines of `content` on which a secret value was replaced (absent when none). */
+  redactedLines?: number[];
   /** sha256 of the live content (the indexed hash when stat metadata is unchanged). */
   contentHash?: string;
   /** Live bytes differ from the indexed snapshot. */
@@ -212,7 +221,8 @@ export interface SourceRead {
  * Read an *indexed* file's live content with every protection retrieval has:
  * secret-path screening, lexical and realpath root confinement (symlink
  * escapes), regular-file and size checks, binary detection, and secret-content
- * screening. A path that is not in the index is never read.
+ * screening. A path that is not in the index is never read. What is returned has its
+ * secret values redacted (S1); hashes are of the bytes on disk.
  */
 export function readIndexedSource(index: ProjectIndex, relPath: string): SourceRead {
   const norm = relPath.replace(/\\/g, "/");
@@ -260,20 +270,27 @@ export function readIndexedSource(index: ProjectIndex, relPath: string): SourceR
     if (targetRel === null) {
       return { status: "untrusted", reason: "path resolves outside the project root" };
     }
-    const resolved = classifyRelPath(targetRel, "file");
+    // Reached through a link (the file, or a folder above it): the place it really is is
+    // judged with the project's ignore rules too, as the walk does (S4).
+    const resolved =
+      targetRel === file.relativePath
+        ? classifyRelPath(targetRel, "file")
+        : classifyResolvedRelPath(realBase, targetRel, "file");
     if (!resolved.allowed) {
       return {
         status: "untrusted",
         reason:
           resolved.reason === "sensitive"
             ? "path resolves to a credential file"
-            : "path resolves into an excluded folder",
+            : resolved.reason === "ignored"
+              ? "path resolves to a file the project ignores"
+              : "path resolves into an excluded folder",
       };
     }
 
     // Opened and checked against the resolved path, so a link swapped in meanwhile is
     // refused instead of followed.
-    const read = readVerifiedFile(realTarget, MAX_INDEXED_FILE_BYTES);
+    const read = readVerifiedFile(realTarget, MAX_INDEXED_FILE_BYTES, { root: realBase });
     if (!read.ok) {
       if (read.reason === "not_file") return { status: "not_file" };
       if (read.reason === "too_large") return { status: "too_large", sizeBytes: read.stat?.size };
@@ -310,7 +327,15 @@ export function readIndexedSource(index: ProjectIndex, relPath: string): SourceR
       contentHash = crypto.createHash("sha256").update(content).digest("hex");
       changed = !!file.sha256 && contentHash !== file.sha256;
     }
-    return { status: "ok", content, contentHash, changedSinceIndex: changed, sizeBytes: stat.size };
+    const redacted = redactSecretsDetailed(content, { path: file.relativePath });
+    return {
+      status: "ok",
+      content: redacted.text,
+      ...(redacted.lines.length > 0 ? { redactedLines: redacted.lines } : {}),
+      contentHash,
+      changedSinceIndex: changed,
+      sizeBytes: stat.size,
+    };
   } catch {
     return { status: "missing" };
   }
@@ -808,6 +833,8 @@ export interface SnippetRead {
   moreRanges?: Array<LineRange & { symbol: string }>;
   /** The snippet was cut to fit `remainingTokens`. */
   truncated?: boolean;
+  /** Lines of the snippet (file line numbers) on which a secret value was replaced. */
+  redactedLines?: number[];
   /** The snippet did not fit `remainingTokens` and was not produced. */
   overBudget?: boolean;
   sizeBytes?: number;
@@ -861,6 +888,7 @@ export function readSnippet(
     endLine = Math.max(startLine, startLine + keptLines - 1);
   }
 
+  const redactedLines = (read.redactedLines ?? []).filter((n) => n >= startLine && n <= endLine);
   return {
     status: "ok",
     snippet,
@@ -868,6 +896,7 @@ export function readSnippet(
     endLine,
     tokens,
     truncated: truncated || undefined,
+    redactedLines: redactedLines.length > 0 ? redactedLines : undefined,
     contentHash: read.contentHash,
     changedSinceIndex: read.changedSinceIndex || undefined,
     moreRanges: selection.more.length > 0 ? selection.more : undefined,
@@ -897,14 +926,19 @@ const IMPORT_EXCERPT_LINES = 30;
 const CALLER_EXCERPT_LINES = 30;
 const TEST_EXCERPT_LINES = 40;
 
-/** Usage excerpt: the first run of occurrences (plus one line of context) that fits `maxLines`. */
-function usageExcerpt(
+/**
+ * Usage excerpt: the first run of occurrences (plus one line of context) that fits `maxLines`.
+ * Exported for its unit test (P6: a name with `$` in it).
+ */
+export function usageExcerpt(
   content: string,
   name: string,
   maxLines: number
 ): { startLine: number; endLine: number; snippet: string } | undefined {
   const lines = content.split("\n");
-  const word = new RegExp(`(?<![A-Za-z0-9_$])${name}(?![A-Za-z0-9_$])`);
+  // Escaped: `$` and other regex characters are legal in identifiers (`$foo`, `foo$`).
+  const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const word = new RegExp(`(?<![A-Za-z0-9_$])${literal}(?![A-Za-z0-9_$])`);
   const hits: number[] = [];
   for (let i = 0; i < lines.length; i++) if (word.test(lines[i])) hits.push(i + 1);
   if (hits.length === 0) return undefined;

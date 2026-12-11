@@ -26,6 +26,11 @@ export interface PaneSeed {
   cwd?: string;
   /** Present when the pane's shell is still running and moves with the tab. */
   adopt?: PaneAdoption;
+  /**
+   * The pane was still waiting for its new shell's id when the page reloaded: the token it gave
+   * `create_pty`, so the reloaded page can find that shell among the kept ones (P3-N1).
+   */
+  spawnToken?: string;
 }
 
 /** A tab handed to a new window, enough to rebuild it exactly (layout included). */
@@ -51,6 +56,8 @@ export interface HandoffRelease {
   data: string[];
   exited: boolean;
   exit_code: number | null;
+  /** More than the backend keeps (8 MB) was printed meanwhile: the oldest of it was dropped. */
+  truncated?: boolean;
 }
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {

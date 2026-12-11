@@ -18,12 +18,13 @@ import {
   type RankedFile,
 } from "./retrieval";
 import { estimateTokens, loadModelTokenizer } from "./tokenCounter";
-import { indexProject, toPosixRel } from "./indexer";
+import { invalidateFreshnessMemo, toPosixRel } from "./indexer";
 import { detectInstalledLspServersCached } from "./lspBridge";
 import {
   getValidatedFreshness,
   isCodeMode,
   planCodeTask,
+  refreshIndexShared,
   synchronizeGraphDeduped,
   type GraphFreshness,
   type RefreshOutcome,
@@ -387,6 +388,7 @@ export function toolSearchCode(ctx: ToolContext, args: Record<string, unknown>):
         item.endLine = snip.endLine;
         item.estimatedSourceTokens = snip.tokens;
         item.snippet = snip.snippet;
+        if (snip.redactedLines) item.redactedLines = snip.redactedLines;
         if (snip.contentHash) item.contentHash = shortHash(snip.contentHash);
         if (snip.moreRanges) item.moreRanges = snip.moreRanges;
         remainingTokens -= snip.tokens ?? 0;
@@ -570,7 +572,9 @@ export async function toolGetContext(
     const warnLine =
       ctx.gate.refreshOutcome === "refresh-failed"
         ? `> Graph freshness warning: refresh failed (${clipChars(ctx.gate.warning ?? "using last-known index", 300)}); results below are a stale fallback, not authoritative. Run kai_sync_graph or kai_refresh_index, then retry.`
-        : `> Graph freshness note: index is ${ctx.gate.freshness}; results below may be incomplete. Run kai_sync_graph or kai_refresh_index for authoritative context.`;
+        : ctx.gate.freshness === "partial"
+          ? "> Graph freshness note: index is partial (the scan stopped at the file cap); files beyond it are not in the map and a refresh will not add them. Raise KAI_MAX_INDEX_FILES or ignore generated folders to cover them."
+          : `> Graph freshness note: index is ${ctx.gate.freshness}; results below may be incomplete. Run kai_sync_graph or kai_refresh_index for authoritative context.`;
     prefix = `${warnLine}\n\n`;
   }
   // The prompt shares the response ceiling with the wrapper and the warning
@@ -616,7 +620,14 @@ export async function toolRefreshIndex(
   if (page && !page.ok) return fail(page.message);
 
   const t0 = Date.now();
-  const refreshed = await indexProject(ctx.meta, { forceRebuild: Boolean(args.forceRebuild) });
+  // An explicit refresh is a write signal, and it goes through the shared refresh like the
+  // read gate: queued behind this process's other refreshes, waiting (without blocking
+  // the event loop) for another session's build, and reusing a snapshot whose scan started
+  // after this call did instead of scanning the tree a second time.
+  invalidateFreshnessMemo(ctx.canonicalRoot);
+  const refreshed = await refreshIndexShared(ctx.meta, t0, {
+    forceRebuild: Boolean(args.forceRebuild),
+  });
   const payload: Record<string, unknown> = {
     refreshed: true,
     totalFiles: Object.keys(refreshed.files).length,
@@ -1051,6 +1062,9 @@ export function toolReadRange(ctx: ToolContext, args: Record<string, unknown>): 
     used += cost;
   }
   const source = picked.join("\n");
+  const lastLine = from + picked.length - 1;
+  // Secret values in the range were replaced with <redacted> (readIndexedSource): say where.
+  const redactedLines = (read.redactedLines ?? []).filter((n) => n >= from && n <= lastLine);
 
   const payload: Record<string, unknown> = {
     status: "ok",
@@ -1063,6 +1077,7 @@ export function toolReadRange(ctx: ToolContext, args: Record<string, unknown>): 
     ...(symbolInfo ? { symbol: symbolInfo } : {}),
     ...(truncated ? { truncated: true, nextStartLine: from + picked.length } : {}),
     ...(read.changedSinceIndex ? { indexStale: true } : {}),
+    ...(redactedLines.length > 0 ? { redactedLines: redactedLines.slice(0, 50) } : {}),
     estimatedTokens: estimateTextTokens(source),
     tokenEstimate: "heuristic",
     source,

@@ -10,7 +10,14 @@ import type {
   TaskCategory,
 } from "./types";
 import { classifyTask } from "./classifier";
-import { detectStaleIndexEntries, indexProject, toPosixRel } from "./indexer";
+import {
+  detectStaleIndexEntries,
+  detectStaleIndexEntriesAsync,
+  indexProject,
+  invalidateFreshnessMemo,
+  toPosixRel,
+  type StaleIndexReport,
+} from "./indexer";
 import { checkRequestedPath, safeErrorMessage } from "./securityPolicy";
 import {
   getProjectMeta,
@@ -37,7 +44,36 @@ import { getReverseImports } from "./indexDerived";
 import { dependencyTargets } from "./importResolver";
 import { AGENT_EXIT_CLEANUP_SEQ, TERMINAL_MODE_RESET_SEQ } from "../services/terminalModes";
 
-export type GraphFreshness = "fresh" | "stale" | "unindexed" | "unknown" | "refresh-failed";
+/**
+ * `partial`: nothing the index tracks has changed, but its scan was incomplete (the
+ * file-count cap, the depth limit or unreadable folders), so files it never reached, and
+ * new files beyond the cap, are not covered. A refresh cannot fix that (the next scan
+ * stops at the same place), so it is not treated as stale; it is never reported as
+ * `fresh` either.
+ */
+export type GraphFreshness =
+  "fresh" | "partial" | "stale" | "unindexed" | "unknown" | "refresh-failed";
+
+/** Fresh as far as a refresh can make it: `fresh`, or `partial` (an incomplete scan). */
+export function isUpToDate(freshness: GraphFreshness): boolean {
+  return freshness === "fresh" || freshness === "partial";
+}
+
+/** `fresh` / `partial` from what the snapshot itself says about its scan. */
+function upToDateFreshness(index: ProjectIndex): GraphFreshness {
+  return index.scan && index.scan.complete === false ? "partial" : "fresh";
+}
+
+/** Status and age only; null when they do not decide (the drift scan then does). */
+function snapshotStatusFreshness(index: ProjectIndex): GraphFreshness | null {
+  if (!index.meta || !index.meta.lastIndexedAt) return "unindexed";
+  if (index.meta.status === "failed") return "refresh-failed";
+  if (index.meta.status === "stale") return "stale";
+  if (index.meta.status === "indexing" || index.meta.status === "unindexed") return "unknown";
+  const ageMs = Date.now() - new Date(index.meta.lastIndexedAt).getTime();
+  if (Number.isFinite(ageMs) && ageMs > 24 * 60 * 60 * 1000) return "stale";
+  return null;
+}
 
 /** Code Mode only: the new workflow must not run in any other mode. */
 export function isCodeMode(mode: string | null | undefined): boolean {
@@ -47,18 +83,31 @@ export function isCodeMode(mode: string | null | undefined): boolean {
 export function getGraphFreshness(index: ProjectIndex | null | undefined): GraphFreshness {
   if (!index) return "unindexed";
   try {
-    if (!index.meta || !index.meta.lastIndexedAt) return "unindexed";
-    if (index.meta.status === "failed") return "refresh-failed";
-    if (index.meta.status === "stale") return "stale";
-    if (index.meta.status === "indexing" || index.meta.status === "unindexed") return "unknown";
-    const ageMs = Date.now() - new Date(index.meta.lastIndexedAt).getTime();
-    if (Number.isFinite(ageMs) && ageMs > 24 * 60 * 60 * 1000) return "stale";
-    const check = detectStaleIndexEntries(index);
-    if (check.isStale) return "stale";
-    return "fresh";
+    const decided = snapshotStatusFreshness(index);
+    if (decided) return decided;
+    return freshnessFromCheck(index, detectStaleIndexEntries(index));
   } catch {
     return "unknown";
   }
+}
+
+/** `getGraphFreshness` with the tracked files stat'ed concurrently (the read gate's path). */
+export async function getGraphFreshnessAsync(
+  index: ProjectIndex | null | undefined
+): Promise<GraphFreshness> {
+  if (!index) return "unindexed";
+  try {
+    const decided = snapshotStatusFreshness(index);
+    if (decided) return decided;
+    return freshnessFromCheck(index, await detectStaleIndexEntriesAsync(index));
+  } catch {
+    return "unknown";
+  }
+}
+
+function freshnessFromCheck(index: ProjectIndex, check: StaleIndexReport): GraphFreshness {
+  if (check.isStale) return "stale";
+  return upToDateFreshness(index);
 }
 
 /**
@@ -69,13 +118,7 @@ export function getGraphFreshness(index: ProjectIndex | null | undefined): Graph
 export function getSnapshotFreshness(index: ProjectIndex | null | undefined): GraphFreshness {
   if (!index) return "unindexed";
   try {
-    if (!index.meta || !index.meta.lastIndexedAt) return "unindexed";
-    if (index.meta.status === "failed") return "refresh-failed";
-    if (index.meta.status === "stale") return "stale";
-    if (index.meta.status === "indexing" || index.meta.status === "unindexed") return "unknown";
-    const ageMs = Date.now() - new Date(index.meta.lastIndexedAt).getTime();
-    if (Number.isFinite(ageMs) && ageMs > 24 * 60 * 60 * 1000) return "stale";
-    return "fresh";
+    return snapshotStatusFreshness(index) ?? upToDateFreshness(index);
   } catch {
     return "unknown";
   }
@@ -623,7 +666,7 @@ export function getValidatedFreshness(
 ): GraphFreshness {
   if (!index) return "unindexed";
   const actual = getGraphFreshness(index);
-  if (isPersistenceMismatched(projectId)) return actual === "fresh" ? "stale" : actual;
+  if (isPersistenceMismatched(projectId)) return isUpToDate(actual) ? "stale" : actual;
   return actual;
 }
 
@@ -646,7 +689,7 @@ export function isPersistenceMismatched(projectId: string): boolean {
  * is validated first so a torn snapshot can never read as `fresh` either. */
 function failureFreshness(projectId: string): GraphFreshness {
   const actual = getValidatedFreshness(projectId, loadProjectIndex(projectId));
-  return actual === "fresh" ? "stale" : actual;
+  return isUpToDate(actual) ? "stale" : actual;
 }
 
 export interface SyncReport {
@@ -683,6 +726,13 @@ export async function synchronizeGraphAfterChanges(
   opts: { uncertain?: boolean; forceFull?: boolean } = {}
 ): Promise<SyncReport> {
   const sanitized = sanitizeChangedFiles(changedFiles);
+  // A sync is a write signal: forget remembered directory listings so the checks below
+  // (and the next read's gate) look at the tree afresh.
+  try {
+    invalidateFreshnessMemo(resolveCanonicalPath(meta.canonicalPath));
+  } catch {
+    // Unresolvable root: nothing is remembered for it.
+  }
   // Security boundary: caller hints are untrusted. Re-validate against the
   // canonical root and drop escapes/traversals before they influence scope.
   let canonicalRootForValidation: string | null;
@@ -863,7 +913,7 @@ export async function synchronizeGraphAfterChanges(
             "disk changed during sync; follow-up refresh recommended"
           );
           freshnessAfter = getGraphFreshness(loadProjectIndex(meta.id));
-          if (freshnessAfter === "fresh") freshnessAfter = "stale";
+          if (isUpToDate(freshnessAfter)) freshnessAfter = "stale";
           followUpWarning =
             "Disk changed during synchronization; graph kept stale and a follow-up refresh is recommended.";
         }
@@ -1000,7 +1050,11 @@ async function waitForOtherIndexer(projectId: string): Promise<boolean> {
  *   blocking the event loop, as the lock's own synchronous wait would;
  * - a snapshot whose scan started at or after `observedAt` is reused, not rebuilt.
  */
-export function refreshIndexShared(meta: ProjectMeta, observedAt: number): Promise<ProjectIndex> {
+export function refreshIndexShared(
+  meta: ProjectMeta,
+  observedAt: number,
+  opts: { forceRebuild?: boolean } = {}
+): Promise<ProjectIndex> {
   const previous = refreshChains.get(meta.id) ?? Promise.resolve();
   const task = previous
     .catch(() => undefined)
@@ -1010,7 +1064,10 @@ export function refreshIndexShared(meta: ProjectMeta, observedAt: number): Promi
           `Could not acquire index lock for project ${meta.name} (id: ${meta.id}): another build is still running`
         );
       }
-      return indexProject(meta, { reuseIfScannedSince: observedAt });
+      return indexProject(meta, {
+        reuseIfScannedSince: observedAt,
+        ...(opts.forceRebuild ? { forceRebuild: true } : {}),
+      });
     });
   refreshChains.set(meta.id, task);
   const clear = () => {
@@ -1048,15 +1105,15 @@ export async function ensureFreshIndex(
 ): Promise<FreshIndexResult> {
   // Taken before the drift scan: any build whose scan starts after this covers what it finds.
   const observedAt = Date.now();
-  const freshnessBefore = getGraphFreshness(index);
+  const freshnessBefore = await getGraphFreshnessAsync(index);
   // Crash-recovery: a partial write between meta.json and index.json must
   // never read as fresh. Force a rebuild when the copies disagree.
   const persistenceMismatched = isPersistenceMismatched(meta.id);
-  if (freshnessBefore === "fresh" && !persistenceMismatched) {
+  if (isUpToDate(freshnessBefore) && !persistenceMismatched) {
     return {
       index,
       freshnessBefore,
-      freshnessAfter: "fresh",
+      freshnessAfter: freshnessBefore,
       refreshOutcome: "not-required",
       knownStaleness: CLEAN_STALENESS,
     };
@@ -1082,7 +1139,7 @@ export async function ensureFreshIndex(
       freshnessBefore,
       freshnessAfter,
       refreshOutcome: "refreshed",
-      ...(freshnessAfter === "fresh" ? { knownStaleness: CLEAN_STALENESS } : {}),
+      ...(isUpToDate(freshnessAfter) ? { knownStaleness: CLEAN_STALENESS } : {}),
     };
   } catch (err) {
     const after = loadProjectIndex(meta.id) ?? index;
@@ -1354,9 +1411,9 @@ export async function planCodeTask(
   const understanding = understandTask(task, input.categoryOverride);
   // Never plan against a torn snapshot as if it were fresh: validate the
   // persistence pairing before trusting a `fresh` reading.
-  const rawFreshness = getGraphFreshness(index);
+  const rawFreshness = await getGraphFreshnessAsync(index);
   const freshness =
-    rawFreshness === "fresh" && isPersistenceMismatched(meta.id) ? "stale" : rawFreshness;
+    isUpToDate(rawFreshness) && isPersistenceMismatched(meta.id) ? "stale" : rawFreshness;
 
   let canonicalRoot: string;
   try {
@@ -1379,7 +1436,7 @@ export async function planCodeTask(
   let workingIndex = index;
   let freshnessAfter = freshness;
   let refreshOutcome: RefreshOutcome = "not-required";
-  if (usesGraph && freshness !== "fresh") {
+  if (usesGraph && !isUpToDate(freshness)) {
     const ensured = await ensureFreshIndex(meta, index);
     workingIndex = ensured.index;
     freshnessAfter = ensured.freshnessAfter;

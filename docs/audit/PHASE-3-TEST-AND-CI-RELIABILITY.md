@@ -28,6 +28,8 @@ Phase 3 work that depends on Phase 2 (the `updater-interop` release job) is impl
 
 A reload in the short window between a shell being created in the backend and its pane learning the id makes the next page keep that shell in an extra "Recovered" tab and start another shell in the original tab. Nothing is lost; there is one tab too many. The E2E setup reload hit this every few runs. The setup now ends the startup shell first (`endStartupShell`), which is what a clean launch means; the reload test itself reloads only once its command is running. Fix belongs to the reattach protocol (out of scope). Documented in `KNOWN_LIMITATIONS.md`.
 
+**Later fixed:** each pane now gives `create_pty` a spawn token that the backend keeps with the session, and a pane reloaded before it knew its shell's id is matched by that token (`buildReattachSeed`). The E2E setup still ends the startup shell first. See `KNOWN_LIMITATIONS.md`, "Reload while the first shell is still starting".
+
 ## Test architecture
 
 - **Functional** (every push): behaviour only. **Perf** (`npm run test:perf`, weekly): wall-clock limits. **Environment-gated**: skip with a reason locally, required in CI via `KAI_TEST_REQUIRE` (ubuntu `git,symlinks,gpg`; macOS `git,symlinks`; Windows `git`) or ignored Rust tests run by exact name with a `1 passed` check. **E2E**: Linux and Windows, blocking.

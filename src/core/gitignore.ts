@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import ignore, { type Ignore } from "ignore";
 import { normalizeCanonicalForIdentity } from "./registry";
+import { readVerifiedFile } from "./verifiedRead";
 
 /**
  * `.gitignore` / `.ignore` matching for the indexer's walks (REL2-05).
@@ -382,9 +383,9 @@ export function readIgnoreFileWithinRoot(
   const target = normalizeCanonicalForIdentity(real);
   if (target !== root && !target.startsWith(root.endsWith("/") ? root : `${root}/`)) return null;
   try {
-    const st = fs.statSync(real);
-    if (!st.isFile() || st.size > MAX_IGNORE_FILE_BYTES) return null;
-    return fs.readFileSync(real, "utf-8");
+    // Opened and checked like any project file, and never read past the cap (S5).
+    const read = readVerifiedFile(real, MAX_IGNORE_FILE_BYTES, { root: canonicalRoot });
+    return read.ok ? read.buf.toString("utf-8") : null;
   } catch {
     return null;
   }

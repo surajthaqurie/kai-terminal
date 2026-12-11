@@ -71,7 +71,8 @@ const queuedPtyWrite = createPtyWriteQueue((id, data) =>
  */
 export interface IPtyService {
   getAvailableShells(): Promise<ShellProfile[]>;
-  createPty(options: PtyCreateOptions): Promise<PtySessionInfo>;
+  /** `spawnToken`: the caller's own name for this request, kept with the session (P3-N1). */
+  createPty(options: PtyCreateOptions, spawnToken?: string): Promise<PtySessionInfo>;
   writeToPty(id: string, data: string): Promise<void>;
   resizePty(id: string, cols: number, rows: number): Promise<void>;
   closePty(id: string): Promise<void>;
@@ -96,8 +97,8 @@ class PtyServiceImpl implements IPtyService {
     return PtyServiceImpl.getAvailableShells();
   }
 
-  async createPty(options: PtyCreateOptions): Promise<PtySessionInfo> {
-    return PtyServiceImpl.createPty(options);
+  async createPty(options: PtyCreateOptions, spawnToken?: string): Promise<PtySessionInfo> {
+    return PtyServiceImpl.createPty(options, spawnToken);
   }
 
   async writeToPty(id: string, data: string): Promise<void> {
@@ -145,7 +146,7 @@ class PtyServiceImpl implements IPtyService {
     return await invoke<ShellProfile[]>("get_available_shells");
   }
 
-  static async createPty(options: PtyCreateOptions): Promise<PtySessionInfo> {
+  static async createPty(options: PtyCreateOptions, spawnToken?: string): Promise<PtySessionInfo> {
     if (!isTauriAvailable()) {
       return {
         id: "mock-session-1",
@@ -160,7 +161,7 @@ class PtyServiceImpl implements IPtyService {
     // If the backend spawn still succeeds after our timeout, its session id
     // would otherwise leak (hidden shell + reader/waiter threads forever),
     // so reap the late arrival when it lands.
-    const pending = invoke<PtySessionInfo>("create_pty", { options });
+    const pending = invoke<PtySessionInfo>("create_pty", { options, spawnToken });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("PTY launch timed out after 20s")), 20000);

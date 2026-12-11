@@ -459,6 +459,46 @@ mod tests {
         assert!(a.starts_with("term-") && is_terminal_label(&a));
     }
 
+    /// The terminal capability's window glob `term-[0-9]*` (Tauri glob: one digit, then
+    /// anything) also matches look-alikes such as `term-1x`, which `is_terminal_label` refuses
+    /// (S8). Only the backend creates windows, so the gap is harmless as long as every label it
+    /// creates passes both: the config's windows and every `next_label()`.
+    #[test]
+    fn the_backend_never_creates_a_window_label_the_capability_glob_and_is_terminal_label_disagree_on(
+    ) {
+        let glob = |label: &str| {
+            label == MAIN_LABEL
+                || label
+                    .strip_prefix(TERMINAL_PREFIX)
+                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        assert_eq!(
+            capability["windows"],
+            serde_json::json!(["main", "term-[0-9]*"])
+        );
+        // The documented gap: granted by the glob, refused by the backend's own checks.
+        assert!(glob("term-1x") && !is_terminal_label("term-1x"));
+
+        for file in [
+            include_str!("../tauri.conf.json"),
+            include_str!("../tauri.windows.conf.json"),
+            include_str!("../tauri.macos.conf.json"),
+            include_str!("../tauri.linux.conf.json"),
+        ] {
+            let config: serde_json::Value = serde_json::from_str(file).unwrap();
+            for window in config["app"]["windows"].as_array().into_iter().flatten() {
+                let label = window["label"].as_str().unwrap_or(MAIN_LABEL);
+                assert!(is_terminal_label(label) && glob(label), "{label}");
+            }
+        }
+        for _ in 0..1000 {
+            let label = next_label();
+            assert!(is_terminal_label(&label) && glob(&label), "{label}");
+        }
+    }
+
     #[test]
     fn only_the_last_terminal_window_ends_the_app() {
         assert!(closing_ends_app(1));

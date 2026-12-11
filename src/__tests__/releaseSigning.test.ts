@@ -21,7 +21,9 @@ import { afterAll, describe, expect, it } from "vitest";
  * - scripts/release/macos-package.sh: the exact signing / notarization / packaging order, run
  *   against recording stand-ins for codesign, security, xcrun, hdiutil, ditto and spctl (the real
  *   tools run on the macOS release runners);
- * - scripts/release/windows-sign.ps1: the requirement and missing-certificate paths.
+ * - scripts/release/windows-sign.ps1: the requirement, both signing modes (pfx and Azure Trusted
+ *   Signing), the missing / partial / conflicting configuration paths, and the signer pin;
+ * - scripts/release/smoke-windows.ps1: the signer pin of the installer smoke test.
  *
  * Every certificate, password and key here is a throwaway made for the test.
  */
@@ -50,8 +52,25 @@ const CLEAN: Record<string, string> = {
   GITHUB_OUTPUT: "",
   GITHUB_STEP_SUMMARY: "",
   GITHUB_ENV: "",
+  WINDOWS_SIGNING_MODE: "",
   WINDOWS_CERTIFICATE: "",
   WINDOWS_CERTIFICATE_PASSWORD: "",
+  WINDOWS_SIGNER_THUMBPRINT: "",
+  WINDOWS_SIGNER_SUBJECT: "",
+  AZURE_SIGNING_TENANT_ID: "",
+  AZURE_SIGNING_CLIENT_ID: "",
+  AZURE_SIGNING_CLIENT_SECRET: "",
+  AZURE_SIGNING_ENDPOINT: "",
+  AZURE_SIGNING_ACCOUNT: "",
+  AZURE_SIGNING_PROFILE: "",
+  KAI_WINDOWS_SIGNING: "",
+  KAI_WINDOWS_SIGNING_MODE: "",
+  KAI_WINDOWS_SIGNER_THUMBPRINT: "",
+  KAI_WINDOWS_SIGNER_SUBJECT: "",
+  KAI_TRUSTED_SIGNING_DLIB: "",
+  APPLE_API_KEY: "",
+  APPLE_API_KEY_ID: "",
+  APPLE_API_ISSUER: "",
   APPLE_CERTIFICATE: "",
   APPLE_CERTIFICATE_PASSWORD: "",
   APPLE_SIGNING_IDENTITY: "",
@@ -85,20 +104,46 @@ const sh = (cmd: string, env: Record<string, string> = {}) =>
     timeout: 60_000,
   });
 
-/** A self-signed certificate in a password-protected PKCS#12, base64 (as the secrets hold it). */
-function makePkcs12(password: string): string | null {
+/**
+ * A self-signed certificate in a password-protected PKCS#12, base64 (as the secrets hold it), its
+ * file and its SHA-1 thumbprint (what WINDOWS_SIGNER_THUMBPRINT pins).
+ */
+function makePkcs12(password: string): { b64: string; file: string; thumbprint: string } | null {
   if (!bash) return null;
   const dir = join(work, `p12-${password.length}-${Date.now()}`);
   mkdirSync(dir, { recursive: true });
   const r = sh(
     `cd '${posix(dir)}' && openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 1 -subj "/CN=Kai Test Signing" 2>/dev/null && ` +
-      `openssl pkcs12 -export -inkey k.pem -in c.pem -out c.p12 -passout 'pass:${password}' 2>/dev/null`
+      `openssl pkcs12 -export -inkey k.pem -in c.pem -out c.p12 -passout 'pass:${password}' 2>/dev/null && ` +
+      `openssl x509 -in c.pem -noout -fingerprint -sha1`
   );
   if (r.status !== 0) return null;
-  return readFileSync(join(dir, "c.p12")).toString("base64");
+  const thumbprint = (/=([0-9A-F:]+)/i.exec(r.stdout)?.[1] ?? "").replace(/:/g, "").toUpperCase();
+  const file = join(dir, "c.p12");
+  return { b64: readFileSync(file).toString("base64"), file, thumbprint };
 }
 const P12_PASSWORD = "test-only-p12-password";
-const p12 = makePkcs12(P12_PASSWORD);
+const pfx = makePkcs12(P12_PASSWORD);
+const p12 = pfx?.b64 ?? null;
+/** A thumbprint no test certificate has. */
+const OTHER_THUMBPRINT = "0123456789ABCDEF0123456789ABCDEF01234567";
+
+const PFX_GOOD = {
+  WINDOWS_CERTIFICATE: p12 ?? "",
+  WINDOWS_CERTIFICATE_PASSWORD: P12_PASSWORD,
+  WINDOWS_SIGNER_THUMBPRINT: pfx?.thumbprint ?? OTHER_THUMBPRINT,
+};
+
+/** Azure Trusted Signing settings: three secrets (an Entra app) and four public variables. */
+const AZURE_GOOD = {
+  AZURE_SIGNING_TENANT_ID: "11111111-2222-3333-4444-555555555555",
+  AZURE_SIGNING_CLIENT_ID: "66666666-7777-8888-9999-000000000000",
+  AZURE_SIGNING_CLIENT_SECRET: "test-only-azure-client-secret-value",
+  AZURE_SIGNING_ENDPOINT: "https://eus.codesigning.azure.net",
+  AZURE_SIGNING_ACCOUNT: "kai-signing",
+  AZURE_SIGNING_PROFILE: "kai-public-trust",
+  WINDOWS_SIGNER_SUBJECT: "CN=Kai Test Publisher, O=Kai Test Publisher, L=Somewhere, C=US",
+};
 
 function ed25519Pem(): { pem: string; publicHex: string } {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -108,6 +153,7 @@ function ed25519Pem(): { pem: string; publicHex: string } {
   };
 }
 
+/** Developer ID signing with Apple ID notarization (the fallback mode). */
 const APPLE_GOOD = {
   APPLE_CERTIFICATE: p12 ?? "",
   APPLE_CERTIFICATE_PASSWORD: P12_PASSWORD,
@@ -116,6 +162,18 @@ const APPLE_GOOD = {
   APPLE_PASSWORD: "test-only-app-specific-password",
   APPLE_TEAM_ID: "TEAMID1234",
 };
+
+/** Developer ID signing with App Store Connect API key notarization (the preferred mode). */
+const APPLE_API_GOOD = (() => {
+  const { APPLE_ID: _id, APPLE_PASSWORD: _pw, ...signing } = APPLE_GOOD;
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  return {
+    ...signing,
+    APPLE_API_KEY: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+    APPLE_API_KEY_ID: "ABCDE12345",
+    APPLE_API_ISSUER: "12345678-90ab-cdef-1234-567890abcdef",
+  };
+})();
 
 // ---------------------------------------------------------------------------------------------
 // signing-preflight.mjs
@@ -144,9 +202,9 @@ describe("signing preflight (KAI_REQUIRE_SIGNING)", () => {
     expect(r.status).toBe(1);
     expect(r.stdout).toContain("Signing REQUIRED: refs/tags/v9.9.9 is a release tag");
     for (const line of [
-      "Windows Authenticode signing: required for this build, but not configured; missing WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD",
+      "Windows Authenticode signing: required for this build, but not configured; missing pfx (WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD, WINDOWS_SIGNER_THUMBPRINT) or azure-trusted-signing (AZURE_SIGNING_TENANT_ID, AZURE_SIGNING_CLIENT_ID, AZURE_SIGNING_CLIENT_SECRET, AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE, WINDOWS_SIGNER_SUBJECT)",
       "macOS Developer ID signing: required for this build, but not configured; missing APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY",
-      "macOS notarization: required for this build, but not configured; missing APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID",
+      "macOS notarization: required for this build, but not configured; missing api-key (APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER, APPLE_TEAM_ID) or apple-id (APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID)",
       "In-app updater signing: required for this build, but not configured; missing UPDATE_SIGNING_KEY",
     ]) {
       expect(r.stdout).toContain(`::error::${line}`);
@@ -172,7 +230,30 @@ describe("signing preflight (KAI_REQUIRE_SIGNING)", () => {
   it("a half-configured category fails even when signing is not required", () => {
     const r = runPreflight({ WINDOWS_CERTIFICATE: "AAAA" }, ["--scope", "windows"]);
     expect(r.status).toBe(1);
-    expect(r.stdout).toContain("only partly configured; missing WINDOWS_CERTIFICATE_PASSWORD");
+    expect(r.stdout).toContain(
+      "Windows Authenticode signing (pfx): only partly configured; missing WINDOWS_CERTIFICATE_PASSWORD, WINDOWS_SIGNER_THUMBPRINT"
+    );
+  });
+
+  it("public variables alone (a signer pin, the mode) do not make a run without secrets partial", () => {
+    // Variables are visible to every run; the secrets only to runs in the release environment.
+    const r = runPreflight(
+      {
+        WINDOWS_SIGNING_MODE: "azure-trusted-signing",
+        WINDOWS_SIGNER_SUBJECT: AZURE_GOOD.WINDOWS_SIGNER_SUBJECT,
+        AZURE_SIGNING_ENDPOINT: AZURE_GOOD.AZURE_SIGNING_ENDPOINT,
+      },
+      ["--scope", "windows"]
+    );
+    expect(r.status, r.stdout).toBe(0);
+    expect(r.stdout).toContain("::warning::Windows Authenticode signing: not configured");
+    // ...but a tag still requires the whole selected mode.
+    const tag = runPreflight(
+      { GITHUB_REF: "refs/tags/v9.9.9", WINDOWS_SIGNING_MODE: "azure-trusted-signing" },
+      ["--scope", "windows"]
+    );
+    expect(tag.status).toBe(1);
+    expect(tag.stdout).toContain("missing AZURE_SIGNING_TENANT_ID, AZURE_SIGNING_CLIENT_ID");
   });
 
   it("writes the decision for later jobs and a summary table", () => {
@@ -186,7 +267,7 @@ describe("signing preflight (KAI_REQUIRE_SIGNING)", () => {
     expect(r.status).toBe(1);
     expect(readFileSync(out, "utf8")).toContain("require_signing=true");
     expect(readFileSync(summary, "utf8")).toContain(
-      "| In-app updater signing | missing | UPDATE_SIGNING_KEY |"
+      "| In-app updater signing | - | missing | UPDATE_SIGNING_KEY |"
     );
   });
 
@@ -245,7 +326,11 @@ describe("signing preflight (KAI_REQUIRE_SIGNING)", () => {
   describe("certificates and Apple account", () => {
     it("Windows: a certificate that is not base64 is refused", () => {
       const r = runPreflight(
-        { WINDOWS_CERTIFICATE: "not base64 at all!", WINDOWS_CERTIFICATE_PASSWORD: "x" },
+        {
+          WINDOWS_CERTIFICATE: "not base64 at all!",
+          WINDOWS_CERTIFICATE_PASSWORD: "x",
+          WINDOWS_SIGNER_THUMBPRINT: OTHER_THUMBPRINT,
+        },
         ["--scope", "windows"]
       );
       expect(r.status).toBe(1);
@@ -255,15 +340,16 @@ describe("signing preflight (KAI_REQUIRE_SIGNING)", () => {
     it.skipIf(!p12)(
       "Windows: the right password opens the certificate; a wrong one is refused",
       () => {
-        const ok = runPreflight(
-          { WINDOWS_CERTIFICATE: p12!, WINDOWS_CERTIFICATE_PASSWORD: P12_PASSWORD },
-          ["--scope", "windows"]
-        );
+        const ok = runPreflight({ GITHUB_REF: "refs/tags/v9.9.9", ...PFX_GOOD }, [
+          "--scope",
+          "windows",
+        ]);
         expect(ok.status, ok.stdout).toBe(0);
-        const bad = runPreflight(
-          { WINDOWS_CERTIFICATE: p12!, WINDOWS_CERTIFICATE_PASSWORD: "wrong-password" },
-          ["--scope", "windows"]
-        );
+        expect(ok.stdout).toContain("complete Windows Authenticode signing [pfx]");
+        const bad = runPreflight({ ...PFX_GOOD, WINDOWS_CERTIFICATE_PASSWORD: "wrong-password" }, [
+          "--scope",
+          "windows",
+        ]);
         expect(bad.status).toBe(1);
         expect(bad.stdout).toContain(
           "WINDOWS_CERTIFICATE_PASSWORD does not open WINDOWS_CERTIFICATE (wrong password)"
@@ -271,9 +357,116 @@ describe("signing preflight (KAI_REQUIRE_SIGNING)", () => {
       }
     );
 
-    it.skipIf(!p12)("macOS: a complete, consistent Developer ID setup passes", () => {
-      const r = runPreflight(APPLE_GOOD, ["--scope", "macos"]);
+    it("Windows: a malformed signer thumbprint is refused", () => {
+      const r = runPreflight(
+        { ...PFX_GOOD, WINDOWS_CERTIFICATE: p12 ?? "MAAA", WINDOWS_SIGNER_THUMBPRINT: "not-hex" },
+        ["--scope", "windows"]
+      );
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain(
+        "WINDOWS_SIGNER_THUMBPRINT must be the certificate's SHA-1 thumbprint"
+      );
+    });
+
+    it("Windows: a complete Azure Trusted Signing setup satisfies a release tag", () => {
+      const r = runPreflight({ GITHUB_REF: "refs/tags/v9.9.9", ...AZURE_GOOD }, [
+        "--scope",
+        "windows",
+      ]);
       expect(r.status, r.stdout).toBe(0);
+      expect(r.stdout).toContain("complete Windows Authenticode signing [azure-trusted-signing]");
+      // The explicit mode variable selects the same thing.
+      const explicit = runPreflight(
+        {
+          GITHUB_REF: "refs/tags/v9.9.9",
+          WINDOWS_SIGNING_MODE: "azure-trusted-signing",
+          ...AZURE_GOOD,
+        },
+        ["--scope", "windows"]
+      );
+      expect(explicit.status, explicit.stdout).toBe(0);
+    });
+
+    it("Windows: malformed Azure settings are refused, naming each", () => {
+      const r = runPreflight(
+        {
+          ...AZURE_GOOD,
+          AZURE_SIGNING_TENANT_ID: "contoso",
+          AZURE_SIGNING_ENDPOINT: "https://evil.example/",
+          WINDOWS_SIGNER_SUBJECT: "Kai Test Publisher",
+        },
+        ["--scope", "windows"]
+      );
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain("AZURE_SIGNING_TENANT_ID must be a GUID");
+      expect(r.stdout).toContain("AZURE_SIGNING_ENDPOINT must be the account's regional endpoint");
+      expect(r.stdout).toContain("WINDOWS_SIGNER_SUBJECT must be the certificate subject");
+      expect(r.stdout).not.toContain(AZURE_GOOD.AZURE_SIGNING_CLIENT_SECRET);
+    });
+
+    it("Windows: credentials for both modes, an unknown mode, or another mode's leftovers fail", () => {
+      const both = runPreflight({ ...PFX_GOOD, ...AZURE_GOOD }, ["--scope", "windows"]);
+      expect(both.status).toBe(1);
+      expect(both.stdout).toContain(
+        "credentials for more than one mode are set (pfx, azure-trusted-signing); set WINDOWS_SIGNING_MODE"
+      );
+      const unknown = runPreflight({ WINDOWS_SIGNING_MODE: "hsm", ...AZURE_GOOD }, [
+        "--scope",
+        "windows",
+      ]);
+      expect(unknown.status).toBe(1);
+      expect(unknown.stdout).toContain('WINDOWS_SIGNING_MODE is "hsm"');
+      const leftover = runPreflight(
+        {
+          WINDOWS_SIGNING_MODE: "azure-trusted-signing",
+          ...AZURE_GOOD,
+          WINDOWS_SIGNER_THUMBPRINT: OTHER_THUMBPRINT,
+        },
+        ["--scope", "windows"]
+      );
+      expect(leftover.status).toBe(1);
+      expect(leftover.stdout).toContain(
+        "mode azure-trusted-signing is in use, but WINDOWS_SIGNER_THUMBPRINT (another mode's settings) is also set"
+      );
+    });
+
+    it.skipIf(!p12)(
+      "macOS: a complete, consistent Developer ID setup passes (either notarization mode)",
+      () => {
+        const r = runPreflight(APPLE_GOOD, ["--scope", "macos"]);
+        expect(r.status, r.stdout).toBe(0);
+        expect(r.stdout).toContain("complete macOS notarization [apple-id]");
+        const api = runPreflight({ GITHUB_REF: "refs/tags/v9.9.9", ...APPLE_API_GOOD }, [
+          "--scope",
+          "macos",
+        ]);
+        expect(api.status, api.stdout).toBe(0);
+        expect(api.stdout).toContain("complete macOS notarization [api-key]");
+      }
+    );
+
+    it("macOS: a malformed API key or both notarization modes at once are refused", () => {
+      const badKey = runPreflight(
+        {
+          ...APPLE_API_GOOD,
+          APPLE_API_KEY: "not a key",
+          APPLE_API_KEY_ID: "short",
+          APPLE_API_ISSUER: "x",
+        },
+        ["--scope", "macos"]
+      );
+      expect(badKey.status).toBe(1);
+      expect(badKey.stdout).toContain("APPLE_API_KEY must be the AuthKey_<id>.p8 file's contents");
+      expect(badKey.stdout).toContain("APPLE_API_KEY_ID must be the 10-character");
+      expect(badKey.stdout).toContain("APPLE_API_ISSUER must be the App Store Connect issuer ID");
+      const both = runPreflight({ ...APPLE_API_GOOD, APPLE_ID: "a@b.c", APPLE_PASSWORD: "x" }, [
+        "--scope",
+        "macos",
+      ]);
+      expect(both.status).toBe(1);
+      expect(both.stdout).toContain(
+        "credentials for more than one mode are set (api-key, apple-id)"
+      );
     });
 
     it.skipIf(!p12)(
@@ -306,20 +499,28 @@ describe("signing preflight (KAI_REQUIRE_SIGNING)", () => {
     const secrets = {
       WINDOWS_CERTIFICATE: p12 ?? "QUFBQUFBQUFBQUFB",
       WINDOWS_CERTIFICATE_PASSWORD: "wrong-windows-password-value",
-      ...APPLE_GOOD,
+      WINDOWS_SIGNER_THUMBPRINT: OTHER_THUMBPRINT,
+      ...APPLE_API_GOOD,
       APPLE_CERTIFICATE_PASSWORD: "wrong-apple-password-value",
       UPDATE_SIGNING_KEY: k.pem,
     };
-    const r = runPreflight({ GITHUB_REF: "refs/tags/v9.9.9", ...secrets });
-    const output = r.stdout + r.stderr;
-    expect(r.status).toBe(1); // wrong passwords, unmatched key
-    for (const [name, value] of Object.entries(secrets)) {
-      if (name === "APPLE_SIGNING_IDENTITY" || name === "APPLE_TEAM_ID" || name === "APPLE_ID")
-        continue; // not secret
-      for (const piece of value
-        .split("\n")
-        .filter((l) => l.length > 12 && !l.startsWith("-----"))) {
-        expect(output, name).not.toContain(piece);
+    const notSecret = new Set([
+      "APPLE_SIGNING_IDENTITY",
+      "APPLE_TEAM_ID",
+      "APPLE_API_KEY_ID",
+      "WINDOWS_SIGNER_THUMBPRINT",
+    ]);
+    for (const env of [secrets, { ...AZURE_GOOD, AZURE_SIGNING_TENANT_ID: "bad" }]) {
+      const r = runPreflight({ GITHUB_REF: "refs/tags/v9.9.9", ...env });
+      const output = r.stdout + r.stderr;
+      expect(r.status).toBe(1); // wrong passwords, unmatched key, missing categories
+      for (const [name, value] of Object.entries(env)) {
+        if (notSecret.has(name) || !/SECRET|PASSWORD|KEY$|CERTIFICATE$|ISSUER/.test(name)) continue;
+        for (const piece of value
+          .split("\n")
+          .filter((l) => l.length > 12 && !l.startsWith("-----"))) {
+          expect(output, name).not.toContain(piece);
+        }
       }
     }
   });
@@ -405,7 +606,8 @@ function runMacosPackage(env: Record<string, string>) {
         RUNNER_TEMP: posix(dir),
         PATH: `${posix(bin)}:${process.platform === "win32" ? "/usr/bin:/bin" : process.env.PATH}`,
       },
-      timeout: 60_000,
+      // Git Bash forks slowly: one packaging run takes 30-60 s on a busy Windows machine.
+      timeout: 240_000,
     }
   );
   const log = readFileSync(calls, "utf8").split("\n").filter(Boolean);
@@ -413,116 +615,160 @@ function runMacosPackage(env: Record<string, string>) {
   return { ...r, log, at, out, dir };
 }
 
-describe.skipIf(!bash)("macOS signing and notarization order (macos-package.sh)", () => {
-  it("signs inside-out, notarizes and staples the app, then builds, signs and notarizes the DMG FROM it", () => {
-    const r = runMacosPackage({
-      ...APPLE_GOOD,
-      APPLE_CERTIFICATE: p12 ?? Buffer.from("0").toString("base64"),
-      KAI_REQUIRE_SIGNING: "1",
+describe.skipIf(!bash)(
+  "macOS signing and notarization order (macos-package.sh)",
+  { timeout: 600_000 },
+  () => {
+    it("signs inside-out, notarizes and staples the app, then builds, signs and notarizes the DMG FROM it", () => {
+      const r = runMacosPackage({
+        ...APPLE_GOOD,
+        APPLE_CERTIFICATE: p12 ?? Buffer.from("0").toString("base64"),
+        KAI_REQUIRE_SIGNING: "1",
+      });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      const { at, log } = r;
+      const order = [
+        at(/^security create-keychain /),
+        at(/^security import .*certificate\.p12/),
+        at(/^security set-key-partition-list /),
+        at(/^security find-identity /),
+        at(
+          /^codesign .*--options runtime .*--entitlements .*node\.entitlements .*resources\/node\/node$/
+        ),
+        at(/^codesign .*--options runtime .*kai\.app$/),
+        at(/^codesign --verify --deep --strict .*kai\.app$/),
+        at(/^xcrun notarytool submit .*app-for-notary\.zip/),
+        at(/^xcrun stapler staple .*kai\.app$/),
+        at(/^hdiutil create /),
+        at(/^codesign .*--timestamp .*kai_9\.9\.9_aarch64\.dmg$/),
+        at(/^xcrun notarytool submit .*kai_9\.9\.9_aarch64\.dmg/),
+        at(/^xcrun stapler staple .*\.dmg$/),
+        at(/^spctl --assess --type execute /),
+        at(/^spctl --assess --type open .*\.dmg$/),
+        at(/^security delete-keychain /),
+      ];
+      expect(
+        order.every((i) => i >= 0),
+        log.join("\n")
+      ).toBe(true);
+      expect([...order].sort((a, b) => a - b)).toEqual(order);
+      // The app itself carries no entitlements; only Node.js has the JIT ones. Everything is
+      // hardened and timestamped.
+      const appSign = log.find((l) => /^codesign .*--sign .*kai\.app$/.test(l))!;
+      expect(appSign).not.toContain("--entitlements");
+      for (const l of log.filter((l) => /^codesign .*--sign /.test(l)))
+        expect(l).toContain("--timestamp");
+      // A file that is not Mach-O (the icon) is not signed on its own.
+      expect(log.some((l) => l.includes("icon.icns"))).toBe(false);
+      expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(true);
+      expect(r.stdout).toContain("SIGNED AND NOTARIZED");
     });
-    expect(r.status, r.stdout + r.stderr).toBe(0);
-    const { at, log } = r;
-    const order = [
-      at(/^security create-keychain /),
-      at(/^security import .*certificate\.p12/),
-      at(/^security set-key-partition-list /),
-      at(/^security find-identity /),
-      at(
-        /^codesign .*--options runtime .*--entitlements .*node\.entitlements .*resources\/node\/node$/
-      ),
-      at(/^codesign .*--options runtime .*kai\.app$/),
-      at(/^codesign --verify --deep --strict .*kai\.app$/),
-      at(/^xcrun notarytool submit .*app-for-notary\.zip/),
-      at(/^xcrun stapler staple .*kai\.app$/),
-      at(/^hdiutil create /),
-      at(/^codesign .*--timestamp .*kai_9\.9\.9_aarch64\.dmg$/),
-      at(/^xcrun notarytool submit .*kai_9\.9\.9_aarch64\.dmg/),
-      at(/^xcrun stapler staple .*\.dmg$/),
-      at(/^spctl --assess --type execute /),
-      at(/^spctl --assess --type open .*\.dmg$/),
-      at(/^security delete-keychain /),
-    ];
-    expect(
-      order.every((i) => i >= 0),
-      log.join("\n")
-    ).toBe(true);
-    expect([...order].sort((a, b) => a - b)).toEqual(order);
-    // The app itself carries no entitlements; only Node.js has the JIT ones. Everything is
-    // hardened and timestamped.
-    const appSign = log.find((l) => /^codesign .*--sign .*kai\.app$/.test(l))!;
-    expect(appSign).not.toContain("--entitlements");
-    for (const l of log.filter((l) => /^codesign .*--sign /.test(l)))
-      expect(l).toContain("--timestamp");
-    // A file that is not Mach-O (the icon) is not signed on its own.
-    expect(log.some((l) => l.includes("icon.icns"))).toBe(false);
-    expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(true);
-    expect(r.stdout).toContain("SIGNED AND NOTARIZED");
-  });
 
-  it("never prints the certificate, its password or the Apple password, and deletes the decoded certificate", () => {
-    const r = runMacosPackage({
-      ...APPLE_GOOD,
-      APPLE_CERTIFICATE: p12 ?? "QUFBQQ==",
-      KAI_REQUIRE_SIGNING: "1",
+    it("never prints the certificate, its password or the Apple password, and deletes the decoded certificate", () => {
+      const r = runMacosPackage({
+        ...APPLE_GOOD,
+        APPLE_CERTIFICATE: p12 ?? "QUFBQQ==",
+        KAI_REQUIRE_SIGNING: "1",
+      });
+      const output = r.stdout + r.stderr;
+      for (const value of [
+        APPLE_GOOD.APPLE_CERTIFICATE_PASSWORD,
+        APPLE_GOOD.APPLE_PASSWORD,
+        (p12 ?? "QUFBQQ==").slice(0, 40),
+      ]) {
+        expect(output).not.toContain(value);
+      }
+      expect(existsSync(r.dir) && readFileSync(join(r.dir, "calls.log"), "utf8")).toBeTruthy();
+      expect(
+        spawnSync(bash!, ["-c", `find '${posix(r.dir)}' -name certificate.p12`], {
+          encoding: "utf8",
+        }).stdout
+      ).toBe("");
     });
-    const output = r.stdout + r.stderr;
-    for (const value of [
-      APPLE_GOOD.APPLE_CERTIFICATE_PASSWORD,
-      APPLE_GOOD.APPLE_PASSWORD,
-      (p12 ?? "QUFBQQ==").slice(0, 40),
-    ]) {
-      expect(output).not.toContain(value);
-    }
-    expect(existsSync(r.dir) && readFileSync(join(r.dir, "calls.log"), "utf8")).toBeTruthy();
-    expect(
-      spawnSync(bash!, ["-c", `find '${posix(r.dir)}' -name certificate.p12`], { encoding: "utf8" })
-        .stdout
-    ).toBe("");
-  });
 
-  it("when signing is required, missing credentials fail before anything is signed or built", () => {
-    for (const env of REQUIRED_ENVS) {
-      const r = runMacosPackage(env);
-      expect(r.status).not.toBe(0);
-      expect(r.stderr).toContain("signing and notarization are required for this build");
-      expect(r.stderr).toContain(
-        "APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID"
+    it("when signing is required, missing credentials fail before anything is signed or built", () => {
+      for (const env of REQUIRED_ENVS) {
+        const r = runMacosPackage(env);
+        expect(r.status).not.toBe(0);
+        expect(r.stderr).toContain("signing and notarization are required for this build");
+        expect(r.stderr).toContain(
+          "APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID and either APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER (preferred) or APPLE_ID APPLE_PASSWORD"
+        );
+        expect(r.log.filter((l) => /^(codesign|security|xcrun|hdiutil)/.test(l))).toEqual([]);
+        expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(false);
+      }
+    });
+
+    it("a development build without credentials makes an UNSIGNED disk image and calls no signing tool", () => {
+      const r = runMacosPackage({});
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout + r.stderr).toContain("UNSIGNED");
+      expect(r.log.filter((l) => /^(codesign|security|xcrun|spctl)/.test(l))).toEqual([]);
+      expect(r.at(/^hdiutil create /)).toBeGreaterThanOrEqual(0);
+      expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(true);
+    });
+
+    it("notarizes with an App Store Connect API key from a 0600 file, never a secret on a command line", () => {
+      const r = runMacosPackage({
+        ...APPLE_API_GOOD,
+        APPLE_CERTIFICATE: p12 ?? Buffer.from("0").toString("base64"),
+        KAI_REQUIRE_SIGNING: "1",
+      });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      const store = r.log.find((l) => l.startsWith("xcrun notarytool store-credentials ")) ?? "";
+      expect(store).toMatch(
+        /--key \S+notary-key\.p8 --key-id ABCDE12345 --issuer 12345678-90ab-cdef-1234-567890abcdef/
       );
-      expect(r.log.filter((l) => /^(codesign|security|xcrun|hdiutil)/.test(l))).toEqual([]);
-      expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(false);
-    }
-  });
-
-  it("a development build without credentials makes an UNSIGNED disk image and calls no signing tool", () => {
-    const r = runMacosPackage({});
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout + r.stderr).toContain("UNSIGNED");
-    expect(r.log.filter((l) => /^(codesign|security|xcrun|spctl)/.test(l))).toEqual([]);
-    expect(r.at(/^hdiutil create /)).toBeGreaterThanOrEqual(0);
-    expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(true);
-  });
-
-  it("partly configured credentials fail even for a development build", () => {
-    const r = runMacosPackage({ APPLE_CERTIFICATE: "QUFBQQ==", APPLE_TEAM_ID: "TEAMID1234" });
-    expect(r.status).not.toBe(0);
-    expect(r.stderr).toContain("only partly configured");
-  });
-
-  it("a rejected notarization stops the build, prints Apple's log and still removes the keychain", () => {
-    const r = runMacosPackage({
-      ...APPLE_GOOD,
-      APPLE_CERTIFICATE: p12 ?? "QUFBQQ==",
-      KAI_REQUIRE_SIGNING: "1",
-      NOTARY_STATUS: "Invalid",
+      expect(store).not.toContain("--password");
+      // The key's body never reaches an argument list or the output, and its file is gone.
+      const body = APPLE_API_GOOD.APPLE_API_KEY.split("\n")[1];
+      expect(r.log.join("\n")).not.toContain(body);
+      expect(r.stdout + r.stderr).not.toContain(body);
+      expect(
+        spawnSync(bash!, ["-c", `find '${posix(r.dir)}' -name notary-key.p8`], { encoding: "utf8" })
+          .stdout
+      ).toBe("");
+      expect(r.stdout).toContain("SIGNED AND NOTARIZED");
     });
-    expect(r.status).not.toBe(0);
-    expect(r.stderr).toContain("notarization of the app ended 'Invalid'");
-    expect(r.stdout).toContain("The binary is not signed.");
-    expect(r.at(/^xcrun notarytool log 0000-test/)).toBeGreaterThan(-1);
-    expect(r.at(/^hdiutil create /)).toBe(-1); // no disk image from an un-notarized app
-    expect(r.at(/^security delete-keychain /)).toBeGreaterThan(-1);
-  });
-});
+
+    it("the Apple ID fallback still works, and both notarization modes at once fail", () => {
+      const appleId = runMacosPackage({
+        ...APPLE_GOOD,
+        APPLE_CERTIFICATE: p12 ?? Buffer.from("0").toString("base64"),
+        KAI_REQUIRE_SIGNING: "1",
+      });
+      expect(appleId.status, appleId.stderr).toBe(0);
+      expect(appleId.log.find((l) => l.includes("store-credentials"))).toContain(
+        "--apple-id release@example.test"
+      );
+      const both = runMacosPackage({ ...APPLE_API_GOOD, APPLE_ID: "a@b.c", APPLE_PASSWORD: "x" });
+      expect(both.status).not.toBe(0);
+      expect(both.stderr).toContain("credentials for both an API key");
+      expect(both.log.filter((l) => /^(codesign|security|xcrun)/.test(l))).toEqual([]);
+    });
+
+    it("partly configured credentials fail even for a development build", () => {
+      const r = runMacosPackage({ APPLE_CERTIFICATE: "QUFBQQ==", APPLE_TEAM_ID: "TEAMID1234" });
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain("only partly configured");
+    });
+
+    it("a rejected notarization stops the build, prints Apple's log and still removes the keychain", () => {
+      const r = runMacosPackage({
+        ...APPLE_GOOD,
+        APPLE_CERTIFICATE: p12 ?? "QUFBQQ==",
+        KAI_REQUIRE_SIGNING: "1",
+        NOTARY_STATUS: "Invalid",
+      });
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain("notarization of the app ended 'Invalid'");
+      expect(r.stdout).toContain("The binary is not signed.");
+      expect(r.at(/^xcrun notarytool log 0000-test/)).toBeGreaterThan(-1);
+      expect(r.at(/^hdiutil create /)).toBe(-1); // no disk image from an un-notarized app
+      expect(r.at(/^security delete-keychain /)).toBeGreaterThan(-1);
+    });
+  }
+);
 
 // ---------------------------------------------------------------------------------------------
 // windows-sign.ps1 (requirement and missing-certificate paths; signing itself needs signtool)
@@ -573,9 +819,104 @@ describe.skipIf(!powershell)("Windows signing requirement (windows-sign.ps1)", (
   it("a certificate without its password fails even for a development build", () => {
     const r = runWindowsSign(["-Prepare"], { WINDOWS_CERTIFICATE: "QUFBQQ==" });
     expect(r.status).toBe(1);
-    expect(r.stdout).toContain("only partly configured");
-    expect(r.stdout).toContain("WINDOWS_CERTIFICATE_PASSWORD");
+    expect(r.stdout).toContain("the pfx mode is only partly configured");
+    expect(r.stdout).toContain("WINDOWS_CERTIFICATE_PASSWORD, WINDOWS_SIGNER_THUMBPRINT");
     expect(r.stdout).not.toContain("QUFBQQ==");
+  });
+
+  it("names both modes when signing is required and nothing is configured", () => {
+    const r = runWindowsSign(["-Prepare"], { GITHUB_REF: "refs/tags/v9.9.9" });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain(
+      "pfx (WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD, WINDOWS_SIGNER_THUMBPRINT)"
+    );
+    expect(r.stdout).toContain("azure-trusted-signing (AZURE_SIGNING_TENANT_ID");
+  });
+
+  it("public variables without secrets build unsigned (a run outside the release environment)", () => {
+    const r = runWindowsSign(["-Prepare"], {
+      WINDOWS_SIGNING_MODE: "pfx",
+      WINDOWS_SIGNER_THUMBPRINT: OTHER_THUMBPRINT,
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.githubEnv).toContain("KAI_WINDOWS_SIGNING=0");
+  });
+
+  it("refuses both modes at once, an unknown mode and another mode's leftovers", () => {
+    const both = runWindowsSign(["-Prepare"], { ...PFX_GOOD, ...AZURE_GOOD });
+    expect(both.status).toBe(1);
+    expect(both.stdout).toContain(
+      "credentials for more than one mode are set (pfx, azure-trusted-signing)"
+    );
+    const unknown = runWindowsSign(["-Prepare"], { WINDOWS_SIGNING_MODE: "hsm" });
+    expect(unknown.status).toBe(1);
+    expect(unknown.stdout).toContain("WINDOWS_SIGNING_MODE is 'hsm'");
+    const leftover = runWindowsSign(["-Prepare"], {
+      WINDOWS_SIGNING_MODE: "azure-trusted-signing",
+      ...AZURE_GOOD,
+      WINDOWS_CERTIFICATE: "QUFBQQ==",
+    });
+    expect(leftover.status).toBe(1);
+    expect(leftover.stdout).toContain(
+      "mode azure-trusted-signing is in use, but WINDOWS_CERTIFICATE"
+    );
+    for (const r of [both, unknown, leftover]) {
+      expect(r.githubEnv).not.toContain("KAI_WINDOWS_SIGNING=1");
+      expect(r.stdout).not.toContain(AZURE_GOOD.AZURE_SIGNING_CLIENT_SECRET);
+    }
+  });
+
+  it.skipIf(!pfx)(
+    "pfx: a certificate whose thumbprint is not the pinned one is refused and deleted",
+    () => {
+      const r = runWindowsSign(["-Prepare"], {
+        ...PFX_GOOD,
+        WINDOWS_SIGNER_THUMBPRINT: OTHER_THUMBPRINT,
+      });
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain(
+        `has thumbprint ${pfx!.thumbprint}, not WINDOWS_SIGNER_THUMBPRINT`
+      );
+      expect(r.stdout).not.toContain(P12_PASSWORD);
+      expect(existsSync(join(work, "kai-codesign.pfx"))).toBe(false);
+      expect(r.githubEnv).not.toContain("KAI_WINDOWS_SIGNING=1");
+    }
+  );
+
+  it("azure-trusted-signing: writes the dlib metadata (no secret in it) and selects the mode", () => {
+    const dlib = join(work, "Azure.CodeSigning.Dlib.dll");
+    writeFileSync(dlib, "stand-in");
+    const r = runWindowsSign(["-Prepare"], {
+      WINDOWS_SIGNING_MODE: "azure-trusted-signing",
+      ...AZURE_GOOD,
+      KAI_TRUSTED_SIGNING_DLIB: dlib,
+    });
+    const metadata = JSON.parse(
+      readFileSync(join(work, "kai-trusted-signing.json"), "utf8").replace(/^\uFEFF/, "")
+    );
+    expect(metadata).toMatchObject({
+      Endpoint: AZURE_GOOD.AZURE_SIGNING_ENDPOINT,
+      CodeSigningAccountName: AZURE_GOOD.AZURE_SIGNING_ACCOUNT,
+      CertificateProfileName: AZURE_GOOD.AZURE_SIGNING_PROFILE,
+    });
+    expect(metadata.ExcludeCredentials).toContain("AzureCliCredential");
+    expect(metadata.ExcludeCredentials).not.toContain("EnvironmentCredential");
+    expect(JSON.stringify(metadata)).not.toContain(AZURE_GOOD.AZURE_SIGNING_CLIENT_SECRET);
+    expect(r.stdout + r.stderr).not.toContain(AZURE_GOOD.AZURE_SIGNING_CLIENT_SECRET);
+    // Only non-secret results are handed to later steps.
+    expect(r.githubEnv).toContain(
+      `KAI_WINDOWS_SIGNER_SUBJECT=${AZURE_GOOD.WINDOWS_SIGNER_SUBJECT}`
+    );
+    expect(r.githubEnv).not.toMatch(
+      /AZURE_CLIENT_SECRET|KAI_SIGN_DLIB|KAI_SIGN_METADATA|KAI_SIGN_PFX/
+    );
+    if (r.status === 0) {
+      expect(r.githubEnv).toContain("KAI_WINDOWS_SIGNING_MODE=azure-trusted-signing");
+      expect(r.githubEnv).toContain("KAI_WINDOWS_SIGNING=1");
+    } else {
+      // A machine without the Windows SDK stops at finding the x64 signtool.
+      expect(r.stdout + r.stderr).toContain("signtool.exe (x64) not found");
+    }
   });
 
   it("the post-build check refuses a required build that did not sign", () => {
@@ -583,4 +924,99 @@ describe.skipIf(!powershell)("Windows signing requirement (windows-sign.ps1)", (
     expect(r.status).toBe(1);
     expect(r.stdout).toContain("Windows signing is required, but this build did not sign");
   });
+
+  it("-Cleanup removes a decoded certificate left behind", () => {
+    writeFileSync(join(work, "kai-codesign.pfx"), "leftover");
+    const r = runWindowsSign(["-Cleanup"], {});
+    expect(r.status).toBe(0);
+    expect(existsSync(join(work, "kai-codesign.pfx"))).toBe(false);
+  });
 });
+
+// ---------------------------------------------------------------------------------------------
+// Signer pin (L8): a valid signature is not enough, it must be the expected signer's. Real
+// Authenticode signatures: a copy of hostname.exe is validly signed by "Microsoft Windows"
+// (catalog signature, found by hash) on every Windows machine; Edge's msedge.exe, when present,
+// by "Microsoft Corporation", a different signer.
+// ---------------------------------------------------------------------------------------------
+
+const MICROSOFT_WINDOWS =
+  "CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
+const windowsAuthenticode = process.platform === "win32" && powershell !== null;
+
+function signedFolder(): { dir: string; exe: string } {
+  const dir = mkdtempSync(join(work, "signed-"));
+  const exe = join(dir, "kai_9.9.9_x64-setup.exe");
+  const system = process.env.SystemRoot ?? "C:\\Windows";
+  writeFileSync(exe, readFileSync(join(system, "System32", "hostname.exe")));
+  return { dir, exe };
+}
+
+describe.skipIf(!windowsAuthenticode)(
+  "Windows signer pin (windows-sign.ps1 -Verify, smoke-windows.ps1)",
+  () => {
+    it("-Verify accepts the pinned signer and refuses any other valid signer or no pin", () => {
+      const { dir } = signedFolder();
+      const env = { KAI_WINDOWS_SIGNING: "1" };
+      const ok = runWindowsSign(["-Verify", dir], {
+        ...env,
+        KAI_WINDOWS_SIGNER_SUBJECT: MICROSOFT_WINDOWS,
+      });
+      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+      expect(ok.stdout).toContain("validly signed by the expected signer");
+      const other = runWindowsSign(["-Verify", dir], {
+        ...env,
+        KAI_WINDOWS_SIGNER_SUBJECT: AZURE_GOOD.WINDOWS_SIGNER_SUBJECT,
+      });
+      expect(other.status).toBe(1);
+      expect(other.stdout).toContain(`not the expected '${AZURE_GOOD.WINDOWS_SIGNER_SUBJECT}'`);
+      const thumb = runWindowsSign(["-Verify", dir], {
+        ...env,
+        KAI_WINDOWS_SIGNER_THUMBPRINT: OTHER_THUMBPRINT,
+      });
+      expect(thumb.status).toBe(1);
+      expect(thumb.stdout).toContain(`not the expected ${OTHER_THUMBPRINT}`);
+      const none = runWindowsSign(["-Verify", dir], env);
+      expect(none.status).toBe(1);
+      expect(none.stdout).toContain("no expected signer is configured");
+    });
+
+    const smoke = (installer: string, extra: string[]) =>
+      spawnSync(
+        powershell!,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-File",
+          join(repo, "scripts/release/smoke-windows.ps1"),
+          "-Format",
+          "nsis",
+          "-Installer",
+          installer,
+          "-Version",
+          "9.9.9",
+          "-SignatureOnly",
+          ...extra,
+        ],
+        { encoding: "utf8", timeout: 60_000 }
+      );
+
+    it("the smoke test requires the pinned signer, not just any valid signature", () => {
+      const { exe } = signedFolder();
+      const ok = smoke(exe, ["-RequireSignature", "-ExpectedSubject", MICROSOFT_WINDOWS]);
+      expect(ok.status, ok.stdout).toBe(0);
+      expect(ok.stdout).toContain("SIGNATURE CHECK PASSED");
+      const other = smoke(exe, ["-RequireSignature", "-ExpectedThumbprint", OTHER_THUMBPRINT]);
+      expect(other.status).toBe(1);
+      expect(other.stdout).toContain(`not the expected ${OTHER_THUMBPRINT}`);
+      const unpinned = smoke(exe, ["-RequireSignature"]);
+      expect(unpinned.status).toBe(1);
+      expect(unpinned.stdout).toContain("no expected signer was given");
+      const unsigned = join(work, "unsigned-setup.exe");
+      writeFileSync(unsigned, "MZ not really a program");
+      const bad = smoke(unsigned, ["-RequireSignature", "-ExpectedSubject", MICROSOFT_WINDOWS]);
+      expect(bad.status).toBe(1);
+      expect(bad.stdout).toContain("is not validly signed");
+    });
+  }
+);

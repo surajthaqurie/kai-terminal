@@ -246,6 +246,16 @@ describe("TerminalView attaching to a shell moved from another window", () => {
     root = createRoot(host); // so afterEach can unmount
   });
 
+  it("closing the pane before the attach has even started ends the moved shell (R2)", async () => {
+    finish.mockReturnValue(new Promise<HandoffRelease>(() => {}));
+    await mount();
+    // Unmounted before the deferred attach ran: no hand-off was asked for yet.
+    await act(async () => root.unmount());
+    expect(finish).not.toHaveBeenCalled();
+    expect(closePty).toHaveBeenCalledWith("pty-moved");
+    root = createRoot(host);
+  });
+
   it("closes the shell when the pane closes after attaching", async () => {
     finish.mockResolvedValue(none);
     await mount();
@@ -302,6 +312,50 @@ describe("TerminalView handing its shell to another window", () => {
     return mounted;
   }
 
+  it("reports a shell it is still attaching to, so closing, switching and moving see it (R2)", async () => {
+    let release!: (r: HandoffRelease) => void;
+    finish.mockReturnValue(new Promise<HandoffRelease>((resolve) => (release = resolve)));
+    const { ref } = await mount();
+    // Before the attach starts and while it runs, the session is this pane's.
+    expect(ref.current!.handoffSessionId()).toBe("pty-moved");
+    expect(ref.current!.handoffAttaching?.()).toBe(true);
+    await tick(5);
+    expect(ref.current!.handoffSessionId()).toBe("pty-moved");
+    expect(ref.current!.handoffAttaching?.()).toBe(true);
+    await act(async () => release(none));
+    await tick(20);
+    expect(ref.current!.handoffSessionId()).toBe("pty-moved");
+    expect(ref.current!.handoffAttaching?.()).toBe(false);
+  });
+
+  it("writes a visible notice before held output whose oldest part was dropped (R6)", async () => {
+    finish.mockResolvedValue({
+      data: ["kept tail"],
+      exited: false,
+      exit_code: null,
+      truncated: true,
+    });
+    await mount();
+    await tick(20);
+    const text = terminals[0].written.join("");
+    expect(text).toContain("Earlier output was skipped");
+    expect(text.indexOf("Earlier output was skipped")).toBeLessThan(text.indexOf("kept tail"));
+  });
+
+  it("writes the same notice when a cancelled move hands back truncated output (R6)", async () => {
+    const { ref } = await attached();
+    act(() =>
+      ref.current!.handoffResume({
+        data: ["kept"],
+        exited: false,
+        exit_code: null,
+        truncated: true,
+      })
+    );
+    await tick(300);
+    expect(terminals[0].written.join("")).toContain("Earlier output was skipped");
+  });
+
   it("knows its session and snapshots the screen with its grid", async () => {
     const { ref } = await attached();
     expect(ref.current!.handoffSessionId()).toBe("pty-moved");
@@ -354,6 +408,23 @@ describe("TerminalView handing its shell to another window", () => {
 });
 
 describe("TerminalView saving itself for a page reload (REL2-04)", () => {
+  it("names the shell it is starting by a token, until it knows its id (P3-N1)", async () => {
+    let resolve!: (info: unknown) => void;
+    createPty.mockReturnValue(new Promise((r) => (resolve = r)));
+    const { ref } = await mount({ adopt: undefined });
+    await tick(120);
+    expect(createPty).toHaveBeenCalledTimes(1);
+    const token = createPty.mock.calls[0][1] as string;
+    expect(token).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    // A reload now saves the token, so the new page finds this shell instead of a Recovered tab.
+    expect(ref.current!.reloadCapture(1000)).toBeNull();
+    expect(ref.current!.reloadSpawnToken()).toBe(token);
+    await act(async () => resolve({ id: "fresh", shell_path: "sh", cwd: "/", cols: 80, rows: 24 }));
+    await tick(20);
+    expect(ref.current!.reloadSpawnToken()).toBeNull();
+    expect(ref.current!.reloadCapture(1000)?.ptyId).toBe("fresh");
+  });
+
   it("has nothing to save before it has a session", async () => {
     finish.mockReturnValue(new Promise<HandoffRelease>(() => {}));
     createPty.mockReturnValue(new Promise(() => {}));

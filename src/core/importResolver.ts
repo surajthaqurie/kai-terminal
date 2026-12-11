@@ -485,17 +485,27 @@ export function dependencyTargets(
  * against the set of indexed paths. Resolution depends on *other* files, so it
  * is recomputed on every build (also for files whose own content is unchanged):
  * a target added or deleted elsewhere changes the answer.
+ *
+ * `opts.shouldResolve` limits the direct resolution to the dependencies it accepts;
+ * the others keep the direct resolution they already carry (the indexer's incremental
+ * refresh passes it when it can prove those answers unchanged). The re-export and Rust
+ * passes always run over every file.
  */
 export function resolveAllDependencies(
   files: Record<string, ReExportFile>,
   aliases: PathAliases | ((sourceRel: string) => PathAliases | null) | null = null,
   pythonRoots: readonly string[] = DEFAULT_PYTHON_ROOTS,
-  workspace: WorkspaceResolvers = {}
+  workspace: WorkspaceResolvers = {},
+  opts: { shouldResolve?: (sourceRel: string, dep: IndexedDependency) => boolean } = {}
 ): void {
   const has = (p: string): boolean => Object.prototype.hasOwnProperty.call(files, p);
   for (const [rel, file] of Object.entries(files)) {
-    const fileAliases = typeof aliases === "function" ? aliases(rel) : aliases;
+    let fileAliases: PathAliases | null | undefined;
     for (const dep of file.dependencies) {
+      if (opts.shouldResolve && !opts.shouldResolve(rel, dep)) continue;
+      if (fileAliases === undefined) {
+        fileAliases = typeof aliases === "function" ? aliases(rel) : aliases;
+      }
       const r = resolveDependency(dep, rel, has, fileAliases, pythonRoots, workspace);
       dep.resolvedPath = r.resolvedPath;
       dep.resolution = r.resolution;

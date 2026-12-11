@@ -57,10 +57,13 @@ mkdir -p "$out"
 sums="$out/SHA256SUMS"
 : > "$sums"
 
-# One "<sha256>  <file name>" line per installer, sorted by name; names are bare
-# (no directories), exactly what the app looks up.
+# One "<sha256>  <file name>" line per installer (two spaces, the text-mode form), sorted
+# by name; names are bare (no directories), exactly what the app looks up. The line is
+# written here rather than taken from sha256sum, whose form varies: Git Bash's writes
+# "<sha256> *<name>" (binary mode), and GNU's escapes unusual names with a leading "\".
 while IFS= read -r -d '' file; do
-  (cd "$(dirname "$file")" && sha256sum "$(basename "$file")") >> "$sums"
+  digest="$(sha256sum < "$file" | cut -c1-64)"
+  printf '%s  %s\n' "$digest" "$(basename "$file")" >> "$sums"
 done < <(find "$artifacts" -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.appimage' \
   -o -name '*.rpm' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -print0 | sort -z)
 

@@ -206,10 +206,105 @@ fn only_a_strictly_newer_release_may_be_installed() {
     // A pre-release of the current version is not newer.
     assert!(!is_strictly_newer("v0.2.3-rc.1", "0.2.3"));
     // Malformed input never authorises anything.
-    for bad in ["", "v", "latest", "v1.x.0", "..", "v-1.0.0"] {
+    for bad in [
+        "",
+        "v",
+        "latest",
+        "v1.x.0",
+        "..",
+        "v-1.0.0",
+        "1.0",
+        "1.0.0.0",
+        "1..0",
+        "1.0.0-",
+        "1.0.0-rc..1",
+        "1.0.0-rc_1",
+        "1.0.0+",
+        "1.0.0-rc.1/x",
+    ] {
         assert!(!is_strictly_newer(bad, "0.2.3"), "{bad:?}");
     }
     assert!(!is_strictly_newer("v9.9.9", "not-a-version"));
+}
+
+/// D9: semver precedence (semver.org, section 11), not "ignore the suffix".
+#[test]
+fn pre_releases_order_by_semver_precedence() {
+    // A pre-release comes BEFORE its release, and after the previous release.
+    assert!(is_strictly_newer("1.0.0", "1.0.0-rc.1"));
+    assert!(!is_strictly_newer("1.0.0-rc.1", "1.0.0"));
+    assert!(is_strictly_newer("1.0.0-rc.1", "0.9.9"));
+    // The example chain from the specification, each strictly newer than the one before.
+    let chain = [
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta",
+        "1.0.0-beta",
+        "1.0.0-beta.2",
+        "1.0.0-beta.11",
+        "1.0.0-rc.1",
+        "1.0.0",
+    ];
+    for pair in chain.windows(2) {
+        assert!(
+            is_strictly_newer(pair[1], pair[0]),
+            "{} > {}",
+            pair[1],
+            pair[0]
+        );
+        assert!(
+            !is_strictly_newer(pair[0], pair[1]),
+            "{} < {}",
+            pair[0],
+            pair[1]
+        );
+    }
+    // Numeric identifiers compare as numbers: rc.10 is after rc.9.
+    assert!(is_strictly_newer("v1.0.0-rc.10", "1.0.0-rc.9"));
+    // Build metadata does not count.
+    assert!(!is_strictly_newer("1.0.0+build.9", "1.0.0"));
+    assert!(!is_strictly_newer("1.0.0-rc.1+b2", "1.0.0-rc.1+b1"));
+    assert!(is_prerelease("1.0.0-rc.1"));
+    assert!(is_prerelease("v2.0.0-beta+build"));
+    assert!(!is_prerelease("1.0.0"));
+    assert!(!is_prerelease("1.0.0+build"));
+    assert!(!is_prerelease("nonsense-rc"));
+}
+
+/// D9: a stable install is offered stable releases only; a pre-release install
+/// (a tester) is offered pre-releases and releases. Always strictly newer.
+#[test]
+fn only_a_pre_release_install_takes_pre_releases() {
+    assert!(release_is_offered("1.0.0", "0.2.3"));
+    assert!(!release_is_offered("1.0.0-rc.1", "0.2.3"));
+    assert!(release_is_offered("1.0.0-rc.2", "1.0.0-rc.1"));
+    assert!(release_is_offered("1.0.0", "1.0.0-rc.1"));
+    assert!(release_is_offered("1.1.0-beta.1", "1.0.0-rc.1"));
+    assert!(!release_is_offered("1.0.0-rc.1", "1.0.0-rc.1"));
+    assert!(!release_is_offered("1.0.0-rc.1", "1.0.0"));
+    assert!(!release_is_offered("garbage", "1.0.0-rc.1"));
+
+    // And the signed-name decision applies the same rule.
+    assert_eq!(
+        check_update_version("kai_1.0.0-rc.1_x64-setup.exe", "v1.0.0-rc.1", "0.2.3"),
+        Err(UpdateVerifyError::PrereleaseNotOffered {
+            signed: "1.0.0-rc.1".into(),
+            current: "0.2.3".into()
+        })
+    );
+    assert_eq!(
+        check_update_version("kai_1.0.0-rc.2_x64-setup.exe", "v1.0.0-rc.2", "1.0.0-rc.1"),
+        Ok(())
+    );
+    assert_eq!(
+        check_update_version("kai_1.0.0_x64-setup.exe", "v1.0.0", "1.0.0-rc.2"),
+        Ok(())
+    );
+    // An rpm spells the pre-release with "~"; the tag with "-".
+    assert_eq!(
+        check_update_version("kai-1.0.0~rc.2-1.x86_64.rpm", "v1.0.0-rc.2", "1.0.0-rc.1"),
+        Ok(())
+    );
 }
 
 #[test]
@@ -225,6 +320,53 @@ fn derives_the_signed_checksum_urls_from_the_installer_url() {
         companion_url("https://example.test/file.exe", "SHA256SUMS"),
         None
     );
+}
+
+/// L3: the tag and the companion file name are plain names, never a path.
+#[test]
+fn the_release_tag_and_companion_names_are_plain_segments() {
+    let base = "https://github.com/surajthaqurie/kai-terminal/releases/download";
+    for bad in [
+        format!("{base}/../x.exe"),
+        format!("{base}/./x.exe"),
+        format!("{base}/%2e%2e/x.exe"),
+        format!("{base}/v1%2fx/kai.exe"),
+        format!("{base}/v1/sub/kai.exe"),
+        format!("{base}//kai.exe"),
+        format!("{base}/v1/"),
+        format!("{base}/v1/kai.exe?x=1"),
+        format!("{base}/v1\\x/kai.exe"),
+    ] {
+        assert_eq!(release_tag(&bad), None, "{bad}");
+        assert_eq!(companion_url(&bad, "SHA256SUMS"), None, "{bad}");
+    }
+    let good = format!("{base}/v1.0.0-rc.1/kai-1.0.0~rc.1-1.x86_64.rpm");
+    assert_eq!(release_tag(&good), Some("v1.0.0-rc.1"));
+    for bad_name in [
+        "",
+        ".",
+        "..",
+        "../SHA256SUMS",
+        "a/b",
+        "a\\b",
+        "%2e%2e",
+        "SUMS?x",
+        "SUMS#x",
+    ] {
+        assert_eq!(companion_url(&good, bad_name), None, "{bad_name:?}");
+    }
+    assert_eq!(
+        companion_url(&good, "SHA256SUMS.sig").as_deref(),
+        Some(format!("{base}/v1.0.0-rc.1/SHA256SUMS.sig").as_str())
+    );
+    for ok in [
+        "v1.2.3",
+        "kai_1.2.3_x64-setup.exe",
+        "kai-1.0.0~rc.1-1.x86_64.rpm",
+        "a+b",
+    ] {
+        assert!(is_safe_release_segment(ok), "{ok}");
+    }
 }
 
 #[test]
@@ -329,8 +471,11 @@ fn reads_the_version_from_every_installer_name_the_release_ships() {
         ("kai_0.2.4_amd64.AppImage", "0.2.4"),
         ("kai-0.2.4-1.x86_64.rpm", "0.2.4"),
         ("kai_1.0.0-rc.1_x64-setup.exe", "1.0.0-rc.1"),
+        // rpm versions cannot hold "-": a pre-release is spelled with "~" there.
+        ("kai-1.0.0~rc.1-1.x86_64.rpm", "1.0.0-rc.1"),
+        ("kai-1.0.0-rc.1-1.aarch64.rpm", "1.0.0-rc.1"),
     ] {
-        assert_eq!(installer_version(name), Some(version), "{name}");
+        assert_eq!(installer_version(name).as_deref(), Some(version), "{name}");
     }
     for name in [
         "setup.exe",
@@ -339,6 +484,9 @@ fn reads_the_version_from_every_installer_name_the_release_ships() {
         "other_0.2.4_x64-setup.exe",
         "kai__x64-setup.exe",
         "SHA256SUMS",
+        "kai-setup.exe",
+        "kai-0.2-1.x86_64.rpm",
+        "kai-0.2.4-.x86_64.rpm",
     ] {
         assert_eq!(installer_version(name), None, "{name}");
     }

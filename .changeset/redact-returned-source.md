@@ -1,0 +1,5 @@
+---
+"kai-terminal": patch
+---
+
+MCP and CLI: secret values are now redacted from every text taken from your files, not only symbol signatures: `kai_read_range` source, `kai_search_code` snippets, `kai_get_context` excerpts and project rule files show `<redacted>` in place of passwords, API tokens (including Stripe test, Hugging Face, SendGrid, JWTs), `Authorization` values, credentials in URLs and connection strings, webhook secrets and unquoted `.env` / YAML / INI / `.properties` / XML values of secret-named settings. Line numbers are unchanged and results list the `redactedLines`. Redaction now runs in linear time (a crafted 512 KB line used to stall it for minutes). Also: more credential file names are never indexed (`.env-prod`, `.env_local`, `prod.env`, `.env~`, `wp-config.php`, `.my.cnf`, ...); requested paths with an NTFS stream suffix (`.env::$DATA`) or, on Windows, a trailing dot or space are refused; a file reached through a link to a folder is judged by its real path against `.gitignore`; and a file read is refused if a folder above it was swapped for a link after the path was checked.

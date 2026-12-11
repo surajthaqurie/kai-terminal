@@ -21,6 +21,9 @@ const calls: string[] = [];
 const busy = { ids: [] as string[], unknown: [] as string[], fail: false };
 let listener: ((e: unknown) => void) | undefined;
 let quitRefusal: string | null = null;
+/** R4: what each window close told the backend the user agreed to end, and its next refusal. */
+const closeAcks: (string[] | undefined)[] = [];
+let closeRefusal: string | null = null;
 
 vi.mock("../services/ptyService", () => ({
   isTauriAvailable: () => true,
@@ -56,7 +59,14 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("../services/appWindow", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../services/appWindow")>()),
-  closeAppWindow: vi.fn(async () => {
+  closeAppWindow: vi.fn(async (acknowledged?: string[]) => {
+    closeAcks.push(acknowledged);
+    if (closeRefusal) {
+      // The backend found more work at risk than the user agreed to end (R4).
+      const refusal = closeRefusal;
+      closeRefusal = null;
+      throw new Error(refusal);
+    }
     calls.push("close-window");
     return true;
   }),
@@ -73,6 +83,8 @@ function resetBackend() {
   busy.unknown = [];
   busy.fail = false;
   quitRefusal = null;
+  closeAcks.length = 0;
+  closeRefusal = null;
 }
 
 /** What happened, without the status queries. */
@@ -207,6 +219,50 @@ describe("requestCloseWindow", () => {
     await act(async () => api.pending!.confirm());
     expect(effects()).toEqual(["close-window"]);
     expect(api.pending).toBeNull();
+  });
+
+  it("tells the backend which sessions the user agreed to end (R4)", async () => {
+    busy.ids = ["s2"];
+    await act(async () => api.requestCloseWindow());
+    await act(async () => api.pending!.confirm());
+    expect(effects()).toEqual(["close-window"]);
+    expect(closeAcks).toEqual([["s2"]]);
+  });
+
+  it("passes an empty agreement when nothing needed a question (the backend still checks)", async () => {
+    await act(async () => api.requestCloseWindow());
+    expect(closeAcks).toEqual([[]]);
+  });
+
+  it("asks again when the backend finds more work at the moment of closing (R4)", async () => {
+    busy.ids = ["s1"];
+    // A shell this page does not show (s9: started during a reload) is running too.
+    closeRefusal = `work-at-risk:${JSON.stringify({ sessions: 3, running: ["s1", "s9"], unknown: [] })}`;
+    await act(async () => api.requestCloseWindow());
+    await act(async () => api.pending!.confirm());
+    expect(effects()).toEqual([]);
+    expect(api.pending?.message).toContain("2 commands");
+    await act(async () => api.pending!.confirm());
+    expect(effects()).toEqual(["close-window"]);
+    expect(closeAcks).toEqual([["s1"], ["s1", "s9"]]);
+  });
+
+  it("asks even with nothing running here when the backend refuses, and Cancel keeps it open", async () => {
+    closeRefusal = `work-at-risk:${JSON.stringify({ sessions: 1, running: ["hidden"], unknown: [] })}`;
+    await act(async () => api.requestCloseWindow());
+    expect(api.pending).not.toBeNull();
+    await act(async () => api.pending!.cancel());
+    expect(effects()).toEqual([]);
+    expect(closeAcks).toEqual([[]]);
+  });
+
+  it("closing the last tab closes the window through the same check (R4)", async () => {
+    busy.ids = ["s1"];
+    await act(async () => api.requestCloseTab("t1"));
+    expect(api.pending?.title).toMatch(/window/i);
+    await act(async () => api.pending!.confirm());
+    expect(effects()).toEqual(["close-window"]);
+    expect(closeAcks).toEqual([["s1"]]);
   });
 
   it("ignores repeated close requests while one is being decided", async () => {

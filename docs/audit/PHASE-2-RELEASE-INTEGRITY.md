@@ -58,3 +58,14 @@ No Phase 1 verification report exists in the repository, its parent folders or t
 - The AppImage's launcher runs `kai open` plus the user's arguments, so `AppImage --version` opens the window.
 - Recent dependabot PR CI runs on GitHub fail (not investigated).
 - Two load-timing test flakes (Phase 3).
+
+## Corrections (release-integrity follow-up, 2026-12-11)
+
+Facts above that no longer hold or were inaccurate; the rest of this report is unchanged.
+
+- **Jobs.** `release.yml` also has `updater-interop` (added in Phase 3, CI2-06; `publish` needs it) and, opt-in, `npm-pack` and `npm-publish`. Every job that receives a signing secret now runs in the protected `release` environment (RELEASE_GUIDE 1.6, now mandatory, not optional).
+- **Windows signing.** Tauri no longer builds and signs in one step: the app is compiled with no signing credential (`tauri build --no-bundle`), and only the bundle-and-sign step (`tauri bundle`) holds the secrets. Maintainer action 2 no longer needs code changes: `windows-sign.ps1` has a second mode, Azure Trusted Signing (`WINDOWS_SIGNING_MODE=azure-trusted-signing`), next to `pfx`; both pin the expected signer (`WINDOWS_SIGNER_THUMBPRINT` / `WINDOWS_SIGNER_SUBJECT`). RELEASE_GUIDE 1.0b lists the secrets and variables of each mode.
+- **Notarization.** "Credentials stored in the temporary keychain, not on the command line" was inaccurate for the Apple ID: `notarytool store-credentials --password` takes the app-specific password on its command line. An App Store Connect API key (no secret on any command line) is now the preferred mode; the Apple ID remains the fallback. "Six `APPLE_*` secrets" is now four plus one of two notarization sets.
+- **`SHA256SUMS` format.** The earlier guide said Git Bash's `*name` lines are rejected by the app. The app accepts both `<hash>  <name>` and `<hash> *<name>`; it was the ignored interop test that expected the two-space form. `sign-release-checksums.sh` now always writes the two-space form.
+- **Updater helper.** In addition to the hash re-check, the Windows and macOS helpers now check the platform signature against the running app's when the running app is signed (RELEASE_GUIDE 3); `.rpm` gets the `.deb` treatment; pre-releases are ordered and offered by semver.
+- **Not run on GitHub Actions.** None of the release-workflow changes, Phase 2's included, has run on GitHub Actions yet.

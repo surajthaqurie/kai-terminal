@@ -120,12 +120,26 @@ function shellDeps(over: Partial<ShellSwitchDeps> = {}) {
 }
 
 describe("useShellSwitch (running-work protection, REL2-01)", () => {
-  it("switches in place at once when the pane has no live shell (nothing to keep)", async () => {
+  // `sessionOf` is null only for a pane with no shell at all: one that is still attaching to a
+  // shell (a moved tab, a reloaded page) reports that shell (R2), and is checked like any other.
+  it("switches in place at once when the pane has no shell at all (nothing to keep)", async () => {
     const { d, log } = shellDeps({ sessionOf: () => null });
     const h = await renderHook(useShellSwitch, d);
     h.get()(PWSH);
     expect(log).toEqual(["in-place:tab-1/pane-1:pwsh"]);
     expect(d.queryWork).not.toHaveBeenCalled();
+  });
+
+  it("checks a shell the pane is still attaching to, and keeps it when it is running (R2)", async () => {
+    const { d, log } = shellDeps({
+      sessionOf: () => "pty-attaching",
+      queryWork: vi.fn(async () => report(["pty-attaching"])),
+    });
+    const h = await renderHook(useShellSwitch, d);
+    h.get()(PWSH);
+    await flush();
+    expect(d.queryWork).toHaveBeenCalledWith(["pty-attaching"]);
+    expect(log[0]).toBe("beside:tab-1/pane-1:pwsh");
   });
 
   it("switches in place when the backend reports the shell idle", async () => {

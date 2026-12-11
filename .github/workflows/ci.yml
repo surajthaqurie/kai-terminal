@@ -288,6 +288,30 @@ jobs:
             --ignored --exact verifies_the_openssl_signed_release_files --nocapture 2>&1 | tee interop-test.log
           grep -q "test result: ok. 1 passed" interop-test.log
 
+      - name: Updater end to end, N-1 -> N from a locally signed release (Linux)
+        # D7: the app's whole update path after its HTTP requests, offline: a fixture release
+        # (an AppImage stand-in, SHA256SUMS signed by scripts/sign-release-checksums.sh with a
+        # THROWAWAY key) checked by the app's URL, signature and version checks, "downloaded"
+        # into the private update folder, through the launch gate, and installed over a running
+        # N-1 AppImage by the real install helper, which starts N. Not covered: the HTTP layer
+        # and real .deb/.rpm/.msi/.dmg installs (RELEASE_GUIDE.md 5, N-1 -> N checklist step).
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/updater-e2e"
+          mkdir -p "$work/artifacts" "$work/release"
+          printf '#!/bin/sh\necho started > "$KAI_E2E_MARKER"\n' > "$work/artifacts/kai_99.0.0_amd64.AppImage"
+          openssl genpkey -algorithm ED25519 -out "$work/key.pem"
+          openssl pkey -in "$work/key.pem" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$work/public-key.hex"
+          UPDATE_SIGNING_KEY="$(cat "$work/key.pem")" bash scripts/sign-release-checksums.sh "$work/artifacts" "$work/release" "$work/public-key.hex"
+          rm -f "$work/key.pem"
+          cp "$work/artifacts/kai_99.0.0_amd64.AppImage" "$work/release/"
+          KAI_TEST_UPDATE_FIXTURE_DIR="$work/release" KAI_TEST_SIGNED_RELEASE_PUBLIC_KEY_FILE="$work/public-key.hex" \
+            cargo test --locked --features gui-test --manifest-path src-tauri/Cargo.toml --test update_flow -- \
+            --ignored --exact updates_n_minus_1_to_n_from_a_signed_local_release --nocapture 2>&1 | tee updater-e2e.log
+          grep -q "test result: ok. 1 passed" updater-e2e.log
+
       - name: Build Rust Helper Binary (no GUI feature; Windows Job Object helper, CLI)
         # NOT the desktop application: --no-default-features compiles the
         # windowless helper only. The shipping GUI binary is built by release.yml.
@@ -356,9 +380,10 @@ jobs:
     # Blocking on both OSes (CI2-04). Windows used to fail with "DevToolsActivePort file doesn't
     # exist" (an elevated runner makes WebView2 ignore msedgedriver's remote-debugging switch);
     # the e2e build now passes those switches itself (browser_args_for in src-tauri/src/lib.rs),
-    # and the Windows job then passed on 18 consecutive runs on main (2026-11-27 to 2026-12-07),
-    # and the extended suite passed locally on Windows 11 (docs/audit/PHASE-3-TEST-AND-CI-
-    # RELIABILITY.md). A failure now fails CI.
+    # and the Windows job then passed on 18 consecutive runs on main (2026-11-27 to 2026-12-07,
+    # all before the Phase 1-3 changes). The extended suite (reload, workspace guard, tear-off)
+    # has passed only locally on Windows 11 so far (docs/audit/PHASE-3-TEST-AND-CI-
+    # RELIABILITY.md); its first CI run is the real check. A failure fails CI.
     strategy:
       fail-fast: false
       matrix:

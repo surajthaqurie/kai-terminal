@@ -178,7 +178,16 @@ export interface ScanSummary {
 export interface ProjectIndex {
   meta: ProjectMeta;
   files: Record<string, IndexedFile>; // relativePath -> file
-  symbolIndex: Record<string, IndexedSymbol[]>; // symbolName -> symbols
+  /**
+   * symbolName -> symbols. Derived from `files[].symbols`: `index.json` format 2 does not
+   * store it, and the loader rebuilds it (sharing the symbol objects of `files`).
+   */
+  symbolIndex: Record<string, IndexedSymbol[]>;
+  /**
+   * On-disk layout of `index.json` (`INDEX_FORMAT_VERSION` in registry.ts): absent in files
+   * written before format 2 (pretty-printed, `symbolIndex` stored), which still load.
+   */
+  indexFormat?: number;
   rules: string[]; // Content of detected project rules (.cursorrules, AGENTS.md, etc.)
   totalTokensEstimated: number;
   generatedAt: string;

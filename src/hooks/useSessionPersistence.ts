@@ -174,8 +174,13 @@ export function useSessionPersistence({
     return onIndividualWindowClose(() => {
       forgotten.current = true;
       forgetPersistedLayout();
+      // The close was refused (work at risk): the window stays, and so do its tabs.
+      return () => {
+        forgotten.current = false;
+        flushSave();
+      };
     });
-  }, [enabled]);
+  }, [enabled, flushSave]);
 
   // The windows of the previous session: saved ones whose label no live window has.
   useEffect(() => {

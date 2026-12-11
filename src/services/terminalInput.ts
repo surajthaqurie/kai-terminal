@@ -12,12 +12,20 @@
  * told to.
  */
 import {
+  AGENT_FINISHED_MARKER,
   STALE_REPLY_WINDOW_MS,
+  lastQueryEnd,
   scanAgentFinishedTail,
   shouldAutoResetModes,
   stripStaleTerminalReplies,
   stripStuckInputReports,
+  terminalQueries,
+  terminalReplyKind,
+  type TerminalQueryKind,
 } from "./terminalModes";
+
+/** Longest unfinished query carried to the next output chunk (characters). */
+const QUERY_TAIL_MAX = 32;
 
 export interface FilteredInput {
   /** What may go to the shell; empty when nothing is left. */
@@ -59,11 +67,46 @@ export function createGhostInputGuard(): GhostInputGuard {
   let staleReplyUntil = 0;
   /** Cross-chunk tail for the marker, which can straddle two output events. */
   let markerTail = "";
+  /**
+   * Queries printed after the marker that are still waiting for their reply, by kind (R7). The
+   * agent is gone, but the shell or the next program asks too (PSReadLine asks where the cursor
+   * is), and dropping that reply left it waiting.
+   */
+  let outstanding = new Map<TerminalQueryKind, number>();
+  /** The start of a query split across two output chunks, while the window is open. */
+  let queryTail = "";
+
+  const clearQueries = () => {
+    outstanding = new Map();
+    queryTail = "";
+  };
 
   const clearTracking = () => {
     strippedCount = 0;
     agentFinished = false;
     staleReplyUntil = 0;
+    clearQueries();
+  };
+
+  /** Notes the queries in output printed after the marker. */
+  const trackQueries = (output: string) => {
+    const text = queryTail + output;
+    for (const kind of terminalQueries(text)) {
+      outstanding.set(kind, (outstanding.get(kind) ?? 0) + 1);
+    }
+    // An ESC after the last complete query may be the start of the next one.
+    const esc = text.lastIndexOf("\x1b");
+    queryTail =
+      esc >= lastQueryEnd(text) && text.length - esc <= QUERY_TAIL_MAX ? text.slice(esc) : "";
+  };
+
+  /** A reply whose query is waiting is let through (and the query counts as answered). */
+  const answersAQuery = (reply: string) => {
+    const kind = terminalReplyKind(reply);
+    const waiting = kind ? (outstanding.get(kind) ?? 0) : 0;
+    if (!kind || waiting === 0) return false;
+    outstanding.set(kind, waiting - 1);
+    return true;
   };
 
   return {
@@ -86,7 +129,8 @@ export function createGhostInputGuard(): GhostInputGuard {
       // garbage and leave a lone ESC pending: inside the short post-agent window they are dropped,
       // on their own or together with stray reports (P5-N1: they used to be dropped only when a
       // stray report came with them).
-      const scanned = now < staleReplyUntil ? stripStaleTerminalReplies(data) : data;
+      // A reply to a query printed after the marker (by the shell, not the agent) still arrives.
+      const scanned = now < staleReplyUntil ? stripStaleTerminalReplies(data, answersAQuery) : data;
       const stripped = stripStuckInputReports(scanned, false);
       let resetModes = false;
       if (stripped.length !== scanned.length) {
@@ -96,13 +140,21 @@ export function createGhostInputGuard(): GhostInputGuard {
       return { forward: stripped, resetModes };
     },
     observeOutput(chunk, now = Date.now()) {
+      const window = markerTail + chunk;
       const scan = scanAgentFinishedTail(markerTail, chunk);
       markerTail = scan.tail;
-      if (!scan.hit) return false;
+      if (!scan.hit) {
+        if (now < staleReplyUntil) trackQueries(chunk);
+        return false;
+      }
       // Proof the agent is gone: the next stray report resets at once, and its replies to
-      // terminal queries are dropped for a short while.
+      // terminal queries are dropped for a short while. Queries before the marker were the
+      // agent's; only those printed after it are waited on.
       agentFinished = true;
       staleReplyUntil = now + STALE_REPLY_WINDOW_MS;
+      clearQueries();
+      const after = window.lastIndexOf(AGENT_FINISHED_MARKER) + AGENT_FINISHED_MARKER.length;
+      trackQueries(window.slice(after));
       return true;
     },
   };

@@ -1,7 +1,8 @@
 # Phase 5: Maintainability and Architecture
 
-Branch `phase-1-2-reliability-and-release-integrity`, on top of `57ca8ab` (Phase 3). Nothing in
-this phase is committed; the working tree holds the change for review.
+Branch `phase-1-2-reliability-and-release-integrity`, on top of `57ca8ab` (Phase 3). Committed
+as `1fb209b`. (Written while the change was uncommitted; the follow-up audit and fixes are in
+`docs/audit/PHASE-6-FINAL-AUDIT-AND-FIXES.md`.)
 
 ## Prerequisites checked first
 

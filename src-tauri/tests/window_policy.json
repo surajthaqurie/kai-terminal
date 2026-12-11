@@ -1,5 +1,5 @@
 {
-  "$comment": "Reviewed window policy (SEC2-08). Every command in generate_handler! (src-tauri/src/lib.rs) must be listed with the window classes allowed to call it; tests/window_acl.rs and src/__tests__/tauriCapabilities.test.ts fail on any drift between this file, lib.rs, build.rs and capabilities/*.json. A new command is unreachable from every window until it is reviewed here and granted in a capability.",
+  "$comment": "Reviewed window policy (SEC2-08). Every command in generate_handler! (src-tauri/src/lib.rs) must be listed with the window classes allowed to call it; tests/window_acl.rs and src/__tests__/tauriCapabilities.test.ts fail on any drift between this file, lib.rs, build.rs and capabilities/*.json. A new command is unreachable from every window until it is reviewed here and granted in a capability. Samples show what the ACL does today: \"term-1x\" is listed under terminal because the capability glob term-[0-9]* matches it, although the backend's is_terminal_label (all digits) does not; only the backend creates windows and it never creates such a label (src/terminal_windows.rs tests; SECURITY.md section 2).",
   "windowClasses": {
     "terminal": {
       "capability": "default.json",
@@ -10,7 +10,8 @@
       "samples": [
         "main",
         "term-1",
-        "term-27"
+        "term-27",
+        "term-1x"
       ]
     },
     "music-pip": {

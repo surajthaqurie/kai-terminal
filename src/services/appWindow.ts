@@ -1,29 +1,49 @@
 import { isTauriAvailable } from "./ptyService";
+import { parseWorkAtRisk } from "./runningWork";
 import { liveTerminalWindowLabels } from "./windowLayouts";
 
-const individualCloseHandlers = new Set<() => void>();
+/** Undoes what an individual-close handler did, for a close that did not happen. */
+type UndoClose = () => void;
+const individualCloseHandlers = new Set<() => UndoClose | void>();
 
 /**
  * Runs `handler` when this window is about to close while other terminal windows stay open:
  * the user closed this one on purpose, so its tabs are not part of the next session (FUNC-07).
  * Not called when closing it ends the app. Returns the unsubscribe function.
+ *
+ * The handler may return an undo: the backend can still refuse the close (R4: more work at risk
+ * than the user was asked about), and the window then stays open and must keep its layout.
  */
-export function onIndividualWindowClose(handler: () => void): () => void {
+export function onIndividualWindowClose(handler: () => UndoClose | void): () => void {
   individualCloseHandlers.add(handler);
   return () => individualCloseHandlers.delete(handler);
 }
 
-async function beforeClose(): Promise<void> {
-  if (individualCloseHandlers.size === 0) return;
+/** Runs the individual-close handlers; returns their undos. */
+async function beforeClose(): Promise<UndoClose[]> {
+  if (individualCloseHandlers.size === 0) return [];
   // Unknown (the window list could not be read): keep the layout, so the worst case is an
   // extra window offered next time rather than a lost one.
   const live = await liveTerminalWindowLabels();
-  if (!live || live.length <= 1) return;
+  if (!live || live.length <= 1) return [];
+  const undos: UndoClose[] = [];
   for (const handler of individualCloseHandlers) {
     try {
-      handler();
+      const undo = handler();
+      if (typeof undo === "function") undos.push(undo);
     } catch (err) {
       console.warn("A close handler failed:", err);
+    }
+  }
+  return undos;
+}
+
+function undoClose(undos: UndoClose[]): void {
+  for (const undo of undos) {
+    try {
+      undo();
+    } catch (err) {
+      console.warn("Undoing a close handler failed:", err);
     }
   }
 }
@@ -32,15 +52,26 @@ async function beforeClose(): Promise<void> {
  * Closes the whole app window (desktop). Returns true when the close was
  * issued. Browser/mock fallback returns false so callers can recycle the
  * tab instead of leaving a dead pane.
+ *
+ * The backend checks the running work once more (R4: closing the last window quits Kai).
+ * `acknowledged` are the sessions the user agreed to end in the running-work question: a
+ * protected close passes them, and when more is at risk by now the backend refuses and this
+ * throws its `work-at-risk:` error, so the caller asks again (`runProtected`). A close nothing
+ * asked about (the last shell exited, the plain window button) passes none; a refusal then
+ * becomes an ordinary close request below, which the page answers with the question.
  */
-export async function closeAppWindow(): Promise<boolean> {
+export async function closeAppWindow(acknowledged?: string[]): Promise<boolean> {
   if (!isTauriAvailable()) return false;
-  await beforeClose();
+  const undos = await beforeClose();
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("close_app_window");
+    await invoke("close_app_window", { acknowledged: acknowledged ?? [] });
     return true;
   } catch (err) {
+    // Not closed (yet): the window keeps its layout. A close that goes ahead after the
+    // question runs the handlers again.
+    undoClose(undos);
+    if (acknowledged && parseWorkAtRisk(err)) throw err;
     console.warn("Failed to close app window via invoke close_app_window:", err);
   }
   try {

@@ -154,16 +154,32 @@ pub(crate) fn shutdown_app(app_handle: &AppHandle) {
 
 /// Closes the window that asked: the whole app when it is the last terminal window,
 /// otherwise only that window (its shells are ended when it is destroyed).
+///
+/// `acknowledged` are the sessions the page asked the user about and was told to end. The
+/// backend checks again, like [`quit_app`] (R4: closing the last window is how Kai quits on
+/// Windows and Linux, and it used to end every session with no re-check): when more work is at
+/// risk now than that (a command started meanwhile, a shell the page does not show), nothing
+/// is closed and the page gets the report to ask about (`work-at-risk:`).
 #[cfg(feature = "tauri")]
 #[tauri::command]
-async fn close_app_window(window: tauri::WebviewWindow) {
+async fn close_app_window(
+    window: tauri::WebviewWindow,
+    acknowledged: Vec<String>,
+) -> Result<(), error::TerminalError> {
     let app_handle = window.app_handle().clone();
+    let report = work_ended_by_closing(&app_handle, window.label());
+    if let running_work::Verdict::Confirm(report) =
+        running_work::decide(report, Some(&acknowledged))
+    {
+        return Err(error::TerminalError::WorkAtRisk(report));
+    }
     let open = terminal_windows::terminal_window_count(&app_handle);
     if terminal_windows::closing_ends_app(open) {
         shutdown_app(&app_handle);
     } else {
         let _ = window.destroy();
     }
+    Ok(())
 }
 
 /// The page answers a [`CLOSE_REQUESTED_EVENT`]: it has the question and deals with it (asks
@@ -1013,6 +1029,7 @@ fn create_pty(
     window: tauri::WebviewWindow,
     state: State<'_, PtyManager>,
     options: PtyCreateOptions,
+    spawn_token: Option<String>,
 ) -> Result<PtySessionInfo, error::TerminalError> {
     // Events go to the window that created the session, and follow it if its tab
     // is moved to another window (`PtyManager::set_owner`), never to every window.
@@ -1021,10 +1038,10 @@ fn create_pty(
         routes: state.routes(),
         default_owner: window.label().to_string(),
     });
-    let info = state.create_pty(emitter, options)?;
-    // Remember which window shows it: closing that window ends the session.
-    state.set_owner(&info.id, window.label());
-    Ok(info)
+    // Owned by this window from the moment it exists: closing the window ends it, also when
+    // the window closes while the shell is still starting (R3). `spawn_token` lets a page that
+    // reloads before it learns the id find this shell again (P3-N1).
+    state.create_pty_for(emitter, options, window.label(), spawn_token)
 }
 
 #[cfg(feature = "tauri")]
@@ -1200,6 +1217,8 @@ pub fn run() {
     }
 
     let builder = tauri::Builder::default()
+        // Every window loads only the app's own page (S7; `window_policy::navigation_allowed`).
+        .plugin(window_policy::navigation_guard())
         .manage(pty_manager)
         .manage(terminal_windows::WindowSeeds::default())
         .manage(terminal_windows::IncomingTabs::default())

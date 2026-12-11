@@ -41,7 +41,22 @@ const ALLOWED_WRITES = new Set([
   "release.yml/publish: contents: write",
   "release.yml/publish: id-token: write",
   "release.yml/publish: attestations: write",
+  // npm trusted publishing: exchanges the job's OIDC token for a one-off publish credential.
+  "release.yml/npm-publish: id-token: write",
 ]);
+
+/**
+ * Secrets that sign releases (Windows, macOS, the updater key). D3: they live in the protected
+ * `release` environment, so every job that reads one must run in it.
+ */
+const SIGNING_SECRET =
+  /secrets\.(WINDOWS_[A-Z_]+|AZURE_SIGNING_[A-Z_]+|APPLE_[A-Z_]+|UPDATE_SIGNING_KEY)\b/;
+/**
+ * `environment: release`, or a conditional form that names `release` exactly when the run must
+ * sign and no environment (so no secret at all) otherwise.
+ */
+const RELEASE_ENVIRONMENT =
+  /\n {4}environment: (release|\$\{\{ [^\n]*(require_signing|startsWith\(github\.ref, 'refs\/tags\/v'\))[^\n]* && 'release' \|\| '' \}\})\n/;
 
 describe("workflow policy", () => {
   it("there are workflows to check", () => {
@@ -66,6 +81,22 @@ describe("workflow policy", () => {
               true
             );
           }
+        }
+      }
+    });
+
+    it(`${file}: every job that reads a signing secret runs in the protected release environment (D3)`, () => {
+      for (const [id, job] of Object.entries(jobs)) {
+        if (SIGNING_SECRET.test(job)) {
+          expect(job, `${file}/${id} reads a signing secret`).toMatch(RELEASE_ENVIRONMENT);
+        }
+      }
+    });
+
+    it(`${file}: only jobs in the release environment may mint OIDC tokens`, () => {
+      for (const [id, job] of Object.entries(jobs)) {
+        if ((permissionsBlock(job, " {4}") ?? []).includes("id-token: write")) {
+          expect(job, `${file}/${id}`).toMatch(/\n {4}environment: release\n/);
         }
       }
     });
@@ -118,6 +149,11 @@ describe("ci.yml", () => {
   const text = read("ci.yml");
   const jobs = jobsOf(text);
 
+  it("never sees a signing secret (pull requests run without them)", () => {
+    expect(text).not.toMatch(SIGNING_SECRET);
+    expect(text).not.toMatch(/\n {4}environment:/);
+  });
+
   it("the Windows end-to-end job is blocking (CI2-04)", () => {
     expect(jobs.e2e).not.toMatch(/continue-on-error/);
     expect(jobs.e2e).toMatch(/os: windows-latest/);
@@ -134,6 +170,10 @@ describe("ci.yml", () => {
       /--ignored --exact git::tests::test_repo_cannot_hijack_trusted_lfs_process_filter/
     );
     expect(job).toMatch(/--ignored --exact verifies_the_openssl_signed_release_files/);
+    // D7: the N-1 -> N update, end to end on a locally signed fixture release (Linux).
+    expect(job).toMatch(/--ignored --exact updates_n_minus_1_to_n_from_a_signed_local_release/);
+    expect(job).toMatch(/KAI_TEST_UPDATE_FIXTURE_DIR="\$work\/release"/);
+    expect(job).toMatch(/grep -q "test result: ok\. 1 passed" updater-e2e\.log/);
     expect(job).toMatch(
       /check-test-run\.mjs test-results\/windows-job\.json --no-list-check --forbid-skips/
     );

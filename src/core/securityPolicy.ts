@@ -1,7 +1,12 @@
 import fs from "fs";
 import path from "path";
 import { normalizeCanonicalForIdentity } from "./registry";
-import { defaultIgnoreCase, matcherForPatterns, type IgnoreMatcher } from "./gitignore";
+import {
+  ProjectIgnoreMatcher,
+  defaultIgnoreCase,
+  matcherForPatterns,
+  type IgnoreMatcher,
+} from "./gitignore";
 
 /**
  * The one file-access security policy shared by every code path that finds, reads or
@@ -17,9 +22,12 @@ import { defaultIgnoreCase, matcherForPatterns, type IgnoreMatcher } from "./git
  *                  `checkRequestedPath`).
  *  - reading:      opening a file so a link swapped in after the checks is caught
  *                  (`readVerifiedFile`).
- *  - content:      whether file content holds a credential (`isSensitiveContent`).
- *  - redaction:    removing secret values from text that is stored or returned instead of
- *                  the file itself: symbol signatures and import specifiers (`redactSecrets`).
+ *  - content:      whether file content holds a high-confidence credential, so the whole
+ *                  file is never indexed or read (`isSensitiveContent`).
+ *  - redaction:    removing secret values from every text derived from file content that
+ *                  is stored or returned: source lines (`kai_read_range`, snippets, context
+ *                  excerpts), rule files, symbol signatures, import specifiers and error
+ *                  messages (`redactSecrets`, `redactSecretsDetailed`).
  *
  * Every check fails closed: a path that cannot be resolved, classified or opened is
  * treated as not allowed, never as allowed.
@@ -78,7 +86,10 @@ export const SENSITIVE_DIR_NAMES = new Set([
 
 /** File names that hold credentials, keys or certificates. Matched without case. */
 const SENSITIVE_FILE_PATTERNS: readonly RegExp[] = [
-  /^\.env(\..+)?$/i,
+  // `.env`, `.env.local`, `.env-prod`, `.env_local`, `.env~`, `.env.bak`, and `prod.env` /
+  // `secrets.env`. A name like `.environment.ts` or `.envoy.yaml` is not one.
+  /^\.env(?:[._~-].*)?$/i,
+  /\.env$/i,
   /^\.envrc$/i,
   /^id_rsa(\..+)?$/i,
   /^id_ed25519(\..+)?$/i,
@@ -112,19 +123,47 @@ const SENSITIVE_FILE_PATTERNS: readonly RegExp[] = [
   /^\.htpasswd$/i,
   /^\.s3cfg$/i,
   /^\.boto$/i,
+  /^\.my\.cnf$/i, // MySQL client password file
+  /^\.(?:pg_service|mylogin)\.c(?:onf|nf)$/i,
+  /^wp-config\.php$/i, // WordPress database password and salts
+  /^\.htdigest$/i,
+  /^\.vault[-_]pass(?:word)?(?:\.txt)?$/i, // Ansible vault password
+  /^secrets?\.(?:ya?ml|toml|ini|txt|env|properties|xml|conf)$/i,
+  /^credentials\.(?:ya?ml|toml|ini|txt|xml|csv)$/i,
 ];
+
+/**
+ * The name Windows opens for `name` (S3): without an NTFS stream suffix (`.env:x`,
+ * `.env::$DATA` open `.env`'s data) and without trailing dots and spaces (`.env.` and
+ * `.env ` open `.env`). Names are judged in this form too, on every platform, so a name
+ * that would open a credential file on Windows is refused wherever it is seen.
+ */
+export function windowsNameForm(name: string): string {
+  const colon = name.indexOf(":");
+  let end = colon > 0 ? colon : name.length;
+  while (end > 0 && (name[end - 1] === "." || name[end - 1] === " ")) end--;
+  return end > 0 ? name.slice(0, end) : name;
+}
+
+/** `name`, and its Windows form when that differs. */
+function nameForms(name: string): string[] {
+  const win = windowsNameForm(name);
+  return win === name ? [name] : [name, win];
+}
 
 /** True when a file NAME (not a path) marks credentials, keys or certificates. */
 export function isSensitiveFileName(name: string): boolean {
-  for (const pattern of SENSITIVE_FILE_PATTERNS) {
-    if (pattern.test(name)) return true;
+  for (const form of nameForms(name)) {
+    for (const pattern of SENSITIVE_FILE_PATTERNS) {
+      if (pattern.test(form)) return true;
+    }
   }
   return false;
 }
 
 /** True when a directory name marks a credential store or repository internals. */
 export function isSensitiveDirName(name: string): boolean {
-  return SENSITIVE_DIR_NAMES.has(name.toLowerCase());
+  return nameForms(name).some((form) => SENSITIVE_DIR_NAMES.has(form.toLowerCase()));
 }
 
 const foldsCase = (platform: string): boolean => platform === "win32" || platform === "darwin";
@@ -136,8 +175,11 @@ const foldsCase = (platform: string): boolean => platform === "win32" || platfor
  */
 export function isExcludedDirName(name: string, platform: string = process.platform): boolean {
   if (name.startsWith(".") && name !== "." && name !== "..") return true;
-  if (DEFAULT_EXCLUDED_DIRS.has(name)) return true;
-  return foldsCase(platform) && DEFAULT_EXCLUDED_DIRS.has(name.toLowerCase());
+  return nameForms(name).some(
+    (form) =>
+      DEFAULT_EXCLUDED_DIRS.has(form) ||
+      (foldsCase(platform) && DEFAULT_EXCLUDED_DIRS.has(form.toLowerCase()))
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -298,6 +340,12 @@ export interface WalkEntry {
  * `notes.txt -> secrets/.env` or `x -> ignored/dir` cannot bring excluded content in
  * under an innocent name. Links that chain through other links are resolved in full by
  * `realpath`, so the final target is what is judged.
+ *
+ * An entry INSIDE a followed directory link is judged by where it really is as well (S4):
+ * with `cfg -> config` and `config/local.yaml` in `.gitignore`, `cfg/local.yaml` is the
+ * ignored file under another name. Its real root-relative path (from `canonical`) differs
+ * from the path the walk reached it by, so that path is judged in full, ignore rules
+ * included.
  */
 export function evaluateWalkEntry(e: WalkEntry): PathVerdict {
   const platform = e.platform ?? process.platform;
@@ -308,14 +356,32 @@ export function evaluateWalkEntry(e: WalkEntry): PathVerdict {
     return deny("sensitive");
   }
   const matcher = ignoreMatcherOf(e.ignore, e.ignorePatterns, platform);
+  const visibleRel = toPosixRel(e.relPath);
   // The directories above the entry were decided (and memoized) when the walk entered them.
-  if (matcher?.ignoresPath(toPosixRel(e.relPath), e.kind)) return deny("ignored");
-  if (e.isSymlink) {
-    const targetRel = relativeWithinRoot(e.canonicalRoot, e.canonical, platform);
-    if (targetRel === null) return deny("outside_root");
+  if (matcher?.ignoresPath(visibleRel, e.kind)) return deny("ignored");
+  const targetRel = relativeWithinRoot(e.canonicalRoot, e.canonical, platform);
+  if (targetRel === null) return deny("outside_root");
+  if (e.isSymlink || targetRel !== visibleRel) {
     return classifyRelPath(targetRel, e.kind, { ignore: matcher ?? undefined, platform });
   }
   return ALLOW;
+}
+
+/**
+ * The verdict for a resolved root-relative path that differs from the path a caller asked
+ * for or indexed (it was reached through a link): the full policy, with the project's own
+ * ignore files (every level of the resolved path) as the walk would apply them (S4).
+ */
+export function classifyResolvedRelPath(
+  canonicalRoot: string,
+  targetRel: string,
+  kind: "file" | "dir",
+  platform: string = process.platform
+): PathVerdict {
+  return classifyRelPath(targetRel, kind, {
+    ignore: new ProjectIgnoreMatcher(canonicalRoot, { platform }),
+    platform,
+  });
 }
 
 export type RequestedPathCheck =
@@ -325,7 +391,12 @@ export type RequestedPathCheck =
  * Validate a project-relative path that came from outside (an MCP tool argument, a
  * code-mode hint): no traversal, absolute or UNC forms, or null bytes; the path as
  * written and the place it resolves to must both pass `classifyRelPath` and stay inside
- * the project. `canonical` is null when nothing exists at the path yet (`allowMissing`).
+ * the project (where it resolves somewhere else, through a link, with the project's ignore
+ * rules too, S4). `canonical` is null when nothing exists at the path yet (`allowMissing`).
+ *
+ * Refused as malformed (S3): a `:` in any part (an NTFS stream, `.env::$DATA` or `.env:x`,
+ * opens `.env`'s data; a drive prefix is refused above), and on Windows a part ending in a
+ * dot or a space (`.env.` opens `.env`).
  */
 export function checkRequestedPath(
   raw: string,
@@ -345,6 +416,17 @@ export function checkRequestedPath(
   ) {
     return { ok: false, reason: "invalid" };
   }
+  for (const seg of rel.split("/")) {
+    if (seg.includes(":")) return { ok: false, reason: "invalid" };
+    if (
+      platform === "win32" &&
+      seg !== "." &&
+      seg !== ".." &&
+      (seg.endsWith(".") || seg.endsWith(" "))
+    ) {
+      return { ok: false, reason: "invalid" };
+    }
+  }
   const visible = classifyRelPath(rel, "file", { platform });
   if (!visible.allowed) return { ok: false, reason: visible.reason };
 
@@ -360,7 +442,14 @@ export function checkRequestedPath(
   }
   const targetRel = relativeWithinRoot(canonicalRoot, canonical, platform);
   if (targetRel === null) return { ok: false, reason: "outside_root" };
-  const resolved = classifyRelPath(targetRel, "file", { platform });
+  const resolved =
+    toPosixRel(targetRel) ===
+    rel
+      .split("/")
+      .filter((s) => s !== "" && s !== ".")
+      .join("/")
+      ? classifyRelPath(targetRel, "file", { platform })
+      : classifyResolvedRelPath(canonicalRoot, targetRel, "file", platform);
   if (!resolved.allowed) return { ok: false, reason: resolved.reason };
   return { ok: true, rel, canonical };
 }
@@ -369,67 +458,8 @@ export function checkRequestedPath(
 // Reading
 // ---------------------------------------------------------------------------
 
-export type VerifiedRead =
-  | { ok: true; buf: Buffer; stat: fs.Stats }
-  | { ok: false; reason: "missing" | "not_file" | "too_large" | "changed"; stat?: fs.Stats };
-
-/**
- * Read a file the caller has already cleared, so that a link swapped in after the
- * checks is not followed (SEC2-02, Step 6). The file is opened, the open descriptor is
- * compared with what the path names right now (`lstat`, which does not follow a link),
- * and only then read, up to `maxBytes`:
- *  - the path must still be a regular file, not a link;
- *  - it must be the same file (device and inode, compared exactly as 64-bit values: a
- *    Windows file id does not fit a double) as the one that was opened.
- * Pass a CANONICAL path (from `realpath`, or a parent's canonical path plus a name), so
- * no part of it is a link the caller did not judge. Throws only on unexpected I/O errors
- * (permission denied, a lock): callers treat that as unreadable.
- */
-export function readVerifiedFile(canonicalPath: string, maxBytes: number): VerifiedRead {
-  let fd: number;
-  try {
-    fd = fs.openSync(canonicalPath, "r");
-  } catch (err: unknown) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === "ENOENT" || code === "ENOTDIR") return { ok: false, reason: "missing" };
-    if (code === "EISDIR") return { ok: false, reason: "not_file" };
-    throw err;
-  }
-  try {
-    const opened = fs.fstatSync(fd);
-    if (!opened.isFile()) return { ok: false, reason: "not_file", stat: opened };
-    // Identity is compared on exact 64-bit values; sizes and times come from `opened`.
-    const openedId = fs.fstatSync(fd, { bigint: true });
-    let now: fs.BigIntStats;
-    try {
-      now = fs.lstatSync(canonicalPath, { bigint: true });
-    } catch {
-      return { ok: false, reason: "changed", stat: opened };
-    }
-    if (now.isSymbolicLink() || now.ino !== openedId.ino || now.dev !== openedId.dev) {
-      return { ok: false, reason: "changed", stat: opened };
-    }
-    const size = opened.size;
-    if (size > maxBytes) return { ok: false, reason: "too_large", stat: opened };
-    // Read what is there, never more than the cap (the file may grow meanwhile).
-    const buf = Buffer.alloc(Math.min(maxBytes + 1, Math.max(size, 0) + 1));
-    let total = 0;
-    for (;;) {
-      if (total === buf.length) break;
-      const n = fs.readSync(fd, buf, total, buf.length - total, null);
-      if (n <= 0) break;
-      total += n;
-    }
-    if (total > maxBytes) return { ok: false, reason: "too_large", stat: opened };
-    return { ok: true, buf: buf.subarray(0, total), stat: opened };
-  } finally {
-    try {
-      fs.closeSync(fd);
-    } catch {
-      // nothing useful to do
-    }
-  }
-}
+// The reader lives in its own module (the ignore-file reader uses it too); see there.
+export { readVerifiedFile, type VerifiedRead, type VerifiedReadOptions } from "./verifiedRead";
 
 // ---------------------------------------------------------------------------
 // Content: credential detection
@@ -547,46 +577,75 @@ export function isSensitiveContent(content: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Redaction (signatures and other text derived from file content)
+// Redaction (every text derived from file content that is stored or returned)
 // ---------------------------------------------------------------------------
 
 /** What a removed secret value is replaced with. Itself a placeholder, so redaction is idempotent. */
 export const REDACTED = "<redacted>";
 
+/** A value to remove: `[start, end)` of the input text. */
+interface Span {
+  start: number;
+  end: number;
+}
+
+/*
+ * Linear time (SEC: a 512 KB line of `sk-sk-sk-...` used to take minutes). Every pattern
+ * below is a literal prefix (with at most a one-character look-behind) followed by ONE
+ * greedy character class and nothing that can fail after it, so an attempt either succeeds
+ * and consumes its run or fails within the minimum length. Conditions that would need a
+ * look-ahead (a digit somewhere in the token, the three parts of a JWT) are checked on the
+ * match instead (`accept`). Scans that a regular expression cannot keep linear (URL
+ * credentials, private-key blocks, assignments) are written out by hand.
+ */
+
+/** A JWT: `header.payload[.signature]`, both of the first parts base64url JSON. */
+function isJwtShape(token: string): boolean {
+  const parts = token.split(".");
+  return parts.length >= 2 && parts[0].length >= 11 && /^eyJ.{8}/.test(parts[1]);
+}
+
 /**
- * Token shapes removed from derived text. Minimum lengths are lower than detection's
+ * Token shapes removed wherever they appear. Minimum lengths are lower than detection's
  * because a signature is cut at a length limit and a cut-off token must still go.
  */
-const REDACT_TOKEN_PATTERNS: readonly RegExp[] = [
-  /\b(?:AKIA|ASIA)(?=[0-9A-Z]*\d)[0-9A-Z]{8,}/g,
-  /xox[abprs]-[A-Za-z0-9-]{6,}/g,
-  /\bgh[pousr]_[A-Za-z0-9_]{8,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{8,}/g,
-  /\bglpat-[A-Za-z0-9_-]{8,}/g,
-  /sk-ant-[A-Za-z0-9_-]{8,}/g,
-  /(?<![A-Za-z0-9])sk-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}/g,
-  /\bgsk_[A-Za-z0-9]{8,}/g,
-  /(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{8,}/g,
-  /AIza[0-9A-Za-z_-]{20,}/g,
-  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{20,}/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, // JWT
+const REDACT_TOKENS: ReadonlyArray<{ re: RegExp; accept?: (token: string) => boolean }> = [
+  { re: /\b(?:AKIA|ASIA)[0-9A-Z]{8,}/g, accept: (t) => /\d/.test(t.slice(4)) }, // AWS key id
+  { re: /xox[abprs]-[A-Za-z0-9-]{6,}/g }, // Slack
+  { re: /\bgh[pousr]_[A-Za-z0-9_]{8,}/g }, // GitHub
+  { re: /\bgithub_pat_[A-Za-z0-9_]{8,}/g },
+  { re: /\bglpat-[A-Za-z0-9_-]{8,}/g }, // GitLab
+  { re: /sk-ant-[A-Za-z0-9_-]{8,}/g }, // Anthropic
+  { re: /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g, accept: (t) => /\d/.test(t) }, // OpenAI
+  { re: /\bgsk_[A-Za-z0-9]{8,}/g }, // Groq
+  { re: /(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{8,}/g }, // Stripe secret / restricted
+  { re: /AIza[0-9A-Za-z_-]{20,}/g }, // Google
+  { re: /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{20,}/g }, // npm
+  // Hugging Face; a lower-case word such as `hf_tokenizerconfiguration` is not a token.
+  { re: /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{20,}/g, accept: (t) => /[0-9A-Z]/.test(t.slice(3)) },
+  { re: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g }, // SendGrid
+  { re: /\beyJ[A-Za-z0-9_.-]{16,}/g, accept: isJwtShape }, // JWT
 ];
 
-/** `Bearer <token>`, Azure keys, and `Password=` inside a connection string (after `;` or a quote). */
+/**
+ * `<prefix><value>`: only the value (group 1) is removed. `Bearer` and other
+ * `Authorization` schemes, Azure connection-string keys, `Password=` inside a connection
+ * string (after `;`, a quote or a backtick), secret query parameters, and the secret path of
+ * Slack and Discord webhook URLs.
+ */
 const REDACT_PREFIXED: readonly RegExp[] = [
-  /(\bBearer\s+)([A-Za-z0-9._~+/-]{16,}=*)/g,
-  /(\b(?:AccountKey|SharedAccessKey|SharedAccessSignature)\s*=\s*)([^;'"`\s]{4,})/gi,
-  /((?<=[;"'`]\s*)(?:Password|Pwd)=)([^;'"`\s]+)/gi,
+  /\bBearer[ \t]+([A-Za-z0-9._~+/-]{16,}=*)/g,
+  /\bAuthorization["']?[ \t]*[:=][ \t]*["']?(?:Basic|Token|Digest)[ \t]+([A-Za-z0-9._~+/-]{8,}=*)/gi,
+  /\b(?:AccountKey|SharedAccessKey|SharedAccessSignature|SharedSecret)[ \t]*=[ \t]*([^;'"`\s]{4,})/gi,
+  /[;"'`][ \t]*(?:Password|Passwd|Pwd)[ \t]*=[ \t]*([^;'"`\s]+)/gi,
+  /[?&](?:sig|signature|access_token|refresh_token|id_token|api_key|apikey|client_secret|password)=([^&#\s'"`<>]{8,})/gi,
+  /hooks\.slack\.com\/(?:services|workflows|triggers)\/([A-Za-z0-9_/-]{8,})/g,
+  /discord(?:app)?\.com\/api\/webhooks\/([A-Za-z0-9_/-]{8,})/g,
 ];
 
-/** `scheme://user:password@host` (or `redis://:password@host`): the password part. */
-const URL_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/[^\s:/?#@'"`]*:)([^\s@/'"`]+)(@)/gi;
-
-const PRIVATE_KEY_BLOCK = new RegExp(
-  PK_OPEN.replace(/-/g, "\\-") +
-    "([A-Z0-9 ]*)PRIVATE KEY( BLOCK)?-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)",
-  "g"
-);
+const PK_CLOSE = "-----" + "END ";
+/** What follows `-----BEGIN ` in a private-key header: `RSA PRIVATE KEY-----`, `PGP PRIVATE KEY BLOCK-----`. */
+const PRIVATE_KEY_HEADER_TAIL = /^[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/;
 
 /** Last words of a name that holds a secret value (`DB_PASSWORD`, `githubToken`, `api_key`). */
 const SECRET_NOUNS = new Set([
@@ -667,18 +726,156 @@ function isTemplateValue(value: string): boolean {
   return /^\s*(?:\$|%|\{\{|<|\{[A-Za-z_])/.test(value);
 }
 
-/** Text right before a literal that assigns it to a name: `NAME =`, `name: T =`, `"name":`, `name :=`, `name =>`. */
-const ASSIGNED_TO =
-  /([A-Za-z_$][\w$-]*)["']?\s*(?::\s*[^=;,"'`(){}\n]{0,60}?)?\s*(?:=>|:=|=|:)\s*&?\s*$/;
+// --- token shapes, prefixed values, URLs, key blocks -------------------------------
+
+/** Text without one of these cannot hold a `REDACT_TOKENS` shape (one scan instead of fourteen). */
+const TOKEN_PREFIXES =
+  /AKIA|ASIA|xox[abprs]-|gh[pousr]_|github_pat_|glpat-|sk-|[sr]k_|gsk_|AIza|npm_|hf_|SG\.|eyJ/;
+/** Likewise for `REDACT_PREFIXED`. */
+const VALUE_PREFIXES =
+  /Bearer|Authorization|AccountKey|SharedAccess|SharedSecret|Passw|Pwd|[?&]\w+=|hooks\.slack|discord/i;
+
+function tokenSpans(text: string, spans: Span[]): void {
+  if (!TOKEN_PREFIXES.test(text)) return;
+  for (const { re, accept } of REDACT_TOKENS) {
+    re.lastIndex = 0;
+    for (const m of text.matchAll(re)) {
+      const start = m.index ?? 0;
+      let token = m[0];
+      while (token.endsWith(".")) token = token.slice(0, -1); // a sentence's full stop
+      if (isPlaceholderSecret(token) || (accept && !accept(token))) continue;
+      spans.push({ start, end: start + token.length });
+    }
+  }
+}
+
+function prefixedSpans(text: string, spans: Span[]): void {
+  if (!VALUE_PREFIXES.test(text)) return;
+  for (const re of REDACT_PREFIXED) {
+    re.lastIndex = 0;
+    for (const m of text.matchAll(re)) {
+      const value = m[1];
+      if (isPlaceholderSecret(value) || isTemplateValue(value)) continue;
+      const end = (m.index ?? 0) + m[0].length;
+      spans.push({ start: end - value.length, end });
+    }
+  }
+}
+
+/** `scheme://user:password@host` (or `redis://:password@host`): the password part. */
+function urlCredentialSpans(text: string, spans: Span[]): void {
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf("://", from);
+    if (at < 0) return;
+    from = at + 3;
+    let s = at;
+    while (s > 0 && at - s < 32 && /[A-Za-z0-9+.-]/.test(text[s - 1])) s--;
+    if (s === at || !/[A-Za-z]/.test(text[s])) continue;
+    // The user information ends at `@`; it holds no `/`, whitespace or quote. The scan
+    // stops at the next `/`, so it never re-reads what the next `://` will scan.
+    let colon = -1;
+    let e = from;
+    while (e < text.length && e - from < 1024) {
+      const c = text[e];
+      if (c === "@" || c === "/" || c === "'" || c === '"' || c === "`" || /\s/.test(c)) break;
+      if (c === ":" && colon < 0) colon = e;
+      e++;
+    }
+    if (text[e] !== "@" || colon < 0 || colon + 1 === e) continue;
+    const pass = text.slice(colon + 1, e);
+    if (!isPlaceholderSecret(pass) && !isTemplateValue(pass)) {
+      spans.push({ start: colon + 1, end: e });
+    }
+    from = e + 1;
+  }
+}
+
+/** The body of every private-key block (to its END line, or to the end of the text). */
+function privateKeySpans(text: string, spans: Span[]): void {
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(PK_OPEN, from);
+    if (at < 0) return;
+    const afterOpen = at + PK_OPEN.length;
+    const head = PRIVATE_KEY_HEADER_TAIL.exec(text.slice(afterOpen, afterOpen + 64));
+    if (!head) {
+      from = afterOpen;
+      continue;
+    }
+    const bodyStart = afterOpen + head[0].length;
+    const endAt = text.indexOf(PK_CLOSE, bodyStart);
+    const bodyEnd = endAt < 0 ? text.length : endAt;
+    if (bodyEnd > bodyStart && !isPlaceholderSecret(text.slice(bodyStart, bodyEnd))) {
+      spans.push({ start: bodyStart, end: bodyEnd });
+    }
+    if (endAt < 0) return;
+    from = endAt + PK_CLOSE.length;
+  }
+}
+
+// --- string literals assigned to a secret name ----------------------------------------
+
+const isBlank = (c: string | undefined): boolean => c === " " || c === "\t";
+const NAME_CHAR = /[A-Za-z0-9_$-]/;
+/** Characters a type annotation between `name:` and `=` may hold. */
+const TYPE_CHAR = /[^=;,"'`(){}\n]/;
+
+/** The identifier that ends at `end` (exclusive), at most 120 characters, or null. */
+function nameEndingAt(text: string, end: number): string | null {
+  let k = end;
+  while (k > 0 && end - k < 120 && NAME_CHAR.test(text[k - 1])) k--;
+  while (k < end && !/[A-Za-z_$]/.test(text[k])) k++;
+  return k < end ? text.slice(k, end) : null;
+}
+
+/** True when the name before `at` (skipping blanks and one closing quote) is a secret name. */
+function secretNameBefore(text: string, at: number): boolean {
+  let j = at;
+  while (j > 0 && isBlank(text[j - 1])) j--;
+  if (j > 0 && (text[j - 1] === '"' || text[j - 1] === "'")) j--;
+  const name = nameEndingAt(text, j);
+  return name !== null && isSecretName(name);
+}
 
 /**
- * Replace the value of every string literal assigned to a secret-named target. `"` and
- * `'` literals end at a newline; template literals may span lines. A literal cut off by
- * the end of the text (a truncated signature) is still judged and redacted.
+ * Whether the literal opening at `quoteAt` is assigned to a secret-named target:
+ * `NAME = "`, `name: T = "`, `"name": "`, `name := "`, `'name' => '`, `NAME = &"`.
+ * Comparisons (`==`, `!=`, `<=`) and compound assignments are not assignments. Reads at
+ * most ~200 characters back, so the whole scan stays linear.
  */
-function redactAssignedLiterals(text: string): string {
-  let out = "";
-  let last = 0;
+function assignedToSecretName(text: string, quoteAt: number): boolean {
+  let j = quoteAt;
+  while (j > 0 && isBlank(text[j - 1])) j--;
+  if (j > 0 && text[j - 1] === "&") {
+    j--;
+    while (j > 0 && isBlank(text[j - 1])) j--;
+  }
+  if (j >= 2 && text[j - 1] === ">" && text[j - 2] === "=") {
+    j -= 2;
+  } else if (j >= 1 && text[j - 1] === "=") {
+    j--;
+    if (j > 0 && text[j - 1] === ":") j--;
+    else if (j > 0 && /[=!<>+\-*/%&|^?]/.test(text[j - 1])) return false;
+  } else if (j >= 1 && text[j - 1] === ":") {
+    j--;
+  } else {
+    return false;
+  }
+  if (secretNameBefore(text, j)) return true;
+  // `name: Type = "..."`: the name before a `:` of the annotation.
+  for (let k = j - 1; k >= 0 && j - k <= 60 && TYPE_CHAR.test(text[k]); k--) {
+    if (text[k] === ":" && secretNameBefore(text, k)) return true;
+  }
+  return false;
+}
+
+/**
+ * Every string literal assigned to a secret-named target. `"` and `'` literals end at a
+ * newline; template literals may span lines. A literal cut off by the end of the text (a
+ * truncated signature) is still judged.
+ */
+function assignedLiteralSpans(text: string, spans: Span[]): void {
   let i = 0;
   while (i < text.length) {
     const q = text[i];
@@ -698,61 +895,269 @@ function redactAssignedLiterals(text: string): string {
     }
     const end = Math.min(j, text.length);
     const closed = end < text.length && text[end] === q;
-    const value = text.slice(i + 1, end);
-    const assigned = ASSIGNED_TO.exec(text.slice(Math.max(0, i - 120), i));
-    if (
-      assigned &&
-      value.length > 0 &&
-      isSecretName(assigned[1]) &&
-      !isPlaceholderSecret(value) &&
-      !isTemplateValue(value)
-    ) {
-      out += text.slice(last, i) + q + REDACTED + (closed ? q : "");
-      last = closed ? end + 1 : end;
+    if (end > i + 1 && assignedToSecretName(text, i)) {
+      const value = text.slice(i + 1, end);
+      if (!isPlaceholderSecret(value) && !isTemplateValue(value)) {
+        spans.push({ start: i + 1, end });
+      }
     }
     i = closed ? end + 1 : Math.max(end, i + 1);
   }
-  return last === 0 ? text : out + text.slice(last);
 }
 
-/** Cheap pre-check: text with none of these cannot hold anything `redactSecrets` removes. */
-const MAY_HOLD_SECRET =
-  /["'`=@]|BEGIN|Bearer|AKIA|ASIA|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|sk[-_]|rk_|gsk_|AIza|npm_|eyJ/;
+// --- unquoted values: `.env`, YAML, INI, .properties, shell, XML -----------------------
+
+/** How unquoted `key: value` / `key = value` text is read. */
+type TextKind = "config" | "doc" | "code";
+
+const CONFIG_EXTENSIONS = new Set([
+  "ini",
+  "cfg",
+  "conf",
+  "cnf",
+  "properties",
+  "yaml",
+  "yml",
+  "toml",
+  "env",
+  "envrc",
+  "sh",
+  "bash",
+  "zsh",
+  "ksh",
+  "ps1",
+  "psm1",
+  "bat",
+  "cmd",
+  "mk",
+  "service",
+]);
+const DOC_EXTENSIONS = new Set(["md", "mdx", "markdown", "rst", "txt", "adoc", "org"]);
+
+/** Configuration (every `key: value` line is data), documentation, or code. */
+function textKindOf(filePath: string | undefined): TextKind {
+  if (!filePath) return "code";
+  const name = (toPosixRel(filePath).split("/").pop() ?? "").toLowerCase();
+  if (/^(?:docker|container|make|gnumake|proc)file(?:\..*)?$/.test(name)) return "config";
+  if (name.startsWith(".env") || name.endsWith(".env")) return "config";
+  const dot = name.lastIndexOf(".");
+  const ext = dot >= 0 ? name.slice(dot + 1) : "";
+  if (CONFIG_EXTENSIONS.has(ext)) return "config";
+  if (DOC_EXTENSIONS.has(ext)) return "doc";
+  return "code";
+}
+
+/** Values that are settings or type names, never secrets (`id-token: write`, `token: string`). */
+const NON_SECRET_VALUES = new Set([
+  "true",
+  "false",
+  "yes",
+  "no",
+  "on",
+  "off",
+  "null",
+  "nil",
+  "none",
+  "undefined",
+  "read",
+  "write",
+  "required",
+  "optional",
+  "enabled",
+  "disabled",
+  "auto",
+  "inherit",
+  "default",
+  "string",
+  "str",
+  "number",
+  "int",
+  "integer",
+  "bool",
+  "boolean",
+  "bytes",
+  "object",
+  "array",
+  "any",
+  "unknown",
+  "secret",
+  "text",
+]);
+
+/** A value that reads as an expression or a type in code: `process.env.X`, `getPw()`, `Option<String>`. */
+const CODE_EXPRESSION = /^[A-Za-z_$@][\w$@]*(?:(?:\.|::|->|\?\.)[A-Za-z_$][\w$]*)*(?:[(<[!?].*)?$/;
 
 /**
- * Remove secret values from text derived from file content before it is stored in the
- * index or returned to a client (SEC2-03): symbol signatures and import specifiers.
- * What goes: private-key bodies, known token shapes (AWS, GitHub, GitLab, Slack,
- * Anthropic, OpenAI, Stripe, Google, npm, JWTs), `Bearer` tokens, connection-string keys,
- * the password in `scheme://user:password@host`, and string literals assigned to a name
- * that says it holds a secret (`DB_PASSWORD = "..."`, `apiKey: "..."`,
- * `const TOKEN: &str = "..."`). Names, types, parameters and ordinary literals stay, so
- * the result still says what the symbol is. Obvious placeholders and templates
- * (`${TOKEN}`, `<your key>`) are kept. Never throws; idempotent.
+ * Whether an unquoted value (trimmed) can be a secret. In configuration every other value
+ * is; in documentation only a single word; in code only a word that cannot be an
+ * expression or a type and mixes letters with digits or symbols.
  */
-export function redactSecrets(text: string): string {
-  if (!text || !MAY_HOLD_SECRET.test(text)) return text;
-  try {
-    let out = text.replace(PRIVATE_KEY_BLOCK, (_m, kind: string, block: string | undefined) => {
-      const tail = (kind ?? "") + "PRIVATE KEY" + (block ?? "") + "-----";
-      return PK_OPEN + tail + REDACTED + "-----" + "END " + tail;
-    });
-    for (const re of REDACT_TOKEN_PATTERNS) {
-      out = out.replace(re, (tok) => (isPlaceholderSecret(tok) ? tok : REDACTED));
-    }
-    for (const re of REDACT_PREFIXED) {
-      out = out.replace(re, (whole, prefix: string, value: string) =>
-        isPlaceholderSecret(value) || isTemplateValue(value) ? whole : prefix + REDACTED
-      );
-    }
-    out = out.replace(URL_CREDENTIALS, (whole, head: string, pass: string, at: string) =>
-      isPlaceholderSecret(pass) || isTemplateValue(pass) ? whole : head + REDACTED + at
-    );
-    return redactAssignedLiterals(out);
-  } catch {
-    // Fail closed: if redaction itself fails, nothing derived from the text is kept.
-    return REDACTED;
+function isPlausibleUnquotedSecret(value: string, kind: TextKind | "env"): boolean {
+  if (value.length === 0 || /^["'`[{(|>*&!#,;]/.test(value)) return false;
+  if (isTemplateValue(value) || isPlaceholderSecret(value)) return false;
+  if (NON_SECRET_VALUES.has(value.toLowerCase()) || /^[-+]?\d+(?:\.\d+)?$/.test(value)) {
+    return false;
   }
+  if (kind === "config") return true;
+  if (/\s/.test(value)) return false;
+  if (kind === "doc") return true;
+  if (kind === "env")
+    return !/[([]/.test(value) && !/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/.test(value);
+  if (value.length < 8 || CODE_EXPRESSION.test(value)) return false;
+  return /[A-Za-z]/.test(value) && /[^A-Za-z]/.test(value);
+}
+
+/** `key = value` / `key: value` at the start of a line (`export`, `ENV`, a YAML `- ` allowed). */
+const LINE_ASSIGNMENT =
+  /^([ \t]*(?:-[ \t]+)?(?:(?:export|set|ENV|ARG)[ \t]+)?["']?)([A-Za-z_][\w.-]*)(["']?[ \t]*)(:=|=|:)([ \t]*)/;
+/** `NAME=value` anywhere (a shell command line, a `docker run -e`, a README). */
+const ENV_ASSIGNMENT = /(?<![\w$.-])([A-Z][A-Z0-9_]*)=([^\s'"`;&|<>]+)/g;
+/** `<password>value</password>` (XML configuration). */
+const XML_ELEMENT = /<([A-Za-z_][\w.:-]{0,60})>([^<\n]{1,512})<\/\1>/g;
+
+/** End of a configuration value: before an inline comment (` # ...`, ` ; ...`). */
+function configValueEnd(line: string, from: number): number {
+  const m = /[ \t][#;]/.exec(line.slice(from));
+  return m ? from + m.index : line.length;
+}
+
+function unquotedSpans(text: string, kind: TextKind, spans: Span[]): void {
+  let lineStart = 0;
+  while (lineStart <= text.length) {
+    const nl = text.indexOf("\n", lineStart);
+    const lineEnd = nl < 0 ? text.length : nl;
+    const line = text.slice(lineStart, lineEnd).replace(/\r$/, "");
+    const m = LINE_ASSIGNMENT.exec(line);
+    if (m && isSecretName(m[2])) {
+      const envStyle = m[4] === "=" && m[3] === "" && /^[A-Z][A-Z0-9_]*$/.test(m[2]);
+      const valueKind = kind === "config" ? "config" : envStyle ? "env" : kind;
+      const from = m[0].length;
+      let to = valueKind === "code" ? line.length : configValueEnd(line, from);
+      while (to > from && /[\s,;]/.test(line[to - 1])) to--;
+      const value = line.slice(from, to);
+      if (isPlausibleUnquotedSecret(value, valueKind)) {
+        spans.push({ start: lineStart + from, end: lineStart + to });
+      }
+    }
+    if (nl < 0) break;
+    lineStart = nl + 1;
+  }
+  ENV_ASSIGNMENT.lastIndex = 0;
+  for (const m of text.matchAll(ENV_ASSIGNMENT)) {
+    if (!isSecretName(m[1]) || !isPlausibleUnquotedSecret(m[2], kind === "config" ? kind : "env")) {
+      continue;
+    }
+    const end = (m.index ?? 0) + m[0].length;
+    spans.push({ start: end - m[2].length, end });
+  }
+  XML_ELEMENT.lastIndex = 0;
+  for (const m of text.matchAll(XML_ELEMENT)) {
+    const value = m[2].trim();
+    if (!isSecretName(m[1]) || !isPlausibleUnquotedSecret(value, "config")) continue;
+    const start = (m.index ?? 0) + m[1].length + 2 + m[2].indexOf(value);
+    spans.push({ start, end: start + value.length });
+  }
+}
+
+// --- putting it together ---------------------------------------------------------------
+
+export interface RedactOptions {
+  /**
+   * Root-relative path of the file the text comes from. It decides how unquoted
+   * `key: value` lines are read: in configuration (`.yaml`, `.ini`, `.properties`, `.env`,
+   * shell scripts, Dockerfiles) every value of a secret-named key goes; in code only a
+   * value that cannot be an expression or a type. Without a path the text is read as code.
+   */
+  path?: string;
+}
+
+export interface RedactionResult {
+  text: string;
+  /** How many values were replaced with `REDACTED`. */
+  redactions: number;
+  /** 1-based line numbers of the text on which a value was replaced, ascending, no repeats. */
+  lines: number[];
+}
+
+/** Replace the merged spans; every newline inside a span is kept, so line numbers stay right. */
+function applySpans(text: string, spans: Span[]): RedactionResult {
+  if (spans.length === 0) return { text, redactions: 0, lines: [] };
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  let out = "";
+  let last = 0;
+  let line = 1;
+  let redactions = 0;
+  const lines: number[] = [];
+  // Scans only its own range (an `indexOf` would run on to the end of a text without newlines).
+  const countNewlines = (from: number, to: number): number => {
+    let n = 0;
+    for (let k = from; k < to; k++) if (text.charCodeAt(k) === 10) n++;
+    return n;
+  };
+  for (let s = 0; s < spans.length;) {
+    const start = spans[s].start;
+    let end = spans[s].end;
+    for (s++; s < spans.length && spans[s].start < end; s++) end = Math.max(end, spans[s].end);
+    line += countNewlines(last, start);
+    const inside = countNewlines(start, end);
+    out += text.slice(last, start) + REDACTED + "\n".repeat(inside);
+    // Lines that held removed characters: a span ending in a newline stops on the line before.
+    const touched = text.charCodeAt(end - 1) === 10 ? inside - 1 : inside;
+    for (let k = 0; k <= touched; k++) {
+      if (lines[lines.length - 1] !== line + k) lines.push(line + k);
+    }
+    line += inside;
+    redactions++;
+    last = end;
+  }
+  return { text: out + text.slice(last), redactions, lines };
+}
+
+/**
+ * Remove secret values from text derived from file content before it is stored or
+ * returned (SEC2-03): source returned by `kai_read_range`, search snippets, context
+ * excerpts, project rule files, symbol signatures, import specifiers and error messages.
+ * What goes: private-key bodies, known token shapes (AWS, GitHub, GitLab, Slack,
+ * Anthropic, OpenAI, Groq, Stripe, Google, npm, Hugging Face, SendGrid, JWTs), `Bearer`
+ * and other `Authorization` values, connection-string keys and passwords, secret query
+ * parameters, webhook URL secrets, the password in `scheme://user:password@host`, string
+ * literals assigned to a name that says it holds a secret (`DB_PASSWORD = "..."`,
+ * `apiKey: "..."`, `const TOKEN: &str = "..."`), and unquoted values of such names in
+ * `.env`, YAML, INI, `.properties`, shell and XML text (see `RedactOptions.path`).
+ *
+ * Only the value is replaced, with `REDACTED`; names, types, parameters and ordinary
+ * literals stay, and every newline stays, so line numbers of the result are those of the
+ * input. Obvious placeholders and templates (`${TOKEN}`, `<your key>`, `...EXAMPLE`) are
+ * kept. Linear in the length of the text. Never throws; idempotent.
+ */
+export function redactSecretsDetailed(text: string, opts: RedactOptions = {}): RedactionResult {
+  if (!text) return { text, redactions: 0, lines: [] };
+  try {
+    const spans: Span[] = [];
+    privateKeySpans(text, spans);
+    tokenSpans(text, spans);
+    prefixedSpans(text, spans);
+    urlCredentialSpans(text, spans);
+    assignedLiteralSpans(text, spans);
+    unquotedSpans(text, textKindOf(opts.path), spans);
+    return applySpans(text, spans);
+  } catch {
+    // Fail closed: if redaction itself fails, no line's content is kept (the lines are).
+    const lines: number[] = [];
+    let n = 0;
+    const out = text.replace(/[^\n]*(\n|$)/g, (whole, nl: string) => {
+      if (whole === "") return "";
+      n++;
+      lines.push(n);
+      return REDACTED + nl;
+    });
+    return { text: out, redactions: lines.length, lines };
+  }
+}
+
+/** `redactSecretsDetailed(text, opts).text`. */
+export function redactSecrets(text: string, opts: RedactOptions = {}): string {
+  return redactSecretsDetailed(text, opts).text;
 }
 
 /** An error's message, cut to `max` characters and with any secret values redacted. */

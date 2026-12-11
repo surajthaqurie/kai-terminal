@@ -33,7 +33,12 @@ import { commandKeystrokes, waitForShellQuiet } from "../services/initialCommand
 import { createPaneGpuRenderer, detachGpuRenderer, hiddenGpuBudget } from "./gpuRenderer";
 import { ptyService, PtyService } from "../services/ptyService";
 import { boundedSnapshot } from "../services/handoffSnapshot";
-import { replayHandoff, spawnPaneShell } from "../services/paneSpawn";
+import {
+  heldOutputNotice,
+  newSpawnToken,
+  replayHandoff,
+  spawnPaneShell,
+} from "../services/paneSpawn";
 import { sameShellPath, shellLabel } from "../services/paneShell";
 import {
   claimPtyId,
@@ -111,6 +116,11 @@ export interface TerminalViewRef extends HandoffTerminal {
    * after the shell starts); the session id is enough to reattach. Null without a session.
    */
   reloadCapture: (maxChars: number) => PaneCapture | null;
+  /**
+   * The token of the shell this pane asked for while it does not know its id yet (P3-N1), so a
+   * reload in that moment can still find the shell. Null otherwise.
+   */
+  reloadSpawnToken: () => string | null;
 }
 
 /** How long after a shell starts its screen serializer is loaded, for a reload to use. */
@@ -213,7 +223,12 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     // One-shot command for the first shell this pane starts, and when it last printed.
     const initialCommandRef = useRef(initialCommand);
     const lastOutputAtRef = useRef(0);
+    // The session this pane is attaching to (a moved tab, a reloaded page) until it is live. Set
+    // from the moment the pane mounts with an adoption, not when the attach starts: closing,
+    // switching or moving the pane in between must see (and end, or keep) that shell (R2).
     const pendingAdoptIdRef = useRef<string | null>(null);
+    // The token of the shell being started, until the pane knows its id (P3-N1).
+    const spawnTokenRef = useRef<string | null>(null);
     // Bumped when the terminal is torn down, so the image add-on finishing its load afterwards is
     // dropped. Search and Serialize have their own slots that do the same (`createLazyAddonSlot`).
     const lazyAddonEpochRef = useRef(0);
@@ -383,7 +398,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         xtermRef.current?.focus();
       },
       toggleSearch: () => terminalSearch.toggle(),
-      handoffSessionId: () => backendPtyIdRef.current,
+      // A shell this pane is still attaching to counts: it is running, and closing or switching
+      // the pane ends it (R2). Callers ask the backend what it is doing.
+      handoffSessionId: () => backendPtyIdRef.current ?? pendingAdoptIdRef.current,
+      handoffAttaching: () => !backendPtyIdRef.current && !!pendingAdoptIdRef.current,
       handoffCapture: async (): Promise<PaneCapture | null> => {
         const id = backendPtyIdRef.current;
         const term = xtermRef.current;
@@ -438,6 +456,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }
         return { ptyId: id, snapshot, cols: term.cols, rows: term.rows };
       },
+      reloadSpawnToken: () => (backendPtyIdRef.current ? null : spawnTokenRef.current),
     }));
 
     /** Types the pane's one-shot command into session `id` once its prompt is up. */
@@ -582,6 +601,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
 
       earlyEventsRef.current?.clear();
       spawningRef.current = true;
+      // The token lets a page that reloads before `create_pty` returns find the shell it
+      // started, instead of keeping it in an extra "Recovered" tab (P3-N1).
+      const spawnToken = newSpawnToken();
+      spawnTokenRef.current = spawnToken;
       try {
         const effShell = overrideShell ?? shellRef.current ?? selectedShell;
         if (overrideShell) {
@@ -590,7 +613,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         // Folder fallback, the parent-folder notice and reaping an overtaken spawn: see
         // `spawnPaneShell`.
         const sessionInfo = await spawnPaneShell({
-          createPty: (req) => PtyService.createPty(req),
+          createPty: ({ spawnToken: token, ...req }) => PtyService.createPty(req, token),
           closePty: (id) => PtyService.closePty(id),
           shellPath: effShell?.path ?? selectedShell?.path,
           args: effShell?.args ?? selectedShell?.args,
@@ -599,6 +622,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           rows,
           isCurrent: () => mySeq === initSeqRef.current,
           notice: (text) => term.writeln(`\x1b[33m${text}\x1b[0m\r\n`),
+          spawnToken,
         });
         if (!sessionInfo) return;
         spawnedShellPathRef.current = effShell?.path ?? selectedShell?.path;
@@ -609,6 +633,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       } catch (err: unknown) {
         launchFailed(mySeq, err, "[Shell failed to start]");
       } finally {
+        if (spawnTokenRef.current === spawnToken) spawnTokenRef.current = null;
         endLaunch(mySeq);
       }
     };
@@ -1023,6 +1048,8 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // Output a moved shell printed while no window was showing it (the backend
       // held it) goes back into this terminal when the move is cancelled.
       resumeHeldRef.current = (released) => {
+        const notice = heldOutputNotice(released);
+        if (notice) handleOutput({ id: "", data: notice }, false);
         for (const chunk of released.data) handleOutput({ id: "", data: chunk }, false);
         flushOutput();
         const id = backendPtyIdRef.current;
@@ -1071,6 +1098,8 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       let initialTimer: ReturnType<typeof setTimeout> | null = null;
       const adoption = adoptRef.current;
       if (adoption) {
+        // Known from now on, before the attach starts (R2): see `pendingAdoptIdRef`.
+        pendingAdoptIdRef.current = adoption.ptyId;
         initialLaunchScheduledRef.current = true;
         initialTimer = setTimeout(() => {
           initialTimer = null;

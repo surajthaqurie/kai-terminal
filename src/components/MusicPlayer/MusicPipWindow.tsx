@@ -29,6 +29,7 @@ import {
   type PipState,
 } from "../../services/musicPip";
 import {
+  PLAYER_FRAME_SANDBOX,
   YOUTUBE_LISTENING_HANDSHAKE,
   adoptMusicRelayFrom,
   isYouTubeEmbedOrigin,
@@ -304,6 +305,7 @@ export const MusicPipWindow: FC = () => {
             key={src}
             ref={frameRef}
             referrerPolicy="no-referrer-when-downgrade"
+            sandbox={PLAYER_FRAME_SANDBOX}
             onLoad={onFrameLoad}
             className="music-pip-frame"
             src={src}

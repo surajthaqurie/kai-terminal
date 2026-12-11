@@ -100,11 +100,82 @@ export const STALE_REPLY_WINDOW_MS = 10_000;
 /**
  * Drop leftover terminal query replies from an xterm onData chunk. Callers
  * must only apply this while the post-agent window is open and the normal
- * buffer is active. Pure helper (exported for tests).
+ * buffer is active. `keep` is asked about each reply first: a reply to a query
+ * the shell itself made after the agent finished must arrive (R7). Pure helper
+ * (exported for tests).
  */
-export function stripStaleTerminalReplies(data: string): string {
+export function stripStaleTerminalReplies(
+  data: string,
+  keep: (reply: string) => boolean = () => false
+): string {
   if (!data.includes("\x1b")) return data;
-  return data.replace(STALE_TERMINAL_REPLY_RE, "");
+  return data.replace(STALE_TERMINAL_REPLY_RE, (reply) => (keep(reply) ? reply : ""));
+}
+
+/**
+ * The kinds of terminal query a program can send, named by the reply the
+ * emulator sends back. A query and its reply share a kind, so a reply can be
+ * let through when its query is still waiting for it.
+ */
+export type TerminalQueryKind =
+  "da1" | "da2" | "da3" | "cpr" | "decrqm" | "kitty-keys" | "xtversion" | `osc${4 | 10 | 11 | 12}`;
+
+// Queries in PTY output: primary / secondary / tertiary device attributes
+// (`ESC[c`, `ESC[>c`, `ESC[=c`, also with a 0), cursor position (`ESC[6n`),
+// DEC private mode (`ESC[?2004$p`), kitty keyboard flags (`ESC[?u`), XTVERSION
+// (`ESC[>q`), and the palette / foreground / background / cursor colour (OSC
+// 4;n / 10 / 11 / 12 with `?`).
+const TERMINAL_QUERY_RE =
+  // eslint-disable-next-line no-control-regex -- terminal escape sequences (ESC, BEL) are matched on purpose
+  /\x1b\[(?:([>=]?)0?c|6n|\?[0-9;]+\$p|\?u|>0?q)|\x1b\](4;[0-9]+|1[012]);\?(?:\x07|\x1b\\)/g;
+
+/** The queries in a chunk of PTY output, in order. Pure helper (exported for tests). */
+export function terminalQueries(output: string): TerminalQueryKind[] {
+  if (!output.includes("\x1b")) return [];
+  const kinds: TerminalQueryKind[] = [];
+  for (const m of output.matchAll(TERMINAL_QUERY_RE)) {
+    const seq = m[0];
+    if (m[2] !== undefined) {
+      kinds.push(m[2].startsWith("4;") ? "osc4" : (`osc${m[2]}` as TerminalQueryKind));
+    } else if (seq.endsWith("c")) {
+      kinds.push(m[1] === ">" ? "da2" : m[1] === "=" ? "da3" : "da1");
+    } else if (seq.endsWith("n")) kinds.push("cpr");
+    else if (seq.endsWith("p")) kinds.push("decrqm");
+    else if (seq.endsWith("u")) kinds.push("kitty-keys");
+    else kinds.push("xtversion");
+  }
+  return kinds;
+}
+
+/** Where the last query in `output` ends, so a caller can keep an unfinished one. */
+export function lastQueryEnd(output: string): number {
+  let end = 0;
+  for (const m of output.matchAll(TERMINAL_QUERY_RE)) end = (m.index ?? 0) + m[0].length;
+  return end;
+}
+
+/**
+ * Which query a reply (one match of the stale-reply pattern) answers, or null
+ * for a reply to no query Kai tracks. Pure helper (exported for tests).
+ */
+export function terminalReplyKind(reply: string): TerminalQueryKind | null {
+  if (reply.startsWith("\x1b]")) {
+    const id = reply.slice(2, reply.indexOf(";"));
+    return ["4", "10", "11", "12"].includes(id) ? (`osc${id}` as TerminalQueryKind) : null;
+  }
+  if (reply.startsWith("\x1bP")) {
+    if (reply.startsWith("\x1bP!|")) return "da3";
+    if (reply.startsWith("\x1bP>|")) return "xtversion";
+    return null;
+  }
+  if (reply.endsWith("R")) return "cpr";
+  if (reply.endsWith("$y")) return "decrqm";
+  if (reply.endsWith("u")) return "kitty-keys";
+  if (reply.endsWith("c")) {
+    if (reply.startsWith("\x1b[?")) return "da1";
+    if (reply.startsWith("\x1b[>")) return "da2";
+  }
+  return null;
 }
 
 /**

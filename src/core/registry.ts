@@ -2,9 +2,42 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import crypto from "crypto";
-import type { ProjectMeta, ProjectIndex } from "./types";
+import type { IndexedSymbol, ProjectMeta, ProjectIndex } from "./types";
 
 export const SCHEMA_VERSION = 1;
+
+/**
+ * Layout of `index.json` (P2). Format 2 is compact JSON without `symbolIndex`, which is
+ * derived from `files[].symbols` and rebuilt on load (stored, it was about 40% of the
+ * file, and pretty-printing added half again). Files without `indexFormat` are the older
+ * layout and still load: a stored `symbolIndex` is used as written. A file from a newer
+ * build (a higher format) is not guessed at: it loads as no index and is rebuilt.
+ */
+export const INDEX_FORMAT_VERSION = 2;
+
+/**
+ * Largest `index.json` Kai writes (P3). The file is read back whole into one string,
+ * and V8 cannot hold a string over ~512 MiB (JSON.stringify and readFileSync throw
+ * beyond it); parsing takes about three times the file size in heap at its peak. Half
+ * the string limit leaves room for both. A larger index fails with
+ * `IndexTooLargeError` instead of crashing, and the previous index stays in place.
+ */
+export const MAX_INDEX_FILE_BYTES = 256 * 1024 * 1024;
+
+/** An index too large to persist: says how large, and what to do about it. */
+export class IndexTooLargeError extends Error {
+  constructor(
+    readonly fileCount: number,
+    readonly limitBytes: number
+  ) {
+    super(
+      `The code map of ${fileCount} files is larger than ${Math.round(limitBytes / (1024 * 1024))} MB ` +
+        `and was not saved; the previous map is kept. Index fewer files: set KAI_MAX_INDEX_FILES ` +
+        `lower, or add generated or vendored folders to .gitignore or .ignore.`
+    );
+    this.name = "IndexTooLargeError";
+  }
+}
 
 /** A JSON object read from disk, or null when the text holds anything else. */
 function parseJsonObject(raw: string): Record<string, unknown> | null {
@@ -211,14 +244,47 @@ export function getProjectLockPath(projectId: string): string {
  * Linux, macOS, and Windows.
  */
 export function atomicWriteJson(targetPath: string, data: unknown): void {
+  atomicWriteChunks(targetPath, [JSON.stringify(data, null, 2)]);
+}
+
+/**
+ * Write `chunks` to a temporary file and rename it over `targetPath` (see
+ * `atomicWriteJson`). The text is never joined into one string, so its size is not
+ * bounded by V8's string limit; with `limit`, writing stops once more than
+ * `limit.maxBytes` would be written, the temporary file is removed, `targetPath` is left
+ * as it was, and `limit.error()` is thrown.
+ */
+function atomicWriteChunks(
+  targetPath: string,
+  chunks: Iterable<string>,
+  limit?: { maxBytes: number; error: () => Error }
+): void {
   const dir = path.dirname(targetPath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
   const tmpPath = `${targetPath}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  const serialized = JSON.stringify(data, null, 2);
-  fs.writeFileSync(tmpPath, serialized, { mode: 0o600, encoding: "utf-8" });
+  const fd = fs.openSync(tmpPath, "w", 0o600);
+  let written = 0;
+  try {
+    for (const chunk of chunks) {
+      const buf = Buffer.from(chunk, "utf-8");
+      written += buf.length;
+      if (limit && written > limit.maxBytes) throw limit.error();
+      let off = 0;
+      while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
+    }
+  } catch (err: unknown) {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // already failing; the original error is what matters
+    }
+    fs.rmSync(tmpPath, { force: true });
+    throw err;
+  }
+  fs.closeSync(fd);
   const attempts = process.platform === "win32" ? 8 : 1;
   let lastError: unknown = null;
   for (let attempt = 0; attempt < attempts; attempt++) {
@@ -716,31 +782,120 @@ export function listRegisteredProjects(): ProjectMeta[] {
   return result;
 }
 
-export function loadProjectIndex(projectId: string): ProjectIndex | null {
-  const indexPath = getProjectIndexPath(projectId);
-  if (!fs.existsSync(indexPath)) return null;
-  try {
-    const raw = fs.readFileSync(indexPath, "utf-8");
-    const parsed = parseJsonObject(raw);
-    if (
-      !parsed ||
-      !asProjectMeta(
-        typeof parsed.meta === "object" ? (parsed.meta as Record<string, unknown> | null) : null,
-        false
-      ) ||
-      typeof parsed.files !== "object" ||
-      parsed.files === null ||
-      Array.isArray(parsed.files) ||
-      typeof parsed.symbolIndex !== "object" ||
-      parsed.symbolIndex === null ||
-      Array.isArray(parsed.symbolIndex)
-    ) {
-      return null;
+/** True for a plain JSON object (not null, not an array). */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * `symbolIndex` derived from `files[].symbols`, in file order, sharing the symbol objects
+ * (the indexer fills both in that same order, so the result equals what it built).
+ */
+export function buildSymbolIndex(
+  files: Record<string, { symbols?: unknown }>
+): Record<string, IndexedSymbol[]> {
+  const symbolIndex = Object.create(null) as Record<string, IndexedSymbol[]>;
+  for (const rel of Object.keys(files)) {
+    const symbols = files[rel]?.symbols;
+    if (!Array.isArray(symbols)) continue;
+    for (const sym of symbols as IndexedSymbol[]) {
+      if (!sym || typeof sym.name !== "string") continue;
+      const bucket = symbolIndex[sym.name];
+      if (bucket) bucket.push(sym);
+      else symbolIndex[sym.name] = [sym];
     }
-    return parsed as unknown as ProjectIndex;
-  } catch {
-    return null;
   }
+  return symbolIndex;
+}
+
+/** `index.json` as read: usable, unusable (with what could be parsed), or not JSON at all. */
+type IndexFileRead =
+  | { kind: "ok"; index: ProjectIndex }
+  | { kind: "invalid"; raw: Record<string, unknown> | null }
+  | { kind: "malformed" };
+
+/**
+ * Parse `index.json` text and check the structure every reader relies on. Both formats
+ * are accepted: format 2 (no `symbolIndex`; rebuilt here) and the older layout (no
+ * `indexFormat`, `symbolIndex` stored and used as written). A stored `symbolIndex` is
+ * honoured whatever the format says, so an index edited by hand or by a tool still means
+ * what it says.
+ */
+function parseIndexText(text: string): IndexFileRead {
+  let parsed: Record<string, unknown> | null;
+  try {
+    parsed = parseJsonObject(text);
+  } catch {
+    return { kind: "malformed" };
+  }
+  if (!parsed) return { kind: "invalid", raw: null };
+  const format = parsed.indexFormat;
+  if (format !== undefined && (typeof format !== "number" || format > INDEX_FORMAT_VERSION)) {
+    return { kind: "invalid", raw: parsed };
+  }
+  if (
+    !asProjectMeta(isRecord(parsed.meta) ? parsed.meta : null, false) ||
+    !isRecord(parsed.files)
+  ) {
+    return { kind: "invalid", raw: parsed };
+  }
+  if (parsed.symbolIndex === undefined) {
+    // Only format 2 leaves it out; an older file without one is damaged.
+    if (format === undefined || format < 2) return { kind: "invalid", raw: parsed };
+    parsed.symbolIndex = buildSymbolIndex(parsed.files as Record<string, { symbols?: unknown }>);
+  } else if (!isRecord(parsed.symbolIndex)) {
+    return { kind: "invalid", raw: parsed };
+  }
+  return { kind: "ok", index: parsed as unknown as ProjectIndex };
+}
+
+/** Read and parse `index.json`; null when there is none. */
+function readIndexFile(indexPath: string): IndexFileRead | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(indexPath, "utf-8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    return { kind: "malformed" };
+  }
+  return parseIndexText(text);
+}
+
+/**
+ * The text of `index.json` format 2, in pieces: compact JSON, `symbolIndex` left out,
+ * one piece per file entry, so no single string holds the whole index.
+ */
+function* serializeIndex(index: ProjectIndex): Generator<string> {
+  const { files, symbolIndex: _derived, indexFormat: _format, ...rest } = index;
+  void _derived;
+  void _format;
+  yield `{"indexFormat":${INDEX_FORMAT_VERSION}`;
+  for (const key of Object.keys(rest)) {
+    const value = JSON.stringify((rest as Record<string, unknown>)[key]);
+    if (value !== undefined) yield `,${JSON.stringify(key)}:${value}`;
+  }
+  yield `,"files":{`;
+  let first = true;
+  for (const rel of Object.keys(files)) {
+    const value = JSON.stringify(files[rel]);
+    if (value === undefined) continue;
+    yield `${first ? "" : ","}${JSON.stringify(rel)}:${value}`;
+    first = false;
+  }
+  yield "}}";
+}
+
+/** Write `index` as `index.json` format 2 (atomic; see `MAX_INDEX_FILE_BYTES`). */
+function writeIndexFile(indexPath: string, index: ProjectIndex, maxBytes: number): void {
+  atomicWriteChunks(indexPath, serializeIndex(index), {
+    maxBytes,
+    error: () => new IndexTooLargeError(Object.keys(index.files).length, maxBytes),
+  });
+}
+
+export function loadProjectIndex(projectId: string): ProjectIndex | null {
+  const read = readIndexFile(getProjectIndexPath(projectId));
+  return read && read.kind === "ok" ? read.index : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -763,9 +918,19 @@ interface IndexCacheEntry {
 }
 
 const INDEX_CACHE_MAX_ENTRIES = 3;
-const INDEX_CACHE_MAX_COST_BYTES = 96 * 1024 * 1024;
-/** Parsed JS objects take several times the bytes of the JSON text. */
-const INDEX_CACHE_COST_FACTOR = 4;
+/**
+ * Estimated memory the cache may hold across projects. The entry just loaded is always
+ * kept, whatever its size: the server holds that index for the request anyway, and not
+ * caching it meant re-parsing a large index (120-360 ms) on every tool call. Only other
+ * projects' entries are evicted to stay within this budget.
+ */
+const INDEX_CACHE_MAX_COST_BYTES = 256 * 1024 * 1024;
+/**
+ * Retained heap per byte of `index.json`: measured 1.0x for the older pretty layout and
+ * 1.4-1.5x for format 2 (whose symbol objects are no longer duplicated in the file, but
+ * still referenced from both `files` and `symbolIndex`); 2 leaves headroom.
+ */
+const INDEX_CACHE_COST_FACTOR = 2;
 const indexCache = new Map<string, IndexCacheEntry>();
 let indexCacheHits = 0;
 let indexCacheMisses = 0;
@@ -813,45 +978,65 @@ export function loadProjectIndexShared(projectId: string): {
   index: ProjectIndex | null;
   cache: "hit" | "miss";
 } {
+  const loaded = sharedIndexRead(projectId, true);
+  return {
+    index: loaded.read && loaded.read.kind === "ok" ? loaded.read.index : null,
+    cache: loaded.cache,
+  };
+}
+
+/**
+ * The shared, frozen parse of `index.json` (see `loadProjectIndexShared`), or what was
+ * wrong with the file. `count` is false for internal reuse (the consistency check), so
+ * the hit/miss statistics keep describing tool reads.
+ */
+function sharedIndexRead(
+  projectId: string,
+  count: boolean
+): { read: IndexFileRead | null; cache: "hit" | "miss" } {
   const indexPath = getProjectIndexPath(projectId);
   const sig = indexFileSignature(indexPath);
   if (!sig) {
     indexCache.delete(projectId);
-    return { index: null, cache: "miss" };
+    return { read: null, cache: "miss" };
   }
   const hit = indexCache.get(projectId);
   if (hit && hit.signature === sig.signature && hit.index.meta.id === projectId) {
     // Re-insert so the Map's insertion order tracks recency.
     indexCache.delete(projectId);
     indexCache.set(projectId, hit);
-    indexCacheHits++;
-    return { index: hit.index, cache: "hit" };
+    if (count) indexCacheHits++;
+    return { read: { kind: "ok", index: hit.index }, cache: "hit" };
   }
-  indexCacheMisses++;
+  if (count) indexCacheMisses++;
   indexCache.delete(projectId);
-  const parsed = loadProjectIndex(projectId);
-  if (!parsed) return { index: null, cache: "miss" };
-  const frozen = deepFreeze(parsed);
+  const read = readIndexFile(indexPath);
+  if (!read || read.kind !== "ok") return { read, cache: "miss" };
+  const frozen = deepFreeze(read.index);
+  // The stat signature taken before the read is the one cached: a rewrite that landed
+  // in between changes the file's signature, so the next read misses and re-parses.
   const cost = sig.size * INDEX_CACHE_COST_FACTOR;
-  if (cost <= INDEX_CACHE_MAX_COST_BYTES) {
-    indexCache.set(projectId, { signature: sig.signature, index: frozen, cost });
-    let total = 0;
-    for (const e of indexCache.values()) total += e.cost;
-    for (const key of indexCache.keys()) {
-      if (indexCache.size <= INDEX_CACHE_MAX_ENTRIES && total <= INDEX_CACHE_MAX_COST_BYTES) break;
-      if (key === projectId) continue; // never evict the entry just loaded
-      total -= indexCache.get(key)?.cost ?? 0;
-      indexCache.delete(key);
-    }
+  indexCache.set(projectId, { signature: sig.signature, index: frozen, cost });
+  let total = 0;
+  for (const e of indexCache.values()) total += e.cost;
+  for (const key of indexCache.keys()) {
+    if (indexCache.size <= INDEX_CACHE_MAX_ENTRIES && total <= INDEX_CACHE_MAX_COST_BYTES) break;
+    if (key === projectId) continue; // never evict the entry just loaded
+    total -= indexCache.get(key)?.cost ?? 0;
+    indexCache.delete(key);
   }
-  return { index: frozen, cache: "miss" };
+  return { read: { kind: "ok", index: frozen }, cache: "miss" };
 }
 
 /**
  * Publish an index (`index.json`, then `meta.json`). Callers hold the project
  * lock: `indexProject` does, and so does the graph-sync publish step.
  */
-export function saveProjectIndex(projectId: string, index: ProjectIndex): void {
+export function saveProjectIndex(
+  projectId: string,
+  index: ProjectIndex,
+  opts: { maxIndexBytes?: number } = {}
+): void {
   invalidateIndexCache(projectId);
   // Pair both persistence copies with one shared snapshot id before the
   // two sequential renames: a crash between them leaves mismatched ids
@@ -867,8 +1052,8 @@ export function saveProjectIndex(projectId: string, index: ProjectIndex): void {
   }
   index.meta.snapshotId = snapshotId;
 
-  const indexPath = getProjectIndexPath(projectId);
-  atomicWriteJson(indexPath, index);
+  // Compact format 2, streamed; a too-large index throws before anything is replaced.
+  writeIndexFile(getProjectIndexPath(projectId), index, opts.maxIndexBytes ?? MAX_INDEX_FILE_BYTES);
 
   // Update meta
   const meta = getProjectMeta(projectId);
@@ -949,12 +1134,14 @@ export function markProjectGraphStatus(
       const embeddedMeta = embedded as Record<string, unknown>;
       embeddedMeta.status = status;
       if (lastError !== undefined) embeddedMeta.lastError = lastError;
+      // Written back compact, in whatever format it was read (only the status changes).
+      const text = JSON.stringify(index);
       try {
-        atomicWriteJson(indexPath, index);
+        atomicWriteChunks(indexPath, [text]);
       } catch {
         // Transient write failure (e.g. file-table pressure under parallel
         // load): one immediate retry before giving up best-effort.
-        atomicWriteJson(indexPath, index);
+        atomicWriteChunks(indexPath, [text]);
       }
     } catch {
       // best effort; never throw from status-marking
@@ -997,20 +1184,27 @@ export function checkPersistenceConsistency(projectId: string): {
     if (!fs.existsSync(metaPath) || !fs.existsSync(indexPath)) return { consistent: true };
     let meta: Record<string, unknown> | null;
     let index: Record<string, unknown> | null;
+    let indexUsable: boolean;
     try {
       meta = parseJsonObject(fs.readFileSync(metaPath, "utf-8"));
-      // The (large) index copy is read-only here: reuse the parsed, frozen
-      // cache entry when index.json's stat signature is unchanged instead of
-      // re-parsing it on every freshness check. meta.json is always re-read.
-      const sig = indexFileSignature(indexPath);
-      const cached = sig ? indexCache.get(projectId) : undefined;
-      if (sig && cached && cached.signature === sig.signature) {
-        index = cached.index as unknown as Record<string, unknown>;
-      } else {
-        index = parseJsonObject(fs.readFileSync(indexPath, "utf-8"));
-      }
     } catch {
       return { consistent: false, reason: "persistence copy is truncated or malformed JSON" };
+    }
+    // The (large) index copy is read-only here and goes through the shared cache: a
+    // cached parse is reused while index.json's stat signature is unchanged, and a parse
+    // made here is cached for the read that follows, so the file is parsed once, not
+    // twice (P2). meta.json is always re-read.
+    const shared = sharedIndexRead(projectId, false);
+    if (!shared.read) return { consistent: true }; // removed meanwhile: nothing to compare
+    if (shared.read.kind === "malformed") {
+      return { consistent: false, reason: "persistence copy is truncated or malformed JSON" };
+    }
+    if (shared.read.kind === "ok") {
+      index = shared.read.index as unknown as Record<string, unknown>;
+      indexUsable = true;
+    } else {
+      index = shared.read.raw;
+      indexUsable = false;
     }
     const embedded = index?.meta as Record<string, unknown> | null | undefined;
     if (!meta || typeof meta !== "object" || !embedded || typeof embedded !== "object") {
@@ -1115,9 +1309,12 @@ export function checkPersistenceConsistency(projectId: string): {
     }
     // Required index structure: a structurally invalid index must never
     // back a `fresh` report, even when the metadata copies agree.
+    // (A format-2 index.json stores no symbolIndex; the loader rebuilds it, and a file it
+    // cannot use is not usable here either.)
     const files = (index as Record<string, unknown>)?.files;
     const symbolIndex = (index as Record<string, unknown>)?.symbolIndex;
     if (
+      !indexUsable ||
       typeof files !== "object" ||
       files === null ||
       Array.isArray(files) ||

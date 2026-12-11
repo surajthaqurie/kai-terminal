@@ -58,6 +58,13 @@ describe("mini player controls", () => {
     });
   };
 
+  it("sandboxes the player: it can never navigate this window or open others", async () => {
+    await renderPlaying();
+    const frame = container.querySelector("iframe.music-pip-frame") as HTMLIFrameElement;
+    const flags = (frame.getAttribute("sandbox") ?? "").split(/\s+/).sort();
+    expect(flags).toEqual(["allow-presentation", "allow-same-origin", "allow-scripts"]);
+  });
+
   it("shows just the video until the pointer moves, and hides again after a rest", async () => {
     await renderPlaying();
     expect(shown()).toBe(false);

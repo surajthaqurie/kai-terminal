@@ -2,8 +2,15 @@
 # Push the current branch, then move (repoint) a release tag to the new HEAD
 # and force-push it so the `release.yml` workflow (on: push tags v*.*.*) rebuilds.
 #
+# ONLY for a tag whose release never went out (the build or a gate failed, so no
+# release or only a draft exists). A published release is immutable: users and
+# installed apps have already seen its files, so this script REFUSES to move a
+# tag that has a published GitHub release, whatever the flags. Release a new
+# version instead (RELEASE_GUIDE.md, section 5: "Never re-tag").
+#
 # Usage:
 #   bash scripts/repoint-tag.sh <tag> [--commit-msg "msg"] [--yes] [--dry-run]
+#                                     [--repo <owner>/<name>] [--assume-no-release]
 #
 # Examples:
 #   bash scripts/repoint-tag.sh v0.1.3 --commit-msg "fix(clippy): ..." --yes
@@ -11,6 +18,14 @@
 #   npm run release:repoint -- v0.1.3 --commit-msg "fix(clippy): ..." --yes
 #
 # Steps:
+#   0. Ask GitHub (read-only: GET /repos/<repo>/releases/tags/<tag>, with curl)
+#      whether the tag has a release. A published (non-draft) release: refused.
+#      No release, or a draft (a failed publish left it; the next run deletes
+#      and recreates it): allowed. The answer cannot be had (offline, rate
+#      limit, origin is not on GitHub): refused, unless --assume-no-release
+#      says you checked that no release exists for the tag. --assume-no-release
+#      never overrides a release GitHub reports as published. GITHUB_TOKEN or
+#      GH_TOKEN, when set, is sent so drafts are visible too.
 #   1. Commit changes to TRACKED files (if any) using --commit-msg. Untracked
 #      files are never added: `git add` them first if they belong in the release.
 #   2. Push current branch to origin.
@@ -18,18 +33,17 @@
 #      tag is updated by one push, never deleted first, so a failed push leaves
 #      the old release tag exactly where it was.
 #
+# --repo names the GitHub repository (default: parsed from the origin URL).
 # --dry-run prints every command that would change the repository or the remote
-# instead of running it.
-#
-# WARNING: repointing a published tag rewrites release history. Only use for
-# fixing a broken (unpublished / failed-gate) release tag. Requires a clean
-# fetch of remote tags first.
+# instead of running it (the release check still runs).
 set -euo pipefail
 
 TAG="${1:-}"
 COMMIT_MSG="chore: repoint ${TAG}"
 ASSUME_YES=0
 DRY_RUN=0
+ASSUME_NO_RELEASE=0
+REPO=""
 
 shift || true
 while [ "$#" -gt 0 ]; do
@@ -46,6 +60,14 @@ while [ "$#" -gt 0 ]; do
       DRY_RUN=1
       shift
       ;;
+    --repo)
+      REPO="${2:-}"
+      shift 2
+      ;;
+    --assume-no-release)
+      ASSUME_NO_RELEASE=1
+      shift
+      ;;
     *)
       echo "Unknown arg: $1" >&2
       exit 1
@@ -54,7 +76,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "$TAG" ]; then
-  echo "Usage: bash scripts/repoint-tag.sh <tag> [--commit-msg \"msg\"] [--yes] [--dry-run]" >&2
+  echo "Usage: bash scripts/repoint-tag.sh <tag> [--commit-msg \"msg\"] [--yes] [--dry-run] [--repo owner/name] [--assume-no-release]" >&2
   exit 1
 fi
 
@@ -75,6 +97,67 @@ fi
 
 echo "Branch: $BRANCH"
 echo "Tag:    $TAG"
+
+# 0. Is there a published release for this tag? Prints none | draft | published | unknown:<why>.
+release_state() {
+  local repo="$1" tag="$2" body code token
+  command -v curl >/dev/null 2>&1 || { echo "unknown:curl is not installed"; return; }
+  body="$(mktemp)"
+  token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+  local args=(-sS --max-time 20 -o "$body" -w '%{http_code}' -H 'Accept: application/vnd.github+json')
+  [ -n "$token" ] && args+=(-H "Authorization: Bearer $token")
+  if ! code="$(curl "${args[@]}" "https://api.github.com/repos/$repo/releases/tags/$tag")"; then
+    rm -f "$body"
+    echo "unknown:the GitHub API could not be reached"
+    return
+  fi
+  case "$code" in
+    404) echo "none" ;;
+    200)
+      if grep -Eq '"draft"[[:space:]]*:[[:space:]]*true' "$body"; then
+        echo "draft"
+      elif grep -Eq '"draft"[[:space:]]*:[[:space:]]*false' "$body"; then
+        echo "published"
+      else
+        echo "unknown:the GitHub API answered without a draft flag"
+      fi
+      ;;
+    *) echo "unknown:the GitHub API answered HTTP $code" ;;
+  esac
+  rm -f "$body"
+}
+
+if [ -z "$REPO" ]; then
+  origin_url="$(git remote get-url origin 2>/dev/null || true)"
+  REPO="$(printf '%s' "$origin_url" | sed -nE 's#^(https://|ssh://git@|git@)github\.com[:/]([^/]+/[^/]+)$#\2#p' | sed 's/\.git$//')"
+fi
+if [ -n "$REPO" ] && ! printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
+  echo "--repo must be <owner>/<name>, not '$REPO'." >&2
+  exit 1
+fi
+if [ -n "$REPO" ]; then
+  STATE="$(release_state "$REPO" "$TAG")"
+else
+  STATE="unknown:origin is not a GitHub repository (pass --repo <owner>/<name>)"
+fi
+case "$STATE" in
+  published)
+    echo "REFUSED: $TAG has a published GitHub release in $REPO. A published release is never" >&2
+    echo "re-tagged: users and installed apps have already seen it. Release a new version." >&2
+    exit 1
+    ;;
+  none) echo "Release: none for $TAG in $REPO (allowed)." ;;
+  draft) echo "Release: only a draft for $TAG in $REPO (never published; allowed)." ;;
+  unknown:*)
+    reason="${STATE#unknown:}"
+    if [ "$ASSUME_NO_RELEASE" -ne 1 ]; then
+      echo "REFUSED: could not confirm that $TAG has no published release ($reason)." >&2
+      echo "If you have checked that no release exists for $TAG, re-run with --assume-no-release." >&2
+      exit 1
+    fi
+    echo "Release state unknown ($reason); continuing because --assume-no-release was given."
+    ;;
+esac
 
 # 1. Commit tracked changes if needed. `git add -A` would also sweep in every
 # untracked file (local config, generated output) and ship it in the release.
