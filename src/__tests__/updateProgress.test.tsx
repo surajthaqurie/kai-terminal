@@ -96,3 +96,14 @@ describe("UpdateResultNotice", () => {
     vi.useRealTimers();
   });
 });
+
+describe("describeUpdateStep: an install held back for running work (REL2-02)", () => {
+  it("says the update is downloaded and waiting", () => {
+    expect(describeUpdateStep({ status: "ready", progress: 100, message: null })).toBe(
+      "Downloaded and verified, ready to install."
+    );
+    expect(describeUpdateStep({ status: "ready", progress: 100, message: "Later." })).toBe(
+      "Later."
+    );
+  });
+});

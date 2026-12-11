@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildCodeModeSignal } from "../src/core/codeModeSignal";
 import { DRIVER_URL, appPath } from "./globalSetup";
-import { Key, Session, killApp, waitFor } from "./webdriver";
+import { Key, Session, endStartupShell, killApp, waitFor } from "./webdriver";
 
 /** The visible tab's area (hidden tabs stay mounted with display: none). */
 const VISIBLE = '.tab-content[style*="block"]';
@@ -62,6 +62,32 @@ async function expectSoon<T>(what: string, probe: () => Promise<T | null | undef
   }
 }
 
+/** What the backend says the window's sessions are doing (the running-work policy's input). */
+const workReport = () =>
+  s.execute<{ sessions: number; running: string[]; unknown: string[] }>(
+    "return window.__TAURI_INTERNALS__.invoke('pty_work_report', {});"
+  );
+
+/** Writes a Node script into a fresh folder; returns its path and a cleanup. */
+function nodeScript(name: string, source: string) {
+  const dir = mkdtempSync(join(tmpdir(), `kai-e2e-${name}-`));
+  const script = join(dir, `${name}.cjs`);
+  writeFileSync(script, source);
+  return { script, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+/** Runs a command-palette entry by its label. */
+async function runPaletteCommand(label: string) {
+  await focusTerminal();
+  await s.chord(Key.Control, Key.Shift, "p");
+  const input = await waitFor(
+    "the command palette",
+    async () => (await s.findAll(".command-palette-modal input"))[0]
+  );
+  await s.type(input, label);
+  await s.chord(Key.Enter);
+}
+
 /** Waits until the visible pane shows a prompt (any output at all). */
 const waitForPrompt = () =>
   waitFor("a shell prompt", async () => (await paneText()).trim().length > 0, 30_000);
@@ -73,6 +99,8 @@ beforeEach(async () => {
     async () => (await count(".xterm-helper-textarea")) > 0,
     60_000
   );
+  // A setup reload must not reattach the startup shell (see endStartupShell).
+  await endStartupShell(s);
   // A clean start for every test (the e2e profile is the app's own, see globalSetup), with the
   // DOM renderer so terminal text can be read: WebGL draws the rows into a canvas.
   await s.execute(
@@ -178,6 +206,118 @@ describe("Kai end to end", () => {
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a reload keeps the running shell: its output carries on, no command is typed again (REL2-04)", async () => {
+    // A command that keeps printing a rising counter. If the reload restarted the shell, the
+    // counter would stop (or start again from 1); kept, it carries on past what was seen before.
+    const { script, cleanup } = nodeScript(
+      "ticks",
+      "let n = 0; const t = setInterval(() => { n += 1; process.stdout.write(`kai-tick-${n}\\n`); if (n >= 200) clearInterval(t); }, 250);"
+    );
+    const highestTick = async () =>
+      Math.max(0, ...[...(await paneText()).matchAll(/kai-tick-(\d+)/g)].map((m) => Number(m[1])));
+    try {
+      await typeInTerminal(`node "${script}"${Key.Enter}`);
+      await expectSoon("the counter to start", async () => (await highestTick()) >= 4);
+      const before = await workReport();
+      expect(before.running.length, "the counting command is running").toBe(1);
+      const seenBefore = await highestTick();
+
+      await s.execute("location.reload();");
+      await waitFor(
+        "the terminal after reload",
+        async () => (await count(".xterm-rows")) > 0,
+        60_000
+      );
+      // Same session (same backend id), still running, and the counter carries on.
+      await expectSoon(
+        "the counter to carry on after the reload",
+        async () => (await highestTick()) > seenBefore + 4
+      );
+      const after = await workReport();
+      expect(after.running).toEqual(before.running);
+      expect(await count("[data-tab-id]")).toBe(1); // the same tab, not a "Recovered" extra one
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("loading a workspace over running work asks first; Cancel keeps it running (REL2-02)", async () => {
+    const { script, cleanup } = nodeScript("busy", "setTimeout(() => {}, 120000);");
+    try {
+      // A saved layout to load.
+      await runPaletteCommand("Manage Named Workspaces");
+      const save = await expectSoon("the workspace dialog", async () => {
+        const buttons = await s.findAll(".workspace-name-row button");
+        return buttons[0];
+      });
+      // Opening the dialog the first time can also list the live layout as "Restored session"
+      // (the one-time legacy migration, loaded after the dialog renders), so look for the saved
+      // one by its default name ("Workspace N") instead of counting cards.
+      await s.click(save);
+      await expectSoon("the saved workspace", async () =>
+        s.execute<boolean>(
+          `return [...document.querySelectorAll('.workspace-card')]
+             .some((c) => /^\\s*Workspace \\d+/.test(c.textContent || ''));`
+        )
+      );
+      await s.chord(Key.Escape);
+      await waitFor("the dialog to close", async () => (await count(".workspace-card")) === 0);
+
+      // Work that loading would end.
+      await typeInTerminal(`node "${script}"${Key.Enter}`);
+      const running = await expectSoon("the command to count as running", async () => {
+        const report = await workReport();
+        return report.running.length === 1 ? report.running : null;
+      });
+
+      const restore = async () => {
+        await runPaletteCommand("Manage Named Workspaces");
+        const button = await expectSoon(
+          "the Restore button",
+          async () => (await s.findAll('.workspace-card button[title="Restore Workspace"]'))[0]
+        );
+        await s.click(button);
+        return expectSoon(
+          "the confirmation",
+          async () => (await s.findAll('[role="alertdialog"]'))[0]
+        );
+      };
+
+      // Asked; Cancel leaves the running command alone.
+      let dialog = await restore();
+      expect(await s.text(dialog)).toContain("Replace the open tabs?");
+      const cancel = await waitFor("Cancel", async () => {
+        for (const b of await s.findAll('[role="alertdialog"] button')) {
+          if ((await s.text(b)) === "Cancel") return b;
+        }
+        return null;
+      });
+      await s.click(cancel);
+      await waitFor(
+        "the confirmation to close",
+        async () => (await count('[role="alertdialog"]')) === 0
+      );
+      expect((await workReport()).running).toEqual(running);
+
+      // Asked again; confirming ends exactly that work and loads the layout.
+      dialog = await restore();
+      const confirm = await waitFor("Load workspace", async () => {
+        for (const b of await s.findAll('[role="alertdialog"] button')) {
+          if ((await s.text(b)) === "Load workspace") return b;
+        }
+        return null;
+      });
+      await s.click(confirm);
+      await expectSoon("the running command to end", async () => {
+        const report = await workReport();
+        return !report.running.includes(running[0]);
+      });
+      await waitForPrompt();
+    } finally {
+      cleanup();
     }
   });
 

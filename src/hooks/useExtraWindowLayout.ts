@@ -46,6 +46,11 @@ export function useExtraWindowLayout({
     const unsubscribe = onIndividualWindowClose(() => {
       forgottenRef.current = true;
       if (labelRef.current) forgetWindowLayout(labelRef.current);
+      // The close was refused (work at risk): the window stays, and so does its entry.
+      return () => {
+        forgottenRef.current = false;
+        flush();
+      };
     });
     window.addEventListener("pagehide", flush);
     return () => {

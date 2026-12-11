@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolvePaneShell, sameShellPath } from "../services/paneShell";
+import { resolvePaneShell, sameShellPath, shellSwitchPlan } from "../services/paneShell";
 import type { ShellProfile } from "../types/terminal";
 
 const pwsh: ShellProfile = {
@@ -62,5 +62,27 @@ describe("resolvePaneShell", () => {
   it("is undefined while nothing is known yet", () => {
     expect(resolvePaneShell(undefined, [], undefined, false)).toBeUndefined();
     expect(resolvePaneShell("/bin/zsh", [], undefined, false)).toBeUndefined();
+  });
+});
+
+describe("shellSwitchPlan (REL2-01: switching never ends running work)", () => {
+  const report = (running: string[], unknown: string[] = [], idle = 0) => ({
+    sessions: running.length + unknown.length + idle,
+    running,
+    unknown,
+  });
+
+  it("switches an idle terminal, or one whose shell is already gone, in place", () => {
+    expect(shellSwitchPlan(report([], [], 1), true)).toBe("in-place");
+    expect(shellSwitchPlan(report([]), true)).toBe("in-place");
+  });
+
+  it("opens beside a terminal that runs a command or could not be checked", () => {
+    expect(shellSwitchPlan(report(["s1"]), true)).toBe("beside");
+    expect(shellSwitchPlan(report([], ["s1"]), true)).toBe("beside");
+  });
+
+  it("opens beside when the terminal changed while it was being checked", () => {
+    expect(shellSwitchPlan(report([], [], 1), false)).toBe("beside");
   });
 });

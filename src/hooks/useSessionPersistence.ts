@@ -41,6 +41,11 @@ interface SessionPersistenceOptions {
    * window shares the same storage and would overwrite the first one's layout.
    */
   enabled?: boolean;
+  /**
+   * False when this page took over its running tabs after a reload (REL2-04): what is saved is
+   * this very session, still open, so there is no previous one to offer. Saving goes on.
+   */
+  offerPrevious?: boolean;
 }
 
 /** Quiet time before a changed layout is written to storage. */
@@ -59,14 +64,16 @@ export function useSessionPersistence({
   activeTabId,
   autoRestoreSession,
   enabled = true,
+  offerPrevious = true,
 }: SessionPersistenceOptions) {
+  const offering = enabled && offerPrevious;
   // Which restored tab to bring to the front (read once, with the offered layout).
   const [pendingActive] = useState<number | null>(() =>
-    enabled ? loadPersistedActiveIndex() : null
+    offering ? loadPersistedActiveIndex() : null
   );
   // Tabs from the previous launch, offered once via banner (never auto-run).
   const [pendingRestore, setPendingRestore] = useState<PersistedTab[] | null>(() => {
-    if (!enabled) return null;
+    if (!offering) return null;
     const persisted = loadPersistedLayout();
     return persisted && persisted.length > 0 ? persisted : null;
   });
@@ -167,12 +174,17 @@ export function useSessionPersistence({
     return onIndividualWindowClose(() => {
       forgotten.current = true;
       forgetPersistedLayout();
+      // The close was refused (work at risk): the window stays, and so do its tabs.
+      return () => {
+        forgotten.current = false;
+        flushSave();
+      };
     });
-  }, [enabled]);
+  }, [enabled, flushSave]);
 
   // The windows of the previous session: saved ones whose label no live window has.
   useEffect(() => {
-    if (!enabled) return;
+    if (!offering) return;
     let cancelled = false;
     void liveTerminalWindowLabels().then((live) => {
       if (cancelled || !live) return;
@@ -182,7 +194,7 @@ export function useSessionPersistence({
     return () => {
       cancelled = true;
     };
-  }, [enabled]);
+  }, [offering]);
 
   useEffect(() => {
     if (!enabled || holdBackSave) return;

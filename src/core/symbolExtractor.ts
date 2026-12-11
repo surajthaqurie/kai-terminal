@@ -1,4 +1,5 @@
 import type { IndexedDependency, IndexedSymbol } from "./types";
+import { redactSecrets } from "./securityPolicy";
 
 /**
  * Deterministic, non-evaluating symbol and import extractor for TypeScript /
@@ -21,10 +22,16 @@ import type { IndexedDependency, IndexedSymbol } from "./types";
  *    ambiguities can still be mis-scanned. Malformed input never throws.
  *  - Lines longer than MAX_LINE_CHARS (minified bundles) are ignored.
  *
+ * Signatures are copied from the source text, so a string literal in a declaration would
+ * be stored in the index and returned by the MCP tools. Every signature therefore passes
+ * through the shared policy's `redactSecrets` BEFORE it is cut to length (a cut-off
+ * secret must still be recognised), and so do import specifiers (SEC2-03).
+ *
  * Bump EXTRACTOR_VERSION whenever the output for the same input changes; stored
  * indexes carrying an older value are re-extracted on the next refresh.
+ * (8: signatures and import specifiers carry no secret values.)
  */
-export const EXTRACTOR_VERSION = 7;
+export const EXTRACTOR_VERSION = 8;
 
 const MAX_LINE_CHARS = 2048;
 const MAX_SYMBOLS_PER_FILE = 5000;
@@ -478,9 +485,17 @@ class Source {
   }
 
   signature(from: number, to: number): string {
-    const raw = this.text.slice(from, to).replace(/\s+/g, " ").trim();
-    return raw.length > MAX_SIGNATURE_CHARS ? raw.slice(0, MAX_SIGNATURE_CHARS - 1) + "…" : raw;
+    return signatureText(this.text.slice(from, to), MAX_SIGNATURE_CHARS);
   }
+}
+
+/**
+ * A signature as stored: secret values redacted (on the raw text, so a private key or a
+ * multi-line literal is still whole), whitespace collapsed, then cut to `max` characters.
+ */
+function signatureText(raw: string, max: number): string {
+  const text = redactSecrets(raw).replace(/\s+/g, " ").trim();
+  return text.length > max ? text.slice(0, max - 1) + "…" : text;
 }
 
 /** Blank over-long lines (minified code) in the raw text before lexing. */
@@ -543,7 +558,8 @@ class Collector {
       at,
       dep: {
         sourceFile: this.relPath,
-        targetSpecifier: specifier,
+        // An import can name a URL with credentials (`https://user:token@host/mod.ts`).
+        targetSpecifier: redactSecrets(specifier),
         isExternal,
         importedSymbols: symbols,
         ...(reExportedNames && reExportedNames.length > 0 ? { reExportedNames } : {}),
@@ -2339,7 +2355,7 @@ function extractPython(content: string, relPath: string): Extraction {
           at: ll.start,
           nameAt: src.code.indexOf(name, ll.start),
           end: undefined,
-          signature: text.slice(0, MAX_SIGNATURE_CHARS),
+          signature: redactSecrets(text).slice(0, MAX_SIGNATURE_CHARS),
           exported,
           container,
         });
@@ -2379,7 +2395,7 @@ function extractPython(content: string, relPath: string): Extraction {
           at: ll.start,
           nameAt: ll.start,
           end: undefined,
-          signature: text.slice(0, 120),
+          signature: redactSecrets(text).slice(0, 120),
           exported: !name.startsWith("_"),
         });
         const sym = out.symbols[out.symbols.length - 1];

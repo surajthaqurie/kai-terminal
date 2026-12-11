@@ -15,6 +15,7 @@ import {
 } from "../services/paneLayout";
 import { createDefaultTab, deriveTabStatus, tabFromPersisted } from "../services/tabFactory";
 import { tabFromSeed } from "../services/tabHandoff";
+import { isReattachSeed } from "../services/reloadReattach";
 import type { TabSeed, WindowSeed } from "../services/terminalWindows";
 import { isRestoreSeed } from "../services/windowLayouts";
 import type { SessionStatus, SplitDirection, TerminalTab } from "../types/terminal";
@@ -51,16 +52,27 @@ export function useTabs({ effectiveShellPath, setLastError, initialSeed }: TabsO
   const initialTabsRef = useRef<TerminalTab[] | null>(null);
   const initialActiveRef = useRef(0);
   if (initialTabsRef.current === null) {
+    // After a page reload: the previous tabs, attached to their running shells (REL2-04).
+    const reattached = isReattachSeed(initialSeed)
+      ? initialSeed.reattach.tabs.filter((t) => t.panes.length > 0).map(tabFromSeed)
+      : [];
     const restored = isRestoreSeed(initialSeed)
       ? initialSeed.restore.tabs.map(tabFromPersisted)
       : [];
-    if (restored.length > 0) {
+    if (reattached.length > 0) {
+      initialTabsRef.current = reattached;
+      const index = isReattachSeed(initialSeed) ? initialSeed.reattach.activeIndex : 0;
+      initialActiveRef.current = index >= 0 && index < reattached.length ? index : 0;
+    } else if (restored.length > 0) {
       initialTabsRef.current = restored;
       const index = isRestoreSeed(initialSeed) ? initialSeed.restore.activeIndex : null;
       initialActiveRef.current = index !== null && index < restored.length ? index : 0;
     } else {
       initialTabsRef.current = [
-        initialSeed && !isRestoreSeed(initialSeed) && initialSeed.panes.length > 0
+        initialSeed &&
+        !isRestoreSeed(initialSeed) &&
+        !isReattachSeed(initialSeed) &&
+        initialSeed.panes.length > 0
           ? tabFromSeed(initialSeed)
           : createDefaultTab("Terminal 1"),
       ];

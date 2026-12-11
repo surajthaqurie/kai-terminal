@@ -68,6 +68,76 @@ impl TerminalEventEmitter for TestEventEmitter {
     }
 }
 
+/// The prompt marker Kai's shell integration draws (OSC 133;A, see `kai::pty::PromptState`).
+const PROMPT_MARKER: &str = "\x1b]133;A";
+
+/// How long a shell may go without printing anything before a wait gives up. Generous on
+/// purpose: these are progress-based waits (P2-11), so a slow, busy machine only makes them
+/// take longer; they fail only when nothing happens at all for this long.
+const STALL_LIMIT: Duration = Duration::from_secs(90);
+
+/// Waits until the shell whose output `text` returns is at its first prompt: the prompt marker
+/// has been drawn, or (a shell without Kai's integration, e.g. `sh`) it has printed a prompt
+/// character and then stopped printing for a moment. Replaces fixed start-up sleeps, which
+/// were too short on a busy machine.
+fn wait_for_shell_ready(text: impl Fn() -> String) {
+    let start = Instant::now();
+    let mut last_len = 0;
+    let mut last_change = Instant::now();
+    loop {
+        let now_text = text();
+        if now_text.contains(PROMPT_MARKER) {
+            return;
+        }
+        if now_text.len() != last_len {
+            last_len = now_text.len();
+            last_change = Instant::now();
+        } else if last_change.elapsed() >= Duration::from_millis(800)
+            && now_text.contains(['>', '$', '#', '%'])
+        {
+            return; // printed a prompt, then went quiet (the console set-up alone is not one)
+        }
+        assert!(
+            start.elapsed() < STALL_LIMIT,
+            "the shell printed no prompt within {STALL_LIMIT:?}: {now_text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Waits until `done()`; fails only when `progress()` (a byte count, a line count) has not
+/// changed for [`STALL_LIMIT`]. A flood on a loaded machine is slow, not stuck; a fixed overall
+/// deadline cannot tell the two apart.
+fn wait_while_progressing(what: &str, done: impl Fn() -> bool, progress: impl Fn() -> u64) {
+    let mut last = progress();
+    let mut last_change = Instant::now();
+    while !done() {
+        let now = progress();
+        if now != last {
+            last = now;
+            last_change = Instant::now();
+        }
+        assert!(
+            last_change.elapsed() < STALL_LIMIT,
+            "{what}: no progress for {STALL_LIMIT:?} (stuck at {last})"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Waits until `done()`, with a generous ceiling for something that has no progress to watch
+/// (a process exiting, a state change).
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < STALL_LIMIT,
+            "{what}: not within {STALL_LIMIT:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn default_test_shell() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
@@ -445,7 +515,7 @@ fn test_08_high_volume_output_and_memory() {
         )
         .expect("Failed to spawn PTY session");
 
-    std::thread::sleep(Duration::from_millis(500));
+    wait_for_shell_ready(|| emitter.get_text());
 
     // Generate high-volume loop output (500 iterations yielding ~25 KB output)
     #[cfg(not(target_os = "windows"))]
@@ -456,9 +526,12 @@ fn test_08_high_volume_output_and_memory() {
 
     manager.write_to_pty(&session.id, high_vol_cmd).unwrap();
 
-    assert!(
-        emitter.wait_for_output("HIGH_VOL_LINE_500_", 20),
-        "High-volume terminal output (500 lines) must be streamed completely without loss or memory crashes"
+    // High-volume terminal output (500 lines) must be streamed completely without loss or
+    // memory crashes. Progress-based: a busy machine is slower, not a failure (P2-11).
+    wait_while_progressing(
+        "500 lines of output",
+        || emitter.get_text().contains("HIGH_VOL_LINE_500_"),
+        || emitter.get_text().len() as u64,
     );
 
     manager.close_pty(&session.id).unwrap();
@@ -743,7 +816,12 @@ fn home_agy_candidate() -> Option<String> {
     p.exists().then(|| p.to_string_lossy().to_string())
 }
 
+/// Needs a real AI CLI (agy, claude, gemini or codex) on PATH, which no CI runner has, so it
+/// is ignored by default and reported as ignored (CI2-06: it used to print a NOTE and pass).
+/// Run it where one is installed: `cargo test --no-default-features --test
+/// pty_integration_tests -- --ignored test_13`. Discovery itself runs everywhere (test_13a).
 #[test]
+#[ignore = "needs a real AI CLI on PATH (agy, claude, gemini, codex); run with --ignored"]
 fn test_13_real_ai_cli_compatibility() {
     let mut found_cli_path = home_agy_candidate();
     if found_cli_path.is_none() {
@@ -755,15 +833,11 @@ fn test_13_real_ai_cli_compatibility() {
         }
     }
 
-    if found_cli_path.is_none() {
-        // Log clear diagnostic fallback when no AI CLI binary is pre-installed on host
-        eprintln!(
-            "NOTE: No real AI CLI binary found on PATH or at $HOME/.local/bin/agy on this runner host. AI CLI integration test reported as skipped/supported target."
-        );
-        return;
-    }
-
-    let cli_path = found_cli_path.unwrap();
+    // Asked for explicitly (it is #[ignore]d): a missing CLI is a failure, not a pass.
+    let cli_path = found_cli_path.expect(
+        "test prerequisite missing: no AI CLI (agy, claude, gemini, codex) on PATH or at \
+         $HOME/.local/bin/agy",
+    );
     println!(
         "Testing real AI CLI compatibility with binary at: {}",
         cli_path
@@ -1036,9 +1110,9 @@ fn test_15b_close_all_kills_every_shell_process() {
 }
 
 // ---------------------------------------------------------------------------
-// 16. WSL shell round trip (opt-in: set KAI_TEST_WSL=1 on a Windows host that
-// has a WSL distribution; the `wsl` job in ci.yml does). Everywhere else it
-// prints a NOTE and passes, the same way test_13 does without an AI CLI.
+// 16. WSL shell round trip (Windows with a WSL distribution only). Ignored by
+// default and reported as ignored; the `wsl` job in ci.yml runs it with
+// `--ignored` (CI2-06: it used to print a NOTE and pass everywhere else).
 //
 // Before opening a PTY the test runs a bounded, stdin-less `wsl.exe -e true`
 // probe: an uninitialised distribution (first-run "create a default Unix user"
@@ -1172,91 +1246,82 @@ fn run_wsl_probe(args: &[&str], timeout: Duration) -> Result<(Option<i32>, Strin
     }
 }
 
+#[cfg(target_os = "windows")]
 #[test]
+#[ignore = "needs a WSL distribution (the ci.yml `wsl` job); run with --ignored test_16"]
 fn test_16_wsl_shell_round_trip() {
-    if std::env::var("KAI_TEST_WSL").as_deref() != Ok("1") {
-        println!("NOTE: KAI_TEST_WSL!=1, skipping the WSL shell round trip");
-        return;
+    match run_wsl_probe(&["-e", "true"], Duration::from_secs(120)) {
+        Ok((Some(0), _)) => {}
+        Ok((code, text)) => panic!(
+            "WSL preflight `wsl.exe -e true` failed (exit {code:?}): {}. Output: {}",
+            wsl_diagnosis(&text).unwrap_or("cause not recognised, see output"),
+            text.trim()
+        ),
+        Err(msg) => panic!(
+            "WSL preflight failed: {} ({})",
+            msg,
+            wsl_diagnosis(&msg).unwrap_or("cause not recognised")
+        ),
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        println!("NOTE: WSL only exists on Windows, skipping the WSL shell round trip");
-    }
-    #[cfg(target_os = "windows")]
-    {
-        match run_wsl_probe(&["-e", "true"], Duration::from_secs(120)) {
-            Ok((Some(0), _)) => {}
-            Ok((code, text)) => panic!(
-                "WSL preflight `wsl.exe -e true` failed (exit {code:?}): {}. Output: {}",
-                wsl_diagnosis(&text).unwrap_or("cause not recognised, see output"),
-                text.trim()
-            ),
-            Err(msg) => panic!(
-                "WSL preflight failed: {} ({})",
-                msg,
-                wsl_diagnosis(&msg).unwrap_or("cause not recognised")
-            ),
+
+    let manager = PtyManager::new();
+    let (emitter, _, _) = TestEventEmitter::new();
+    let session = manager
+        .create_pty(
+            Arc::new(emitter.clone()),
+            PtyCreateOptions {
+                shell_path: Some("wsl.exe".to_string()),
+                args: None,
+                cwd: None,
+                cols: 80,
+                rows: 24,
+                env: None,
+            },
+        )
+        .expect("wsl.exe must start under ConPTY");
+
+    // The typed line contains `$(grep ...)`, never the literal marker, so
+    // `KAI_WSL_1` can only come from the Linux side evaluating it:
+    // /proc/version of a WSL kernel mentions "microsoft".
+    manager
+        .write_to_pty(
+            &session.id,
+            "echo KAI_WSL_$(grep -ci microsoft /proc/version)\n",
+        )
+        .unwrap();
+    // Poll in 1 s steps so a first-run prompt (which only appears on a
+    // console, never through the pipe preflight above) fails within a
+    // second of showing up instead of after the full wait.
+    let mut seen = false;
+    for _ in 0..60 {
+        if emitter.wait_for_output("KAI_WSL_1", 1) {
+            seen = true;
+            break;
         }
-
-        let manager = PtyManager::new();
-        let (emitter, _, _) = TestEventEmitter::new();
-        let session = manager
-            .create_pty(
-                Arc::new(emitter.clone()),
-                PtyCreateOptions {
-                    shell_path: Some("wsl.exe".to_string()),
-                    args: None,
-                    cwd: None,
-                    cols: 80,
-                    rows: 24,
-                    env: None,
-                },
-            )
-            .expect("wsl.exe must start under ConPTY");
-
-        // The typed line contains `$(grep ...)`, never the literal marker, so
-        // `KAI_WSL_1` can only come from the Linux side evaluating it:
-        // /proc/version of a WSL kernel mentions "microsoft".
-        manager
-            .write_to_pty(
-                &session.id,
-                "echo KAI_WSL_$(grep -ci microsoft /proc/version)\n",
-            )
-            .unwrap();
-        // Poll in 1 s steps so a first-run prompt (which only appears on a
-        // console, never through the pipe preflight above) fails within a
-        // second of showing up instead of after the full wait.
-        let mut seen = false;
-        for _ in 0..60 {
-            if emitter.wait_for_output("KAI_WSL_1", 1) {
-                seen = true;
-                break;
-            }
-            if wsl_diagnosis(&emitter.get_text()).is_some() {
-                break;
-            }
+        if wsl_diagnosis(&emitter.get_text()).is_some() {
+            break;
         }
-        assert!(
-            seen,
-            "A WSL shell must evaluate commands inside the Linux kernel ({}). Output: {}",
-            wsl_diagnosis(&emitter.get_text()).unwrap_or("cause not recognised"),
-            emitter.get_text()
-        );
-
-        // KAI_TERMINAL must cross into the Linux shell (via WSLENV), or
-        // `kai <agent>` refuses to run there. As above, the typed line holds
-        // `${KAI_TERMINAL:-unset}`, never the `KAI_ENV_1` marker itself.
-        manager
-            .write_to_pty(&session.id, "echo KAI_ENV_${KAI_TERMINAL:-unset}\n")
-            .unwrap();
-        assert!(
-            emitter.wait_for_output("KAI_ENV_1", 30),
-            "KAI_TERMINAL must reach the WSL shell through WSLENV. Output: {}",
-            emitter.get_text()
-        );
-
-        manager.close_pty(&session.id).unwrap();
     }
+    assert!(
+        seen,
+        "A WSL shell must evaluate commands inside the Linux kernel ({}). Output: {}",
+        wsl_diagnosis(&emitter.get_text()).unwrap_or("cause not recognised"),
+        emitter.get_text()
+    );
+
+    // KAI_TERMINAL must cross into the Linux shell (via WSLENV), or
+    // `kai <agent>` refuses to run there. As above, the typed line holds
+    // `${KAI_TERMINAL:-unset}`, never the `KAI_ENV_1` marker itself.
+    manager
+        .write_to_pty(&session.id, "echo KAI_ENV_${KAI_TERMINAL:-unset}\n")
+        .unwrap();
+    assert!(
+        emitter.wait_for_output("KAI_ENV_1", 30),
+        "KAI_TERMINAL must reach the WSL shell through WSLENV. Output: {}",
+        emitter.get_text()
+    );
+
+    manager.close_pty(&session.id).unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -1374,7 +1439,7 @@ fn test_18_busy_sessions_reports_running_commands_only() {
     let ids = vec![session.id.clone(), "no-such-session".to_string()];
 
     // Let the prompt settle: an idle shell is not "running something".
-    std::thread::sleep(Duration::from_millis(1500));
+    wait_for_shell_ready(|| emitter.get_text());
     assert!(
         manager.busy_sessions(&ids).is_empty(),
         "an idle shell prompt must not be reported as busy"
@@ -1463,6 +1528,13 @@ struct FlowSession {
     peak_in_flight: Arc<Mutex<u64>>,
 }
 
+impl FlowSession {
+    /// Waits for the shell's first prompt (see [`wait_for_shell_ready`]).
+    fn wait_ready(&self) {
+        wait_for_shell_ready(|| self.text.lock().unwrap().clone());
+    }
+}
+
 /// Starts a shell whose output goes to a simulated frontend. With `ack_delay`, the
 /// frontend takes that long per chunk to hand it to the emulator and then
 /// acknowledges it; with `None` it never acknowledges (a stalled consumer).
@@ -1534,7 +1606,7 @@ fn test_19_flood_is_delivered_byte_exact_in_order_with_bounded_in_flight() {
     let manager = Arc::new(PtyManager::new());
     // A consumer far slower than the shell (~1.6 MB/s): without flow control the bytes in flight would pile up.
     let s = start_flow_session(&manager, Some(Duration::from_millis(40)));
-    std::thread::sleep(Duration::from_millis(1200));
+    s.wait_ready();
 
     const LINES: usize = 30_000; // ~2.4 MB: more than twice the 1 MiB high-water mark
     let file = write_numbered_file("exact", LINES);
@@ -1542,11 +1614,12 @@ fn test_19_flood_is_delivered_byte_exact_in_order_with_bounded_in_flight() {
         .write_to_pty(&s.info.id, &cat_command(&file))
         .expect("write");
 
-    let deadline = Instant::now() + Duration::from_secs(120);
     let last = format!("L{LINES:07}");
-    while Instant::now() < deadline && !s.text.lock().unwrap().contains(&last) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_while_progressing(
+        "the flood",
+        || s.text.lock().unwrap().contains(&last),
+        || s.bytes.load(Ordering::SeqCst),
+    );
     let got = s.text.lock().unwrap().clone();
     assert!(got.contains(&last), "the last line never arrived");
 
@@ -1574,16 +1647,24 @@ fn test_20_stalled_consumer_stops_the_producer_and_close_returns_promptly() {
     let manager = Arc::new(PtyManager::new());
     // A consumer that never acknowledges anything.
     let s = start_flow_session(&manager, None);
-    std::thread::sleep(Duration::from_millis(1200));
+    s.wait_ready();
 
     let file = write_numbered_file("stall", 250_000); // ~20 MB, far above the mark
     manager
         .write_to_pty(&s.info.id, &cat_command(&file))
         .expect("write");
 
-    // The shell is held at the bound instead of being drained into memory.
-    std::thread::sleep(Duration::from_secs(4));
+    // The shell is held at the bound instead of being drained into memory. Wait for the output
+    // to reach it (however slowly the machine produces it), then check that it stays there:
+    // it used to sleep 4 s and compare, which failed on a busy machine still ramping up.
+    wait_while_progressing(
+        "output reaching the high-water mark",
+        || manager.output_in_flight(&s.info.id).unwrap_or(0) >= kai::pty::FLOW_HIGH_WATER_BYTES,
+        || s.bytes.load(Ordering::SeqCst),
+    );
     let settled = s.bytes.load(Ordering::SeqCst);
+    // Long enough for more output to show if it were still flowing; far below the 30 s after
+    // which a session with no acknowledgement at all is given its credit back.
     std::thread::sleep(Duration::from_secs(2));
     let later = s.bytes.load(Ordering::SeqCst);
     let ceiling = kai::pty::FLOW_HIGH_WATER_BYTES + 512 * 1024;
@@ -1634,7 +1715,7 @@ fn test_20_stalled_consumer_stops_the_producer_and_close_returns_promptly() {
 fn test_21_a_session_that_ends_while_paused_still_reports_its_exit() {
     let manager = Arc::new(PtyManager::new());
     let s = start_flow_session(&manager, None);
-    std::thread::sleep(Duration::from_millis(1200));
+    s.wait_ready();
 
     let file = write_numbered_file("exit", 120_000);
     #[cfg(target_os = "windows")]
@@ -1644,17 +1725,25 @@ fn test_21_a_session_that_ends_while_paused_still_reports_its_exit() {
     manager.write_to_pty(&s.info.id, &command).expect("write");
 
     // The consumer never acknowledges; the shell is blocked mid-output and so cannot exit.
-    std::thread::sleep(Duration::from_secs(3));
+    // (Waits for the output to reach the bound rather than a fixed 3 s, P2-11.)
+    wait_while_progressing(
+        "output reaching the high-water mark",
+        || manager.output_in_flight(&s.info.id).unwrap_or(0) >= kai::pty::FLOW_HIGH_WATER_BYTES,
+        || s.bytes.load(Ordering::SeqCst),
+    );
     assert!(s.bytes.load(Ordering::SeqCst) > 0);
     assert!(!s.exited.load(Ordering::SeqCst), "it is blocked on output");
 
     // The consumer comes back and acknowledges everything it was sent.
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while Instant::now() < deadline && !s.exited.load(Ordering::SeqCst) {
-        let in_flight = manager.output_in_flight(&s.info.id).unwrap_or(0);
-        manager.ack_output(&s.info.id, in_flight);
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_while_progressing(
+        "the shell finishing once acknowledged",
+        || {
+            let in_flight = manager.output_in_flight(&s.info.id).unwrap_or(0);
+            manager.ack_output(&s.info.id, in_flight);
+            s.exited.load(Ordering::SeqCst)
+        },
+        || s.bytes.load(Ordering::SeqCst),
+    );
     assert!(
         s.exited.load(Ordering::SeqCst),
         "after the consumer resumed, the shell finished and its exit was reported"
@@ -1857,46 +1946,68 @@ fn test_23c_close_ends_a_shell_that_ignores_sighup() {
 }
 
 // ---------------------------------------------------------------------------
-// 24. Throughput floor with a prompt consumer (CI-06)
+// 24. A prompt consumer receives a whole flood (CI-06), and its throughput (perf tier)
 // ---------------------------------------------------------------------------
 // Flow control must hold a flooding program back from a SLOW reader, never throttle a prompt one.
-// Measured on the development machine (Windows, ConPTY) a prompt consumer receives about 1.3 MB/s
-// of `type`/`cat` output. The floor is a fifth of that: loose enough for a loaded CI runner, tight
-// enough to catch flow control, batching or the output path becoming an order of magnitude slower.
-#[test]
-fn test_24_a_prompt_consumer_keeps_up_with_a_flood() {
-    const FLOOR_BYTES_PER_SEC: f64 = 260_000.0;
+// The functional test checks every line arrives through flow control with a prompt consumer. The
+// throughput floor is a wall-clock number, so it lives in the perf tier (CI2-07): under machine
+// load it failed while nothing was functionally wrong.
+
+/// Floods a prompt consumer with ~2.4 MB of numbered lines; returns (completed, bytes/s, elapsed).
+fn flood_prompt_consumer(tag: &str) -> (bool, f64, Duration) {
     let manager = Arc::new(PtyManager::new());
     let s = start_flow_session(&manager, Some(Duration::ZERO));
-    std::thread::sleep(Duration::from_millis(1200));
+    s.wait_ready();
 
     const LINES: usize = 30_000; // ~2.4 MB
-    let file = write_numbered_file("floor", LINES);
+    let file = write_numbered_file(tag, LINES);
     let started = Instant::now();
     manager
         .write_to_pty(&s.info.id, &cat_command(&file))
         .expect("write");
 
     let last = format!("L{LINES:07}");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < deadline && !s.text.lock().unwrap().contains(&last) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let elapsed = started.elapsed();
-    let received = s.bytes.load(Ordering::SeqCst) as f64;
-    assert!(
-        s.text.lock().unwrap().contains(&last),
-        "the flood never completed"
+    // Functional bound only: a stalled flow-control loop stops making progress at all.
+    wait_while_progressing(
+        "the flood",
+        || s.text.lock().unwrap().contains(&last),
+        || s.bytes.load(Ordering::SeqCst),
     );
-    let rate = received / elapsed.as_secs_f64();
-    println!("flood throughput with a prompt consumer: {rate:.0} bytes/s over {elapsed:?}");
+    let elapsed = started.elapsed();
+    let completed = s.text.lock().unwrap().contains(&last);
+    let rate = s.bytes.load(Ordering::SeqCst) as f64 / elapsed.as_secs_f64();
+    manager.close_pty(&s.info.id).unwrap();
+    let _ = std::fs::remove_file(file);
+    (completed, rate, elapsed)
+}
+
+#[test]
+fn test_24_a_prompt_consumer_receives_a_whole_flood() {
+    let (completed, rate, elapsed) = flood_prompt_consumer("flood");
+    println!(
+        "flood with a prompt consumer: {rate:.0} bytes/s over {elapsed:?} (not asserted here)"
+    );
+    assert!(completed, "the flood never completed");
+}
+
+/// Perf tier. Measured on the development machine (Windows 11, ConPTY): about 1.3 MB/s. The
+/// floor is a fifth of that: it catches flow control, batching or the output path becoming an
+/// order of magnitude slower, not noise. Run with `npm run test:perf` (docs/TESTING.md).
+#[test]
+#[ignore = "perf tier: wall-clock threshold; run with npm run test:perf"]
+fn perf_pty_prompt_consumer_flood_throughput() {
+    const FLOOR_BYTES_PER_SEC: f64 = 260_000.0;
+    let (completed, rate, elapsed) = flood_prompt_consumer("floor");
+    assert!(completed, "the flood never completed");
+    println!(
+        "perf: flood throughput with a prompt consumer: {rate:.0} bytes/s over {elapsed:?} \
+         (floor {FLOOR_BYTES_PER_SEC:.0})"
+    );
     assert!(
         rate >= FLOOR_BYTES_PER_SEC,
         "throughput fell to {rate:.0} bytes/s (floor {FLOOR_BYTES_PER_SEC:.0}); \
          the output path or flow control has become much slower"
     );
-    manager.close_pty(&s.info.id).unwrap();
-    let _ = std::fs::remove_file(file);
 }
 
 // ---------------------------------------------------------------------------
@@ -1956,17 +2067,12 @@ fn test_25_powershell_round_trip_and_resize() {
 }
 
 // ---------------------------------------------------------------------------
-// 26. Keystroke-to-echo latency (CI-06: what a terminal is judged on had no gate)
+// 26. Every keystroke echoes (functional), and echo latency stays interactive (perf tier)
 // ---------------------------------------------------------------------------
-#[test]
-fn test_26_keystroke_echo_latency_stays_interactive() {
-    // Measured on a Windows desktop: median 8 ms, worst 20 ms. The limits are far above that
-    // because CI runners (virtualized, antivirus-hooked) have not been measured yet: they catch a
-    // real regression (a stalled reader, a batching delay on the output path), not noise.
-    // Tighten them once CI numbers exist (the println below reports them).
-    const MEDIAN_LIMIT: Duration = Duration::from_millis(150);
-    const WORST_LIMIT: Duration = Duration::from_millis(1500);
 
+/// Types 25 tokens one keystroke run at a time; returns each one's echo time, sorted.
+/// Panics if a token never echoes within 5 s (that is a functional failure, not a slow one).
+fn keystroke_echo_samples() -> Vec<Duration> {
     let manager = PtyManager::new();
     let (emitter, _, _) = TestEventEmitter::new();
     let session = manager
@@ -2012,11 +2118,36 @@ fn test_26_keystroke_echo_latency_stays_interactive() {
         manager.write_to_pty(&session.id, newline).unwrap();
         std::thread::sleep(Duration::from_millis(40));
     }
+    manager.close_pty(&session.id).unwrap();
     samples.sort();
+    samples
+}
+
+#[test]
+fn test_26_every_keystroke_echoes() {
+    let samples = keystroke_echo_samples();
+    assert_eq!(samples.len(), 25);
+    println!(
+        "keystroke echo latency: median {:?}, worst {:?} (not asserted here)",
+        samples[samples.len() / 2],
+        samples[samples.len() - 1]
+    );
+}
+
+/// Perf tier (CI-06 / CI2-07). Measured on a Windows desktop: median 8 ms, worst 20 ms. The
+/// limits are far above that: they catch a stalled reader or a batching delay on the output
+/// path, not noise. Run with `npm run test:perf` (docs/TESTING.md).
+#[test]
+#[ignore = "perf tier: wall-clock threshold; run with npm run test:perf"]
+fn perf_pty_keystroke_echo_latency() {
+    const MEDIAN_LIMIT: Duration = Duration::from_millis(150);
+    const WORST_LIMIT: Duration = Duration::from_millis(1500);
+    let samples = keystroke_echo_samples();
     let median = samples[samples.len() / 2];
     let worst = *samples.last().unwrap();
     println!(
-        "keystroke echo latency: median {median:?}, worst {worst:?} over {} keystroke runs",
+        "perf: keystroke echo latency: median {median:?} (limit {MEDIAN_LIMIT:?}), worst {worst:?} \
+         (limit {WORST_LIMIT:?}) over {} keystroke runs",
         samples.len()
     );
     assert!(
@@ -2027,5 +2158,559 @@ fn test_26_keystroke_echo_latency_stays_interactive() {
         worst <= WORST_LIMIT,
         "worst echo latency {worst:?} is over {WORST_LIMIT:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Running-work protection (REL2-01/02/03): what a real shell is doing, as the
+// policy sees it. An idle prompt is idle, a command is running work, and a
+// closed session is gone (nothing left to protect).
+// ---------------------------------------------------------------------------
+#[test]
+fn test_running_work_report_follows_a_real_command() {
+    use kai::running_work::WorkReport;
+
+    let manager = PtyManager::new();
+    let (emitter, _, _) = TestEventEmitter::new();
+    let session = manager
+        .create_pty(
+            Arc::new(emitter.clone()),
+            PtyCreateOptions {
+                shell_path: default_test_shell(),
+                args: None,
+                cwd: None,
+                cols: 80,
+                rows: 24,
+                env: None,
+            },
+        )
+        .expect("Failed to spawn PTY session");
+    let ids = vec![session.id.clone()];
+    let wait_for = |what: &str, ok: &dyn Fn(&WorkReport) -> bool, secs: u64| {
+        let start = Instant::now();
+        loop {
+            let report = manager.work_report(Some(&ids));
+            if ok(&report) {
+                return report;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(secs),
+                "never became {what}: last report {report:?}; output: {}",
+                emitter.get_text()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    // At its prompt the shell is idle: nothing to protect, and never "unknown".
+    wait_for_shell_ready(|| emitter.get_text());
+    let idle = wait_for("idle", &|r| r.sessions == 1 && !r.at_risk(), 90);
+    assert!(idle.unknown.is_empty());
+
+    #[cfg(not(target_os = "windows"))]
+    let long_cmd = "sleep 3\n";
+    #[cfg(target_os = "windows")]
+    let long_cmd = "ping -n 4 127.0.0.1 >nul\r\n";
+    manager.write_to_pty(&session.id, long_cmd).unwrap();
+
+    // While the command runs, the session is running work, in the full report too.
+    wait_for("running", &|r| r.running == ids, 10);
+    assert!(manager.work_report(None).running.contains(&session.id));
+
+    // When it finishes, the session is idle again (state is re-evaluated, not cached).
+    wait_for("idle again", &|r| r.sessions == 1 && !r.at_risk(), 20);
+
+    // A closed session cannot lose any work.
     manager.close_pty(&session.id).unwrap();
+    assert_eq!(manager.work_report(Some(&ids)), WorkReport::default());
+}
+
+// ---------------------------------------------------------------------------
+// Running-work protection, R1: work the shell does in its own process. No child process
+// shows it (a cmd built-in loop, a PowerShell cmdlet, everything inside `wsl.exe`), so the
+// prompt markers Kai's shell integration draws decide: a command submitted after the last
+// prompt is running until the next prompt appears.
+// ---------------------------------------------------------------------------
+
+/// Spawns `shell` (`args`, `env`) and waits for its first prompt.
+fn spawn_shell(
+    manager: &PtyManager,
+    shell: &str,
+    args: Option<Vec<String>>,
+    env: Option<HashMap<String, String>>,
+) -> (kai::pty::PtySessionInfo, TestEventEmitter) {
+    let (emitter, _, _) = TestEventEmitter::new();
+    let info = manager
+        .create_pty(
+            Arc::new(emitter.clone()),
+            PtyCreateOptions {
+                shell_path: Some(shell.to_string()),
+                args,
+                cwd: None,
+                cols: 120,
+                rows: 30,
+                env,
+            },
+        )
+        .unwrap_or_else(|e| panic!("could not start {shell}: {e:?}"));
+    (info, emitter)
+}
+
+/// Waits for the prompt marker itself (a shell that is expected to have Kai's integration).
+fn wait_for_marker(emitter: &TestEventEmitter) {
+    wait_while_progressing(
+        "the first prompt marker",
+        || emitter.get_text().contains(PROMPT_MARKER),
+        || emitter.get_text().len() as u64,
+    );
+}
+
+/// Runs `command` (which prints `start` before its in-process work and `done` after it) and
+/// checks that the session is running work the whole time in between, then idle again.
+/// `start` and `done` must not appear in the echo of the typed command itself.
+fn assert_running_until_done(
+    manager: &PtyManager,
+    emitter: &TestEventEmitter,
+    id: &str,
+    command: &str,
+    start: &str,
+    done: &str,
+) {
+    let ids = vec![id.to_string()];
+    let report = || manager.work_report(Some(&ids));
+    wait_until("idle at the prompt", || {
+        let r = report();
+        r.sessions == 1 && !r.at_risk()
+    });
+    manager.write_to_pty(id, command).unwrap();
+    wait_while_progressing(
+        "the command starting",
+        || emitter.get_text().contains(start),
+        || emitter.get_text().len() as u64,
+    );
+    // From here until `done`, the shell is busy in its own process: no child to see.
+    let mut seen_running = 0;
+    while !emitter.get_text().contains(done) {
+        let r = report();
+        if emitter.get_text().contains(done) {
+            break; // finished between the two reads
+        }
+        assert_eq!(
+            r.running,
+            ids,
+            "in-process work must be running work, got {r:?}; output: {:?}",
+            emitter.get_text()
+        );
+        seen_running += 1;
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        seen_running > 0,
+        "the command finished before it could be checked; make it longer"
+    );
+    // Back at the prompt: idle again (the next prompt marker ends it).
+    wait_until("idle after the command", || {
+        let r = report();
+        r.sessions == 1 && !r.at_risk()
+    });
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn test_running_work_sees_cmd_builtins_and_children() {
+    let manager = PtyManager::new();
+    let shell = default_test_shell().unwrap();
+    let (session, emitter) = spawn_shell(&manager, &shell, None, None);
+    wait_for_marker(&emitter);
+    // A built-in loop runs inside cmd.exe itself; its last round prints the end word. `^`
+    // keeps the words whole in the output only, not in cmd's echo of the typed line.
+    assert_running_until_done(
+        &manager,
+        &emitter,
+        &session.id,
+        "echo R1_^START & for /l %i in (1,1,400000) do @if %i==400000 echo R1_^DONE\r\n",
+        "R1_START",
+        "R1_DONE",
+    );
+    // A child process (`ping`) is running work too, then idle again.
+    assert_running_until_done(
+        &manager,
+        &emitter,
+        &session.id,
+        "echo R1_^PING & ping -n 4 127.0.0.1 >nul & echo R1_^PONG\r\n",
+        "R1_PING",
+        "R1_PONG",
+    );
+    manager.close_pty(&session.id).unwrap();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn test_running_work_sees_powershell_cmdlets() {
+    // Windows PowerShell 5.1 is part of every supported Windows; a machine without it is a
+    // broken test machine, not a reason to pass.
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let powershell = format!("{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    assert!(
+        Path::new(&powershell).is_file(),
+        "test prerequisite missing: {powershell}"
+    );
+    let manager = PtyManager::new();
+    let (session, emitter) = spawn_shell(&manager, &powershell, Some(vec!["-NoLogo".into()]), None);
+    wait_for_marker(&emitter);
+    // `Start-Sleep` is a cmdlet: it runs inside powershell.exe, with no child process.
+    assert_running_until_done(
+        &manager,
+        &emitter,
+        &session.id,
+        "Write-Output ('R1_' + 'SLEEPING'); Start-Sleep -Seconds 5; Write-Output ('R1_' + 'AWAKE')\r",
+        "R1_SLEEPING",
+        "R1_AWAKE",
+    );
+    manager.close_pty(&session.id).unwrap();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn test_a_windows_shell_without_prompt_markers_is_unknown_never_idle() {
+    // A caller-supplied PROMPT replaces Kai's integration (the same as a shell Kai cannot
+    // instrument): no markers ever appear. The process check would call it idle, but it cannot
+    // see in-process work, so the state is unknown, protected like running work.
+    let manager = PtyManager::new();
+    let shell = default_test_shell().unwrap();
+    let env = HashMap::from([("PROMPT".to_string(), "$P$G".to_string())]);
+    let (session, emitter) = spawn_shell(&manager, &shell, None, Some(env));
+    wait_for_shell_ready(|| emitter.get_text());
+    assert!(
+        !emitter.get_text().contains(PROMPT_MARKER),
+        "this shell must have no integration"
+    );
+    let ids = vec![session.id.clone()];
+    let report = manager.work_report(Some(&ids));
+    assert_eq!(report.unknown, ids, "no markers: unknown, got {report:?}");
+    assert!(report.running.is_empty());
+    manager.close_pty(&session.id).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn test_running_work_sees_a_bash_builtin_loop() {
+    // `--norc`: the user's own rc file cannot replace Kai's PROMPT_COMMAND in this test.
+    assert!(
+        Path::new("/bin/bash").is_file(),
+        "test prerequisite missing: /bin/bash"
+    );
+    let manager = PtyManager::new();
+    let (session, emitter) = spawn_shell(
+        &manager,
+        "/bin/bash",
+        Some(vec!["--norc".into(), "--noprofile".into()]),
+        None,
+    );
+    wait_for_marker(&emitter);
+    // A loop of builtins keeps bash itself in the foreground: the foreground check alone
+    // says idle.
+    assert_running_until_done(
+        &manager,
+        &emitter,
+        &session.id,
+        "echo R1_''START; i=0; while [ $i -lt 2000000 ]; do i=$((i+1)); done; echo R1_''DONE\n",
+        "R1_START",
+        "R1_DONE",
+    );
+    manager.close_pty(&session.id).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Webview reload (REL2-04): a window's page reloading never ends its terminals.
+// The backend detaches the window's sessions (output held, nothing emitted to the
+// page that is gone), the new page takes them exactly once and attaches to each
+// with `handoff_finish`, and sessions nobody attaches to still end with their
+// window or the app.
+// ---------------------------------------------------------------------------
+
+fn spawn_in(manager: &PtyManager, owner: &str) -> (kai::pty::PtySessionInfo, TestEventEmitter) {
+    let (emitter, _, _) = TestEventEmitter::new();
+    let info = manager
+        .create_pty(
+            Arc::new(emitter.clone()),
+            PtyCreateOptions {
+                shell_path: default_test_shell(),
+                args: None,
+                cwd: None,
+                cols: 100,
+                rows: 30,
+                env: None,
+            },
+        )
+        .expect("spawn session");
+    manager.set_owner(&info.id, owner);
+    (info, emitter)
+}
+
+fn line(cmd: &str) -> String {
+    #[cfg(target_os = "windows")]
+    return format!("{cmd}\r\n");
+    #[cfg(not(target_os = "windows"))]
+    return format!("{cmd}\n");
+}
+
+/// Collects what a detached session prints until `marker` shows up: each peek releases the
+/// hold and starts it again at once (`handoff_begin` holds from that moment on).
+fn collect_held_until(manager: &PtyManager, id: &str, marker: &str, secs: u64) -> String {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut seen = String::new();
+    while Instant::now() < deadline && !seen.contains(marker) {
+        std::thread::sleep(Duration::from_millis(300));
+        seen.push_str(&manager.handoff_finish(id).data.concat());
+        let _ = manager.handoff_begin(&[id.to_string()]);
+    }
+    seen
+}
+
+#[test]
+fn test_27_reload_with_an_idle_terminal_keeps_and_reattaches_it() {
+    let manager = PtyManager::new();
+    let (info, emitter) = spawn_in(&manager, "main");
+    wait_for_shell_ready(|| emitter.get_text()); // its prompt reaches the old page
+
+    assert_eq!(manager.detach_for_reload("main"), 1);
+    assert_eq!(manager.detached_count("main"), 1);
+    assert_eq!(manager.list_sessions().len(), 1, "the shell keeps running");
+
+    let before = emitter.get_text();
+    manager
+        .write_to_pty(&info.id, &line("echo RELOAD_IDLE_MARK_27"))
+        .unwrap();
+    // The command has run once the shell is back at its prompt. Prompt markers are seen while
+    // the output is held, so that is visible without releasing anything; a shell without
+    // Kai's integration gets a fixed pause instead.
+    if before.contains(PROMPT_MARKER) {
+        let ids = vec![info.id.clone()];
+        wait_until("the echo finishing", || {
+            !manager.work_report(Some(&ids)).at_risk()
+        });
+    } else {
+        std::thread::sleep(Duration::from_millis(2000));
+    }
+    assert_eq!(
+        emitter.get_text(),
+        before,
+        "nothing is sent to a page that is gone"
+    );
+
+    let taken = manager.take_detached("main");
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].id, info.id);
+    assert_eq!((taken[0].cols, taken[0].rows), (100, 30));
+    assert!(
+        manager.take_detached("main").is_empty(),
+        "handed over exactly once (a duplicate mount gets nothing)"
+    );
+
+    let seen = collect_held_until(&manager, &info.id, "RELOAD_IDLE_MARK_27", 90);
+    assert!(
+        seen.contains("RELOAD_IDLE_MARK_27"),
+        "output produced during the reload is handed to the new page"
+    );
+    let released = manager.handoff_finish(&info.id);
+    assert!(!released.exited);
+
+    // Live again for the new page.
+    manager
+        .write_to_pty(&info.id, &line("echo RELOAD_LIVE_MARK_27"))
+        .unwrap();
+    assert!(emitter.wait_for_output("RELOAD_LIVE_MARK_27", 15));
+    manager.close_pty(&info.id).unwrap();
+}
+
+#[test]
+fn test_28_reload_with_a_running_process_keeps_it_running_and_protected() {
+    let manager = PtyManager::new();
+    let (info, emitter) = spawn_in(&manager, "main");
+    wait_for_shell_ready(|| emitter.get_text());
+    #[cfg(not(target_os = "windows"))]
+    let long_cmd = "sleep 4; echo RUNNING_DONE_28";
+    #[cfg(target_os = "windows")]
+    let long_cmd = "ping -n 5 127.0.0.1 >nul & echo RUNNING_DONE_28";
+    manager.write_to_pty(&info.id, &line(long_cmd)).unwrap();
+    let ids = vec![info.id.clone()];
+    let start = Instant::now();
+    while manager.work_report(Some(&ids)).running != ids {
+        assert!(start.elapsed() < Duration::from_secs(10), "never running");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    manager.detach_for_reload("main");
+    // Still running work: closing the window or quitting would ask first.
+    assert!(manager.work_report(None).running.contains(&info.id));
+    assert!(manager.work_report_owned_by("main").at_risk());
+
+    assert_eq!(manager.take_detached("main").len(), 1);
+    // The command finishes while the new page attaches; its output is kept.
+    let seen = collect_held_until(&manager, &info.id, "RUNNING_DONE_28", 20);
+    assert!(
+        seen.contains("RUNNING_DONE_28"),
+        "the command ran to the end: {seen:?}"
+    );
+    manager.handoff_finish(&info.id);
+    manager.close_pty(&info.id).unwrap();
+}
+
+#[test]
+fn test_29_reload_while_output_is_arriving_loses_and_duplicates_nothing() {
+    let manager = Arc::new(PtyManager::new());
+    let s = start_flow_session(&manager, Some(Duration::from_millis(1)));
+    manager.set_owner(&s.info.id, "main");
+    s.wait_ready();
+
+    const LINES: usize = 20_000;
+    let file = write_numbered_file("reload", LINES);
+    manager
+        .write_to_pty(&s.info.id, &cat_command(&file))
+        .unwrap();
+    // Reload mid-flood.
+    wait_while_progressing(
+        "the flood starting",
+        || s.text.lock().unwrap().contains("L0000500"),
+        || s.bytes.load(Ordering::SeqCst),
+    );
+    assert_eq!(manager.detach_for_reload("main"), 1);
+    std::thread::sleep(Duration::from_millis(1500)); // the flood keeps going, held
+
+    assert_eq!(manager.take_detached("main").len(), 1);
+    // Stable: nothing is emitted while the session is held.
+    let shown_by_old_page = s.text.lock().unwrap().clone();
+    let released = manager.handoff_finish(&s.info.id).data.concat();
+    let last = format!("L{LINES:07}");
+    wait_while_progressing(
+        "the last line arriving",
+        || released.contains(&last) || s.text.lock().unwrap().contains(&last),
+        || s.bytes.load(Ordering::SeqCst),
+    );
+    let live_after = s.text.lock().unwrap()[shown_by_old_page.len()..].to_string();
+    let combined = format!("{shown_by_old_page}{released}{live_after}");
+    let numbers = line_numbers(&combined);
+    let found = numbers.iter().filter(|n| **n >= 1 && **n <= LINES).count();
+    assert_eq!(found, LINES, "lines were lost across the reload");
+    assert!(
+        numbers.windows(2).all(|w| w[0] < w[1]),
+        "lines were reordered or duplicated across the reload"
+    );
+    manager.close_pty(&s.info.id).unwrap();
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+fn test_30_reload_detaches_only_the_reloaded_windows_sessions() {
+    let manager = PtyManager::new();
+    let (a, a_emitter) = spawn_in(&manager, "main");
+    let (b, b_emitter) = spawn_in(&manager, "main");
+    let (other, other_emitter) = spawn_in(&manager, "term-2");
+    for e in [&a_emitter, &b_emitter, &other_emitter] {
+        wait_for_shell_ready(|| e.get_text());
+    }
+
+    assert_eq!(manager.detach_for_reload("main"), 2);
+    // A second reload before the page attached keeps them (and lists nothing twice).
+    assert_eq!(manager.detach_for_reload("main"), 2);
+    assert_eq!(manager.detached_count("main"), 2);
+    assert_eq!(manager.detached_count("term-2"), 0);
+
+    // The other window carries on live.
+    manager
+        .write_to_pty(&other.id, &line("echo OTHER_WINDOW_LIVE_30"))
+        .unwrap();
+    assert!(other_emitter.wait_for_output("OTHER_WINDOW_LIVE_30", 15));
+
+    let mut taken: Vec<String> = manager
+        .take_detached("main")
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    taken.sort();
+    let mut expected = vec![a.id.clone(), b.id.clone()];
+    expected.sort();
+    assert_eq!(taken, expected);
+    assert!(manager.take_detached("term-2").is_empty());
+    for id in [&a.id, &b.id] {
+        manager.handoff_finish(id);
+    }
+    manager.close_all();
+}
+
+#[test]
+fn test_31_closed_or_ended_sessions_and_a_page_that_never_attaches() {
+    let manager = PtyManager::new();
+    let (closed, closed_emitter) = spawn_in(&manager, "main");
+    let (ends, ends_emitter) = spawn_in(&manager, "main");
+    let (never, never_emitter) = spawn_in(&manager, "main");
+    for e in [&closed_emitter, &ends_emitter, &never_emitter] {
+        wait_for_shell_ready(|| e.get_text());
+    }
+    assert_eq!(manager.detach_for_reload("main"), 3);
+
+    // Closed on purpose meanwhile: nothing to attach to.
+    manager.close_pty(&closed.id).unwrap();
+    // Ends by itself during the reload: kept, so the new page shows it ended.
+    manager.write_to_pty(&ends.id, &line("exit 3")).unwrap();
+    // Wait for the exit to have been reported (held), not only for the session to be gone: the
+    // waiter removes the session first, then flushes the reader and reports the exit, and only
+    // then forgets the session's route. Waiting for the session alone raced that report.
+    wait_until("the shell exiting and its exit being reported", || {
+        manager.get_session_info(&ends.id).is_none()
+            && manager.routes().owner_of(&ends.id).is_none()
+    });
+
+    let taken: Vec<String> = manager
+        .take_detached("main")
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert!(
+        !taken.contains(&closed.id),
+        "a closed session cannot be reattached"
+    );
+    assert!(taken.contains(&ends.id));
+    assert!(taken.contains(&never.id));
+    let ended = manager.handoff_finish(&ends.id);
+    assert!(
+        ended.exited,
+        "the exit that happened during the reload is delivered"
+    );
+    assert_eq!(ended.exit_code, Some(3));
+
+    // `never` is attached by no page: it stays alive, owned by its window, held.
+    let pid = manager
+        .get_session_info(&never.id)
+        .expect("still alive")
+        .pid;
+    // Its window closes: the session ends and nothing held is left behind.
+    assert_eq!(manager.close_sessions_owned_by("main"), 1);
+    manager.forget_detached("main");
+    assert!(manager.list_sessions().is_empty());
+    assert!(manager.handoff_finish(&never.id).data.is_empty());
+    if let Some(pid) = pid {
+        assert!(wait_until_dead(pid, 10), "the shell process ended");
+    }
+}
+
+#[test]
+fn test_32_quitting_after_a_reload_ends_every_session() {
+    let manager = PtyManager::new();
+    let (a, a_emitter) = spawn_in(&manager, "main");
+    let (b, b_emitter) = spawn_in(&manager, "term-3");
+    for e in [&a_emitter, &b_emitter] {
+        wait_for_shell_ready(|| e.get_text());
+    }
+    manager.detach_for_reload("main");
+    manager.detach_for_reload("term-3");
+    let pids: Vec<u32> = [&a.id, &b.id]
+        .iter()
+        .filter_map(|id| manager.get_session_info(id).and_then(|i| i.pid))
+        .collect();
+    manager.close_all();
+    assert!(manager.list_sessions().is_empty());
+    for pid in pids {
+        assert!(wait_until_dead(pid, 10), "pid {pid} survived the quit");
+    }
 }

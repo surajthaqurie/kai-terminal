@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { createListenerGroup } from "../services/listenerGroup";
 import { isTauriAvailable } from "../services/ptyService";
 import { mergeTerminalWindows, takeIncomingTabs, type TabSeed } from "../services/terminalWindows";
 import { currentWindowLabel, liveTerminalWindowLabels } from "../services/windowLayouts";
@@ -33,39 +34,41 @@ export function useWindowMerge({ receiveTabs, moveAllTo, notify }: WindowMergeOp
 
   useEffect(() => {
     if (!isTauriAvailable()) return;
-    let cancelled = false;
-    const offs: Array<() => void> = [];
+    // A listener that registers after the unmount is removed as soon as it arrives.
+    const listeners = createListenerGroup();
     const drain = async () => {
+      // Taking the tabs hands them to this window for good: an unmounted one must leave them.
+      if (listeners.disposed) return;
       const seeds = await takeIncomingTabs();
-      if (!cancelled && seeds.length > 0) receiveTabs(seeds);
+      if (!listeners.disposed && seeds.length > 0) receiveTabs(seeds);
     };
     const onFocus = () => void refreshOtherWindows();
     void (async () => {
       const { listen } = await import("@tauri-apps/api/event");
-      const subscriptions = await Promise.all([
-        listen(TAB_INCOMING_EVENT, () => {
-          void drain();
-          void refreshOtherWindows();
-        }),
-        listen<string>(MERGE_INTO_EVENT, (event) => {
-          if (typeof event.payload === "string" && event.payload) {
-            void moveAllTo(event.payload);
-          }
-        }),
+      await Promise.all([
+        listeners.add(
+          listen(TAB_INCOMING_EVENT, () => {
+            void drain();
+            void refreshOtherWindows();
+          })
+        ),
+        listeners.add(
+          listen<string>(MERGE_INTO_EVENT, (event) => {
+            if (typeof event.payload === "string" && event.payload) {
+              void moveAllTo(event.payload);
+            }
+          })
+        ),
       ]).catch((err: unknown) => {
         console.warn("Could not listen for tabs from other windows:", err);
-        return [] as Array<() => void>;
       });
-      if (cancelled) subscriptions.forEach((off) => off());
-      else offs.push(...subscriptions);
       // Anything handed over before this window was listening.
       await drain();
     })();
     void refreshOtherWindows();
     window.addEventListener("focus", onFocus);
     return () => {
-      cancelled = true;
-      offs.forEach((off) => off());
+      listeners.dispose();
       window.removeEventListener("focus", onFocus);
     };
   }, [receiveTabs, moveAllTo, refreshOtherWindows]);

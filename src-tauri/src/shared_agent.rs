@@ -439,21 +439,10 @@ mod tests {
         );
     }
 
-    fn node_available() -> bool {
-        Command::new("node")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-
     #[test]
     fn agent_markers_the_app_inherited_do_not_reach_the_engine() {
         let _guard = crate::test_support::lock_test_env();
-        if !node_available() {
-            eprintln!("node not available: skipping");
-            return;
-        }
+        crate::test_support::require_tool("node");
         let saved: Vec<_> = AGENT_MARKERS
             .iter()
             .map(|n| (*n, std::env::var_os(n)))
@@ -493,10 +482,7 @@ mod tests {
     #[test]
     fn a_service_that_refuses_to_start_says_why() {
         let _guard = crate::test_support::lock_test_env();
-        if !node_available() {
-            eprintln!("node not available: skipping");
-            return;
-        }
+        crate::test_support::require_tool("node");
         let script = r#"
             console.error("Error: some stack line");
             console.error("[kai] Shared Agent is not available inside an AI agent's session.");
@@ -525,7 +511,7 @@ mod tests {
 
     /// A stand-in service in Node: answers each request with its id, and pushes
     /// one event first, so routing and event forwarding are both exercised.
-    /// Returns None (the test is skipped) when Node is not installed.
+    /// Returns None when it cannot be started (callers require Node first).
     fn node_stand_in(events: Arc<Mutex<Vec<String>>>) -> Option<Running> {
         let script = r#"
             const rl = require('readline').createInterface({ input: process.stdin });
@@ -548,10 +534,8 @@ mod tests {
     fn routes_answers_by_id_forwards_events_and_stops_cleanly() {
         let _guard = crate::test_support::lock_test_env();
         let events = Arc::new(Mutex::new(Vec::<String>::new()));
-        let Some(running) = node_stand_in(events.clone()) else {
-            eprintln!("node not available: skipping");
-            return;
-        };
+        crate::test_support::require_tool("node");
+        let running = node_stand_in(events.clone()).expect("start the Node stand-in service");
         let service = SharedAgentService::default();
         *service.running.lock().unwrap() = Some(running);
         let sink: EventSink = Arc::new(|_| {});
@@ -601,10 +585,8 @@ mod tests {
     #[test]
     fn a_service_that_stops_reading_cannot_block_stop() {
         let _guard = crate::test_support::lock_test_env();
-        let Some(running) = deaf_service() else {
-            eprintln!("node not available: skipping");
-            return;
-        };
+        crate::test_support::require_tool("node");
+        let running = deaf_service().expect("start the Node stand-in service");
         let service = Arc::new(SharedAgentService::default());
         *service.running.lock().unwrap() = Some(running);
 

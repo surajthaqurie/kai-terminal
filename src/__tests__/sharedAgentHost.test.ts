@@ -1,10 +1,11 @@
+import crypto from "crypto";
 import fs from "fs";
 import http from "http";
 import type { AddressInfo } from "net";
 import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AgentLocator } from "../core/sharedAgent/agentRunner";
+import { runDirFor, type AgentLocator } from "../core/sharedAgent/agentRunner";
 import { ClientError, HostsClient } from "../core/sharedAgent/client";
 import { HostServer, taskTitle, type HostServerOptions } from "../core/sharedAgent/hostServer";
 import { HostStore, grantsOf, localDay } from "../core/sharedAgent/hostStore";
@@ -404,6 +405,50 @@ describe("host server: end-to-end encryption", () => {
     expect(call.status).toBe(401); // ... but nothing is answered without the PC's key
   });
 
+  it("handshakes made with only a PC's id cannot end or push out that PC's sessions", async () => {
+    const tap = wiretap();
+    const watched = new HostsClient({
+      secrets,
+      file: path.join(dir, "hosts-tap4.json"),
+      fetchImpl: tap.fetchImpl,
+    });
+    const host = await watched.join(parseInviteLink(linkFor(server.createInvite(15)))!);
+    await watched.me(host.id);
+    const handshakes = () => tap.calls.filter((u) => u.endsWith("/api/sc/hello")).length;
+    const before = handshakes();
+    const [device] = server.devices();
+    // Well past the PC's own session limit (4). Each is answered: the host proves itself to
+    // anyone, and the caller is only found out on its first call.
+    for (let i = 0; i < 10; i++) {
+      const hello = await rawPost("/api/sc/hello", {
+        v: 1,
+        mode: "device",
+        tag: device.id,
+        e: generateKeyPair().publicKey,
+      });
+      expect(hello.status).toBe(200);
+    }
+    // Same session, no new handshake.
+    await expect(watched.me(host.id)).resolves.toMatchObject({ hostName: "Office-PC" });
+    expect(handshakes()).toBe(before);
+  });
+
+  it("a PC that connects many times keeps working: its own new, proven session replaces its oldest", async () => {
+    const tap = wiretap();
+    const file = path.join(dir, "hosts-many.json");
+    const first = new HostsClient({ secrets, file, fetchImpl: tap.fetchImpl });
+    const host = await first.join(parseInviteLink(linkFor(server.createInvite(15)))!);
+    await first.me(host.id);
+    const handshakes = () => tap.calls.filter((u) => u.endsWith("/api/sc/hello")).length;
+    const before = handshakes();
+    // Four more sessions of the same PC (the limit is four), each proving the PC's key.
+    for (let i = 0; i < 4; i++) {
+      await expect(new HostsClient({ secrets, file }).me(host.id)).resolves.toBeTruthy();
+    }
+    await expect(first.me(host.id)).resolves.toMatchObject({ hostName: "Office-PC" });
+    expect(handshakes()).toBe(before + 1); // the oldest had made way, so it connected again
+  });
+
   it("refuses a handshake or call from anything that is not Kai Terminal", async () => {
     const hello = await rawPost(
       "/api/sc/hello",
@@ -549,6 +594,91 @@ describe("host server: chat runs", () => {
     expect(res.status).toBe(403);
     // The refused request never created, let alone entered, a folder.
     expect(fs.existsSync(path.join(dir, "chat"))).toBe(false);
+  });
+
+  /** Where the stand-in agent ran, what it found there, and the folder's permission bits. */
+  const whereOf = (events: Array<Record<string, unknown>>) => {
+    const text = String(events.find((e) => e.type === "text")?.text ?? "");
+    const m = / \[where=(\{.*\})\]$/.exec(text);
+    if (!m) throw new Error(`no folder report in ${text}`);
+    return JSON.parse(m[1]) as { cwd: string; entries: number; mode: number };
+  };
+  const chatRoot = () => fs.realpathSync(path.join(dir, "chat"));
+
+  it("gives every run a new, empty, private folder of its PC's own, deleted when the run ends", async () => {
+    const host = await join("Amit-Laptop");
+    const first = await runToEnd(host.id, "WHERE one");
+    const a1 = whereOf(first.events);
+    expect(a1.entries).toBe(0);
+    if (process.platform !== "win32") expect(a1.mode & 0o077).toBe(0);
+    expect(fs.realpathSync(path.dirname(a1.cwd))).toBe(chatRoot());
+    // The agent left a file behind; the folder went with the run.
+    expect(fs.existsSync(a1.cwd)).toBe(false);
+
+    // Resuming needs the same path (Claude Code files a conversation under its folder), but the
+    // folder is new and empty again.
+    const second = await runToEnd(host.id, "WHERE two", first.sessionId);
+    const a2 = whereOf(second.events);
+    expect(a2.cwd).toBe(a1.cwd);
+    expect(a2.entries).toBe(0);
+    expect(fs.existsSync(a2.cwd)).toBe(false);
+
+    // Another PC never runs in that folder.
+    const other = new HostsClient({
+      secrets: new MemorySecrets(),
+      file: path.join(dir, "hosts-other.json"),
+      clientName: "Other-PC",
+    });
+    const otherHost = await other.join(parseInviteLink(linkFor(server.createInvite(15)))!);
+    const started = await other.startRun(otherHost.id, { agent: "claude", message: "WHERE b" });
+    const run = server.runs.get(started.runId)!;
+    await run.done();
+    const b = whereOf(run.events);
+    expect(b.cwd).not.toBe(a1.cwd);
+    expect(b.entries).toBe(0);
+    expect(fs.realpathSync(path.dirname(b.cwd))).toBe(chatRoot());
+    expect(fs.readdirSync(path.join(dir, "chat"))).toEqual([]);
+  });
+
+  it("deletes the run's folder when the agent fails, is stopped or never starts", async () => {
+    const host = await join();
+    const failed = await runToEnd(host.id, "FAIL now");
+    expect(failed.events[failed.events.length - 1]).toMatchObject({
+      type: "end",
+      status: "failed",
+    });
+    expect(fs.readdirSync(path.join(dir, "chat"))).toEqual([]);
+
+    const slow = await client.startRun(host.id, { agent: "claude", message: "WHERE SLOW" });
+    const run = server.runs.get(slow.runId)!;
+    while (!run.events.some((e) => e.type === "text")) await run.wait(run.events.length, 1000);
+    const { cwd } = whereOf(run.events);
+    expect(fs.existsSync(path.join(cwd, "left-behind.txt"))).toBe(true);
+    await client.stop(host.id, slow.runId);
+    await run.done();
+    expect(fs.existsSync(cwd)).toBe(false);
+
+    // A launcher that cannot start: the folder made for it goes too.
+    await server.stop();
+    server = new HostServer(hostOptions({ locate: () => [path.join(dir, "no-such-agent")] }));
+    await server.start(port, "127.0.0.1");
+    const broken = await runToEnd(host.id, "hello");
+    expect(broken.events[broken.events.length - 1]).toMatchObject({
+      type: "end",
+      status: "failed",
+    });
+    expect(fs.readdirSync(path.join(dir, "chat"))).toEqual([]);
+  });
+
+  it("names a PC's folder by a hash of its id, so an id can never become a path", () => {
+    const root = path.join(dir, "chat");
+    for (const id of ["../../etc", "C:\\Windows", "a/b", "local", ""]) {
+      const folder = runDirFor(root, id);
+      expect(path.dirname(folder)).toBe(root);
+      expect(path.basename(folder)).toMatch(/^[0-9a-f]{32}$/);
+    }
+    expect(runDirFor(root, "pc-1")).not.toBe(runDirFor(root, "pc-2"));
+    expect(runDirFor(root, "pc-1")).toBe(runDirFor(root, "pc-1"));
   });
 
   it("allows one task per PC at a time", async () => {
@@ -1140,6 +1270,52 @@ describe("host server: internet tunnel", () => {
     await expect(remoteClient().join(tunnelLink(invite))).resolves.toMatchObject({
       connected: true,
     });
+  });
+
+  it("a flood of handshakes from many addresses never makes the host drop or refuse a real PC", async () => {
+    server.setPublicUrl(TUNNEL);
+    const calls: string[] = [];
+    const tunnel = viaTunnel();
+    const counted = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push(String(input));
+      return tunnel(input, init);
+    }) as typeof fetch;
+    const remote = remoteClient(counted);
+    const host = await remote.join(tunnelLink(server.createInvite(15)));
+    await remote.me(host.id);
+    const handshakes = () => calls.filter((u) => u.endsWith("/api/sc/hello")).length;
+    const before = handshakes();
+
+    // 49 more joined PCs. Their ids travel in clear, so an attacker may know them all.
+    const [real] = server.devices();
+    const ids = [real.id];
+    store.write((d) => {
+      for (let i = 0; i < 49; i++) {
+        const id = crypto.randomBytes(16).toString("base64url");
+        d.devices[id] = { ...d.devices[real.id], id, publicKey: generateKeyPair().publicKey };
+        ids.push(id);
+      }
+    });
+    // Every PC's session limit over (50 x 4 fills the whole table of 200), from enough
+    // addresses that the per-address rate limit never stops it.
+    let sent = 0;
+    for (const id of ids) {
+      for (let i = 0; i < 4; i++) {
+        const attacker = viaTunnel(`198.51.100.${1 + Math.floor(sent++ / 25)}`);
+        const res = await attacker(`${TUNNEL}/api/sc/hello`, {
+          method: "POST",
+          headers: KAI,
+          body: JSON.stringify({ v: 1, mode: "device", tag: id, e: generateKeyPair().publicKey }),
+        });
+        expect(res.status).toBe(200);
+      }
+    }
+
+    // The real PC's session was neither ended nor pushed out ...
+    await expect(remote.me(host.id)).resolves.toMatchObject({ hostName: "Office-PC" });
+    expect(handshakes()).toBe(before);
+    // ... and the host still opens new sessions for it.
+    await expect(remoteClient().me(host.id)).resolves.toMatchObject({ hostName: "Office-PC" });
   });
 });
 

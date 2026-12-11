@@ -8,8 +8,8 @@ This guide explains how to install pre-built packages of Kai Terminal or build t
 
 | Operating System | Minimum Version | Package Formats | Build Status |
 | :--- | :--- | :--- | :--- |
-| **Linux (x86_64)** | Ubuntu 22.04 LTS (glibc >= 2.35) | `.deb`, `.AppImage`, `.rpm` | Verified native build (`.deb`, `.AppImage`); `.rpm` was left out of the v0.2.0 upload list and first ships in v0.2.2 |
-| **Linux (ARM64)** | Ubuntu 24.04 LTS | `.deb`, `.AppImage`, `.rpm` | Verified native build (`.deb`, `.AppImage`); `.rpm` as above |
+| **Linux (x86_64)** | Ubuntu 22.04 LTS (glibc >= 2.35) | `.deb`, `.AppImage`, `.rpm` | Verified native build. Install, launch and uninstall checked on the 0.2.3 release files: `.deb` on Ubuntu 22.04, `.rpm` on Fedora 45 (clean containers). From the next release every format is checked this way before publishing |
+| **Linux (ARM64)** | Ubuntu 24.04 LTS | `.deb`, `.AppImage`, `.rpm` | Verified native build; installers smoke-tested before publishing from the next release |
 | **Windows** | Windows 10 (build 17763 / 1809+) or Windows 11 | `.exe` (NSIS), `.msi` | Verified native build |
 | **Windows (ARM64)** | Windows 11 ARM64 | `.exe` (NSIS) | Verified native build (`windows-11-arm` runner; shipped in v0.2.0) |
 | **macOS (Apple Silicon)** | macOS 12 (Monterey) or later | `.dmg` | Verified native build |
@@ -92,6 +92,7 @@ See [USER_MANUAL.md](USER_MANUAL.md) for full syntax and command reference.
    sudo dnf install ./kai-0.2.3-1.x86_64.rpm
    ```
    *(On openSUSE: `sudo zypper install ./kai-0.2.3-1.x86_64.rpm`)*
+   `dnf` installs the two libraries the package needs (GTK 3 and WebKitGTK 4.1) from the distribution. Tested on Fedora 45; openSUSE has not been tested.
 
 #### Other Linux Packaging
 Manifests for non-Debian formats are located in the `packaging/` folder. Snap and Flatpak repackage the Tauri-built `.deb`; their header comments give the build steps:
@@ -124,9 +125,8 @@ Manifests for non-Debian formats are located in the `packaging/` folder. Snap an
 
 1. Download the `.dmg` file from [GitHub Releases](https://github.com/surajthaqurie/kai-terminal/releases/latest).
 2. Open the `.dmg` file and drag **Kai** into your **Applications** folder.
-3. **First launch note:** Unsigned release builds will display a macOS Gatekeeper prompt. To open:
-   - Right-click (or Control-click) the app in Applications and click **Open**.
-   - Or clear the quarantine attribute via terminal:
+3. **First launch:** releases after v0.2.3 are signed with a Developer ID and notarized by Apple, so Kai opens normally (macOS may ask once whether to open an app downloaded from the internet). Never clear the quarantine flag of a release that should be signed: if a release after v0.2.3 is reported as "damaged" or "unverified", do not open it; download it again from the release page and report it.
+   - **v0.2.3 and earlier only** (they were published unsigned and not notarized): right-click (or Control-click) the app in Applications and click **Open**, or clear the quarantine attribute:
      ```bash
      xattr -cr /Applications/"Kai.app"
      ```
@@ -226,7 +226,7 @@ npm run tauri build
 | **"WebView2 runtime not found" (Windows)** | Install Microsoft WebView2 runtime, then rerun the installer. |
 | **Missing `.deb` dependencies on Linux** | Run `sudo apt-get install -f` to fetch missing GTK/WebKit libraries. |
 | **AppImage fails with FUSE error** | Install `libfuse2` package, or launch with `--appimage-extract`. |
-| **"Developer cannot be verified" on macOS** | Right-click the app > click Open, or run `xattr -cr /Applications/"Kai.app"`. |
+| **"Developer cannot be verified" on macOS** | v0.2.3 and earlier (unsigned): right-click the app > click Open, or run `xattr -cr /Applications/"Kai.app"`. Later releases are signed and notarized: this message means the download is not a genuine release; delete it and download again from the release page. |
 | **PTY creation or directory error** | Verify shell executable exists on system; leave working directory empty to default to `$HOME`. |
 | **CLI reports stale results after editing files** | Re-index with `kai graph update <path>` (incremental detection compares mtime, ctime, and size). |
 | **CLI reports "No project registered" after disk changes** | The index under `~/.kai/projects/` may be corrupt or deleted; rerun `kai graph init <path>`. |

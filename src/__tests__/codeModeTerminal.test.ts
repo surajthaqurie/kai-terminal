@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from "vitest";
 import { Terminal } from "@xterm/xterm";
-import { CODE_MODE_OSC, buildCodeModeSignal, parseCodeModeSignal } from "../core/codeModeSignal";
+import { buildCodeModeSignal } from "../core/codeModeSignal";
+import { registerKaiSignalHandlers } from "../services/terminalOscHandlers";
 
-/** The same handler TerminalView registers, on a REAL xterm parser. */
+/** The handlers TerminalView registers (`registerKaiSignalHandlers`), on a REAL xterm parser. */
 function terminalReporting(seen: Array<string | null>): Terminal {
   const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
-  term.parser.registerOscHandler(CODE_MODE_OSC, (data) => {
-    const signal = parseCodeModeSignal(data);
-    if (signal) seen.push(signal.active ? signal.path : null);
-    return signal !== null;
+  registerKaiSignalHandlers(term.parser, {
+    codeMode: (path) => seen.push(path),
+    teamsUnread: () => {},
   });
   return term;
 }
@@ -64,15 +64,14 @@ describe("Code Mode signal next to the inline-image add-on (also on OSC 1337)", 
     term.dispose();
   });
 
-  it("a handler registered after the add-on gets the signal", async () => {
+  it("handlers registered again after the add-on get the signal (what TerminalView does)", async () => {
     const { ImageAddon } = await import("@xterm/addon-image");
     const seen: Array<string | null> = [];
-    const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    const term = terminalReporting(seen);
     term.loadAddon(new ImageAddon());
-    term.parser.registerOscHandler(CODE_MODE_OSC, (data) => {
-      const signal = parseCodeModeSignal(data);
-      if (signal) seen.push(signal.active ? signal.path : null);
-      return signal !== null;
+    registerKaiSignalHandlers(term.parser, {
+      codeMode: (path) => seen.push(path),
+      teamsUnread: () => {},
     });
     await write(term, `${buildCodeModeSignal("/p")}${buildCodeModeSignal(null)}`);
     expect(seen).toEqual(["/p", null]);

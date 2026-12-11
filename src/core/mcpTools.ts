@@ -1,4 +1,3 @@
-import path from "path";
 import type {
   IndexedDependency,
   IndexedSymbol,
@@ -19,18 +18,19 @@ import {
   type RankedFile,
 } from "./retrieval";
 import { estimateTokens, loadModelTokenizer } from "./tokenCounter";
-import { indexProject, isSensitiveFile, targetIsSensitive, toPosixRel } from "./indexer";
+import { invalidateFreshnessMemo, toPosixRel } from "./indexer";
 import { detectInstalledLspServersCached } from "./lspBridge";
 import {
   getValidatedFreshness,
   isCodeMode,
   planCodeTask,
+  refreshIndexShared,
   synchronizeGraphDeduped,
   type GraphFreshness,
   type RefreshOutcome,
 } from "./codeModeWorkflow";
 import { getReverseImports } from "./indexDerived";
-import { isWithinProjectBoundary, resolveCanonicalPath } from "./registry";
+import { checkRequestedPath, redactSecrets } from "./securityPolicy";
 import {
   clipChars,
   clipEscapedBytes,
@@ -168,55 +168,32 @@ function changeDetails(index: ProjectIndex): Array<Record<string, string>> {
 type PathCheck = { ok: true; rel: string } | { ok: false; message: string };
 
 /**
- * Validate a project-relative path argument: no traversal, absolute or UNC
- * forms, null bytes or sensitive names, and the resolved location must stay
- * inside the project root.
+ * Validate a project-relative path argument with the shared security policy
+ * (`checkRequestedPath`): no traversal, absolute or UNC forms or null bytes; the path as
+ * written and the place it resolves to must stay inside the project root and must not be
+ * a credential file or lie in an excluded, hidden or credential folder. A link inside the
+ * project that points at a credential file (`notes.txt -> .env`, SEC-05) or into an
+ * excluded folder (`docs -> .git`, SEC2-02) is refused like its target.
  */
 function checkRelativePath(raw: string, canonicalRoot: string): PathCheck {
-  const rawRel = raw.trim().slice(0, 1024);
-  // Normalize Windows separators so `src\a.ts` resolves like `src/a.ts`.
-  const rel = rawRel.replace(/\\/g, "/");
-  const isWindowsAbsolute = /^[a-zA-Z]:\//.test(rel) || rel.startsWith("//");
-  if (
-    !rel ||
-    rel.includes("\0") ||
-    rawRel.includes("\0") ||
-    rel.split("/").includes("..") ||
-    path.isAbsolute(rel) ||
-    path.isAbsolute(rawRel) ||
-    isWindowsAbsolute
-  ) {
-    return { ok: false, message: "Invalid filePath" };
+  const shown = clipChars(raw.trim().slice(0, 1024).replace(/\\/g, "/"), 200);
+  // A path with nothing behind it passes here (its lexical form is already confined to
+  // the root): it is then reported as not in the index, or as stale when the index still
+  // lists a file that has since been deleted. Nothing is ever read from it.
+  const checked = checkRequestedPath(raw, canonicalRoot, { allowMissing: true });
+  if (checked.ok) return { ok: true, rel: checked.rel };
+  switch (checked.reason) {
+    case "invalid":
+      return { ok: false, message: "Invalid filePath" };
+    case "outside_root":
+      return { ok: false, message: `File path escapes project boundary: ${shown}` };
+    case "unresolvable":
+      // Nothing there (or it cannot be inspected): never read, reported like any
+      // path that is not in the index.
+      return { ok: false, message: `File not found in index: ${shown}` };
+    default:
+      return { ok: false, message: `Access denied: sensitive or excluded file: ${shown}` };
   }
-  // Never expose sensitive files (credentials, private keys, environment files)
-  if (isSensitiveFile(rel) || isSensitiveFile(rawRel) || isSensitiveFile(path.basename(rel))) {
-    return {
-      ok: false,
-      message: `Access denied: sensitive or excluded file: ${clipChars(rel, 200)}`,
-    };
-  }
-  // Confine the file path to the authorized canonical project boundary
-  let canonicalFile: string;
-  try {
-    canonicalFile = resolveCanonicalPath(path.join(canonicalRoot, rel));
-  } catch {
-    return { ok: false, message: `File not found in index: ${clipChars(rel, 200)}` };
-  }
-  if (!isWithinProjectBoundary(canonicalFile, canonicalRoot)) {
-    return {
-      ok: false,
-      message: `File path escapes project boundary: ${clipChars(rel, 200)}`,
-    };
-  }
-  // A link inside the project that points at a credential file passes the name check above
-  // (`notes.txt -> .env`): judge what it resolves to as well (SEC-05).
-  if (targetIsSensitive(canonicalFile)) {
-    return {
-      ok: false,
-      message: `Access denied: sensitive or excluded file: ${clipChars(rel, 200)}`,
-    };
-  }
-  return { ok: true, rel };
 }
 
 function indexedFile(index: ProjectIndex, rel: string) {
@@ -233,7 +210,9 @@ function compactSymbol(s: IndexedSymbol, signatureChars = 160): Record<string, u
       column: s.location.column,
       ...(s.location.endLine !== undefined ? { endLine: s.location.endLine } : {}),
     },
-    ...(s.signature ? { signature: clipChars(s.signature, signatureChars) } : {}),
+    // Redacted again on the way out: a snapshot written before signatures were redacted
+    // at extraction may still be served until its next refresh (SEC2-03).
+    ...(s.signature ? { signature: clipChars(redactSecrets(s.signature), signatureChars) } : {}),
     isExported: s.isExported,
     ...(s.container ? { container: s.container } : {}),
   };
@@ -243,7 +222,7 @@ function compactDependency(d: IndexedDependency, includeSource = false): Record<
   const MAX_SYMBOLS = 20;
   return {
     ...(includeSource ? { sourceFile: d.sourceFile } : {}),
-    targetSpecifier: clipChars(d.targetSpecifier, 200),
+    targetSpecifier: clipChars(redactSecrets(d.targetSpecifier), 200),
     ...(typeof d.resolvedPath === "string" ? { resolvedPath: d.resolvedPath } : {}),
     ...(d.resolvedPaths && d.resolvedPaths.length > 1 ? { resolvedPaths: d.resolvedPaths } : {}),
     ...(d.reExportedNames && d.reExportedNames.length > 0 ? { reExport: true } : {}),
@@ -409,6 +388,7 @@ export function toolSearchCode(ctx: ToolContext, args: Record<string, unknown>):
         item.endLine = snip.endLine;
         item.estimatedSourceTokens = snip.tokens;
         item.snippet = snip.snippet;
+        if (snip.redactedLines) item.redactedLines = snip.redactedLines;
         if (snip.contentHash) item.contentHash = shortHash(snip.contentHash);
         if (snip.moreRanges) item.moreRanges = snip.moreRanges;
         remainingTokens -= snip.tokens ?? 0;
@@ -475,7 +455,8 @@ export function toolFindSymbol(ctx: ToolContext, args: Record<string, unknown>):
   const ordered = found
     .slice()
     .sort((a, b) => a.filePath.localeCompare(b.filePath) || a.location.line - b.location.line);
-  const items = sliceWindow(ordered, page).map(compactSymbol);
+  // Not `.map(compactSymbol)`: map's index would become the signature length.
+  const items = sliceWindow(ordered, page).map((s) => compactSymbol(s));
   const f = pageFields(ordered.length, page.offset, items.length);
   return {
     kind: "json",
@@ -591,7 +572,9 @@ export async function toolGetContext(
     const warnLine =
       ctx.gate.refreshOutcome === "refresh-failed"
         ? `> Graph freshness warning: refresh failed (${clipChars(ctx.gate.warning ?? "using last-known index", 300)}); results below are a stale fallback, not authoritative. Run kai_sync_graph or kai_refresh_index, then retry.`
-        : `> Graph freshness note: index is ${ctx.gate.freshness}; results below may be incomplete. Run kai_sync_graph or kai_refresh_index for authoritative context.`;
+        : ctx.gate.freshness === "partial"
+          ? "> Graph freshness note: index is partial (the scan stopped at the file cap); files beyond it are not in the map and a refresh will not add them. Raise KAI_MAX_INDEX_FILES or ignore generated folders to cover them."
+          : `> Graph freshness note: index is ${ctx.gate.freshness}; results below may be incomplete. Run kai_sync_graph or kai_refresh_index for authoritative context.`;
     prefix = `${warnLine}\n\n`;
   }
   // The prompt shares the response ceiling with the wrapper and the warning
@@ -637,7 +620,14 @@ export async function toolRefreshIndex(
   if (page && !page.ok) return fail(page.message);
 
   const t0 = Date.now();
-  const refreshed = await indexProject(ctx.meta, { forceRebuild: Boolean(args.forceRebuild) });
+  // An explicit refresh is a write signal, and it goes through the shared refresh like the
+  // read gate: queued behind this process's other refreshes, waiting (without blocking
+  // the event loop) for another session's build, and reusing a snapshot whose scan started
+  // after this call did instead of scanning the tree a second time.
+  invalidateFreshnessMemo(ctx.canonicalRoot);
+  const refreshed = await refreshIndexShared(ctx.meta, t0, {
+    forceRebuild: Boolean(args.forceRebuild),
+  });
   const payload: Record<string, unknown> = {
     refreshed: true,
     totalFiles: Object.keys(refreshed.files).length,
@@ -1072,6 +1062,9 @@ export function toolReadRange(ctx: ToolContext, args: Record<string, unknown>): 
     used += cost;
   }
   const source = picked.join("\n");
+  const lastLine = from + picked.length - 1;
+  // Secret values in the range were replaced with <redacted> (readIndexedSource): say where.
+  const redactedLines = (read.redactedLines ?? []).filter((n) => n >= from && n <= lastLine);
 
   const payload: Record<string, unknown> = {
     status: "ok",
@@ -1084,6 +1077,7 @@ export function toolReadRange(ctx: ToolContext, args: Record<string, unknown>): 
     ...(symbolInfo ? { symbol: symbolInfo } : {}),
     ...(truncated ? { truncated: true, nextStartLine: from + picked.length } : {}),
     ...(read.changedSinceIndex ? { indexStale: true } : {}),
+    ...(redactedLines.length > 0 ? { redactedLines: redactedLines.slice(0, 50) } : {}),
     estimatedTokens: estimateTextTokens(source),
     tokenEstimate: "heuristic",
     source,

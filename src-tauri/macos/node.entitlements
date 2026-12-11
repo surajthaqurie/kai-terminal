@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for the bundled Node.js runtime only (Contents/Resources/resources/node/node),
+  applied by scripts/release/macos-package.sh. V8 generates machine code at run time, which
+  the hardened runtime (required for notarization) blocks unless the binary carries these.
+  The Kai app itself is signed with the hardened runtime and NO entitlements.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+</dict>
+</plist>

@@ -20,6 +20,7 @@ pub mod kai_cli;
 pub mod login_path;
 pub mod music_relay;
 pub mod pty;
+pub mod running_work;
 pub mod shared_agent;
 pub mod shell;
 pub mod shutdown;
@@ -28,6 +29,7 @@ pub mod terminal_windows;
 #[cfg(feature = "tauri")]
 pub mod update_verify;
 pub mod updater;
+pub mod window_policy;
 
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -50,6 +52,27 @@ pub(crate) mod test_support {
 
     pub(crate) fn lock_test_env() -> MutexGuard<'static, ()> {
         TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Fails the calling test, naming the tool, when `program --version` does not run.
+    ///
+    /// CI2-06: tests used to `return` when `git` or `node` was missing, which Rust reports
+    /// as PASSED although nothing was checked. Both are hard prerequisites for working on
+    /// this repository (CONTRIBUTING.md), so a missing one is a failure with a cause, never
+    /// a silent pass. Tests that need something genuinely optional (a WSL distribution, an
+    /// AI CLI, the release signing output) are `#[ignore = "..."]` instead, which the test
+    /// report counts and names separately.
+    pub(crate) fn require_tool(program: &str) {
+        let ran = std::process::Command::new(program)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        assert!(
+            ran,
+            "test prerequisite missing: `{program} --version` did not run. Install {program} \
+             and put it on PATH (see CONTRIBUTING.md, Running the tests)."
+        );
     }
 }
 
@@ -91,8 +114,19 @@ const REAP_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
 /// for its output to drain), and a visible window whose thread is stuck is what
 /// Windows paints as a blank "Not Responding" ghost. The reaping runs on its
 /// own thread for at most [`REAP_BUDGET`]; then the process exits regardless.
+///
+/// Runs once: quit requests can race (a second close, the updater's scheduled
+/// exit, `ExitRequested`), and every later caller parks here while the first
+/// one finishes, so the teardown never runs twice and `exit` is never called
+/// from two threads at once.
 #[cfg(feature = "tauri")]
 pub(crate) fn exit_now(app_handle: &AppHandle) -> ! {
+    let lifecycle: State<'_, running_work::Lifecycle> = app_handle.state();
+    if !lifecycle.shutdown.claim() {
+        loop {
+            std::thread::park();
+        }
+    }
     for window in app_handle.webview_windows().values() {
         let _ = window.hide();
     }
@@ -120,28 +154,177 @@ pub(crate) fn shutdown_app(app_handle: &AppHandle) {
 
 /// Closes the window that asked: the whole app when it is the last terminal window,
 /// otherwise only that window (its shells are ended when it is destroyed).
+///
+/// `acknowledged` are the sessions the page asked the user about and was told to end. The
+/// backend checks again, like [`quit_app`] (R4: closing the last window is how Kai quits on
+/// Windows and Linux, and it used to end every session with no re-check): when more work is at
+/// risk now than that (a command started meanwhile, a shell the page does not show), nothing
+/// is closed and the page gets the report to ask about (`work-at-risk:`).
 #[cfg(feature = "tauri")]
 #[tauri::command]
-async fn close_app_window(window: tauri::WebviewWindow) {
+async fn close_app_window(
+    window: tauri::WebviewWindow,
+    acknowledged: Vec<String>,
+) -> Result<(), error::TerminalError> {
     let app_handle = window.app_handle().clone();
+    let report = work_ended_by_closing(&app_handle, window.label());
+    if let running_work::Verdict::Confirm(report) =
+        running_work::decide(report, Some(&acknowledged))
+    {
+        return Err(error::TerminalError::WorkAtRisk(report));
+    }
     let open = terminal_windows::terminal_window_count(&app_handle);
     if terminal_windows::closing_ends_app(open) {
         shutdown_app(&app_handle);
     } else {
         let _ = window.destroy();
     }
+    Ok(())
 }
 
 /// The page answers a [`CLOSE_REQUESTED_EVENT`]: it has the question and deals with it (asks
 /// the user, then closes through `close_app_window`, or leaves the window open). Without this
 /// the close goes ahead after a short wait, so a page that cannot answer never traps the window.
+///
+/// `scope: "app"` acknowledges the app-wide quit question ([`QUIT_REQUESTED_EVENT`]) instead of
+/// this window's close.
 #[cfg(feature = "tauri")]
 #[tauri::command]
 fn close_request_ack(
     window: tauri::WebviewWindow,
     requests: State<'_, close_requests::CloseRequests>,
+    scope: Option<String>,
 ) {
-    requests.acknowledge(window.label());
+    if scope.as_deref() == Some("app") {
+        requests.acknowledge(close_requests::APP_QUIT_KEY);
+    } else {
+        requests.acknowledge(window.label());
+    }
+}
+
+/// The sessions closing `label` would end: all of them when it is the last terminal window
+/// (the app quits), otherwise the ones that window shows.
+#[cfg(feature = "tauri")]
+fn work_ended_by_closing(app: &AppHandle, label: &str) -> running_work::WorkReport {
+    let pty: State<'_, PtyManager> = app.state();
+    if terminal_windows::closing_ends_app(terminal_windows::terminal_window_count(app)) {
+        pty.work_report(None)
+    } else {
+        pty.work_report_owned_by(label)
+    }
+}
+
+/// Sent to a terminal window when the user asked to quit Kai (macOS Cmd+Q, the app menu's
+/// Quit) while terminal work is at risk. The page asks, then calls [`quit_app`] or leaves
+/// everything running.
+#[cfg(feature = "tauri")]
+const QUIT_REQUESTED_EVENT: &str = "kai-quit-requested";
+
+/// Id of Kai's own Quit item in the macOS app menu (see [`app_menu`]).
+#[cfg(feature = "tauri")]
+const QUIT_MENU_ID: &str = "kai-quit";
+
+/// A request to quit the whole app (every window). Quits at once when no terminal work is at
+/// risk; otherwise asks the page of the focused terminal window, the same way a window close
+/// is asked (`close_requests.rs`): a page that does not answer cannot trap the app, but it
+/// takes a second quit request from the user, never a timer, to end work that is at risk.
+#[cfg(feature = "tauri")]
+fn request_app_quit(app: &AppHandle) {
+    let pty: State<'_, PtyManager> = app.state();
+    if !pty.work_report(None).at_risk() {
+        exit_now(app);
+    }
+    let requests: State<'_, close_requests::CloseRequests> = app.state();
+    match requests.on_close_requested(close_requests::APP_QUIT_KEY) {
+        close_requests::Decision::Allow => exit_now(app),
+        close_requests::Decision::AlreadyAsking => {}
+        close_requests::Decision::Ask(question) => {
+            let focused = app
+                .webview_windows()
+                .into_values()
+                .filter(|w| terminal_windows::is_terminal_label(w.label()))
+                .find(|w| w.is_focused().unwrap_or(false));
+            let Some(window) = focused.or_else(|| terminal_windows::primary_terminal_window(app))
+            else {
+                // No terminal window is left to ask in, so nothing is on screen to lose.
+                exit_now(app);
+            };
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            let _ = app.emit_to(window.label(), QUIT_REQUESTED_EVENT, ());
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(close_requests::ANSWER_WAIT);
+                let requests: State<'_, close_requests::CloseRequests> = app.state();
+                // Unanswered: approve the user's next quit request; never quit from here.
+                let _ = requests.approve_if_unanswered(close_requests::APP_QUIT_KEY, question);
+            });
+        }
+    }
+}
+
+/// The page confirmed quitting Kai, agreeing to end the sessions in `acknowledged`. Quits,
+/// unless more work is at risk now than that; then the page gets the new report and asks again.
+#[cfg(feature = "tauri")]
+#[tauri::command]
+fn quit_app(
+    app: AppHandle,
+    pty: State<'_, PtyManager>,
+    acknowledged: Vec<String>,
+) -> Result<(), error::TerminalError> {
+    match running_work::decide(pty.work_report(None), Some(&acknowledged)) {
+        running_work::Verdict::Proceed => exit_now(&app),
+        running_work::Verdict::Confirm(report) => Err(error::TerminalError::WorkAtRisk(report)),
+    }
+}
+
+/// macOS: the menu Tauri installs by default, with its app submenu rebuilt so that Quit is
+/// Kai's own item. The stock Quit calls AppKit's `terminate:`, which ends the process without
+/// any event Kai could hold back, so Cmd+Q ended every running command unasked. The
+/// replacement keeps the label and the Cmd+Q shortcut and goes through [`request_app_quit`].
+///
+/// Built on every OS (the menu API is cross-platform) so it is type-checked everywhere; only
+/// macOS installs it, where the default menu's first submenu is the app submenu.
+#[cfg(feature = "tauri")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
+    let menu = Menu::default(app)?;
+    let pkg = app.package_info();
+    let config = app.config();
+    let about = AboutMetadata {
+        name: Some(pkg.name.clone()),
+        version: Some(pkg.version.to_string()),
+        copyright: config.bundle.copyright.clone(),
+        authors: config.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+    let quit = MenuItem::with_id(
+        app,
+        QUIT_MENU_ID,
+        format!("Quit {}", pkg.name),
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
+    let app_submenu = Submenu::with_items(
+        app,
+        pkg.name.clone(),
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, Some(about))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
+    menu.remove_at(0)?;
+    menu.prepend(&app_submenu)?;
+    Ok(menu)
 }
 
 /// Sent to a terminal window whose close was requested by the system (Alt+F4, the taskbar, the
@@ -151,7 +334,7 @@ const CLOSE_REQUESTED_EVENT: &str = "kai-close-requested";
 
 /// Label of the detached music picture-in-picture window.
 #[cfg(feature = "tauri")]
-const MUSIC_PIP_LABEL: &str = "music-pip";
+const MUSIC_PIP_LABEL: &str = window_policy::MUSIC_PIP_LABEL;
 
 /// Sent to every window once the picture-in-picture window is gone, however it
 /// was closed (its own button, Alt+F4, or [`close_music_pip`]).
@@ -160,7 +343,7 @@ const MUSIC_PIP_CLOSED_EVENT: &str = "kai-pip:closed";
 
 /// Label of the Shared Agent chat when it is popped out into its own window.
 #[cfg(feature = "tauri")]
-const SHARED_CHAT_LABEL: &str = "shared-chat";
+const SHARED_CHAT_LABEL: &str = window_policy::SHARED_CHAT_LABEL;
 
 /// Sent to every window once the popped-out Shared Agent chat is gone.
 #[cfg(feature = "tauri")]
@@ -399,6 +582,36 @@ async fn close_shared_chat_window(app_handle: AppHandle) {
     }
 }
 
+/// Relays one music-player event between the player (in a terminal window) and the music
+/// window. It replaces the global `emit` the two used, which let the music window send ANY
+/// event to every window (SEC2-08): only the player's own events go through, each in its
+/// own direction (`window_policy::music_pip_route`), from the caller's real label.
+#[cfg(feature = "tauri")]
+#[tauri::command]
+fn music_pip_event(
+    window: tauri::WebviewWindow,
+    event: String,
+    payload: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let route = window_policy::music_pip_route(window.label(), &event)?;
+    let payload = payload.unwrap_or(serde_json::Value::Null);
+    if payload.to_string().len() > window_policy::MAX_PIP_PAYLOAD_BYTES {
+        return Err("The music player event is too large.".to_string());
+    }
+    let app = window.app_handle();
+    match route {
+        window_policy::PipRoute::ToTerminalWindows => {
+            terminal_windows::emit_to_terminal_windows(app, &event, payload);
+        }
+        window_policy::PipRoute::ToMusicWindow => {
+            if app.get_webview_window(MUSIC_PIP_LABEL).is_some() {
+                let _ = app.emit_to(MUSIC_PIP_LABEL, &event, payload);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// URL of the local page that hosts the YouTube embed where the app's own
 /// origin cannot control it (macOS / Linux; see `music_relay.rs`).
 #[cfg(feature = "tauri")]
@@ -564,16 +777,22 @@ async fn run_integration_rpc_cmd(
         let sink: integrations::SignInUrlSink = Box::new(move |url| {
             let _ = emitter.emit_to(asker.as_str(), "kai-integration:signin-url", url);
         });
-        let bundled = app_handle
-            .path()
-            .resource_dir()
-            .ok()
-            .and_then(|dir| kai_cli::find_bundled_cli(&dir))
-            .zip(kai_cli::find_node_exe())
-            .map(|(script, node)| integrations::BundledCli { node, script });
+        let bundled = bundled_cli(&app_handle);
         integrations::run_integration_rpc_with(&request_json, bundled.as_ref(), Some(sink))
     })
     .await
+}
+
+/// The Kai CLI shipped in the app's resources, with the Node runtime to run it; `None` in a dev
+/// build without it (callers then use the `kai` found on PATH).
+#[cfg(feature = "tauri")]
+fn bundled_cli(app: &AppHandle) -> Option<integrations::BundledCli> {
+    app.path()
+        .resource_dir()
+        .ok()
+        .and_then(|dir| kai_cli::find_bundled_cli(&dir))
+        .zip(kai_cli::find_node_exe())
+        .map(|(script, node)| integrations::BundledCli { node, script })
 }
 
 /// Stops a browser sign-in that is waiting in the Integrations tab.
@@ -586,12 +805,17 @@ fn cancel_integration_sign_in_cmd() -> bool {
 /// One request to the Shared Agent service (started on first use). Answers come
 /// back here; events the service pushes (chat text, joined-PC changes) reach the
 /// window as `kai-shared-agent:event`.
+///
+/// The popped-out chat window may send only its chat operations; sharing this PC, invites,
+/// the firewall and the rest stay with the terminal windows (`window_policy`, SEC2-08).
 #[cfg(feature = "tauri")]
 #[tauri::command(async)]
 async fn shared_agent_request_cmd(
     app_handle: AppHandle,
+    window: tauri::WebviewWindow,
     request_json: String,
 ) -> Result<String, String> {
+    window_policy::shared_agent_op_allowed(window.label(), &request_json)?;
     // Waits for the service's answer (up to 45 s): off the async workers (see `blocking`).
     blocking::run_flat(move || {
         let service: State<'_, shared_agent::SharedAgentService> = app_handle.state();
@@ -607,13 +831,7 @@ async fn shared_agent_request_cmd(
                 let _ = emitter.emit_to(SHARED_CHAT_LABEL, "kai-shared-agent:event", line);
             }
         });
-        let bundled = app_handle
-            .path()
-            .resource_dir()
-            .ok()
-            .and_then(|dir| kai_cli::find_bundled_cli(&dir))
-            .zip(kai_cli::find_node_exe())
-            .map(|(script, node)| integrations::BundledCli { node, script });
+        let bundled = bundled_cli(&app_handle);
         service.request(&request_json, bundled.as_ref(), sink)
     })
     .await
@@ -811,6 +1029,7 @@ fn create_pty(
     window: tauri::WebviewWindow,
     state: State<'_, PtyManager>,
     options: PtyCreateOptions,
+    spawn_token: Option<String>,
 ) -> Result<PtySessionInfo, error::TerminalError> {
     // Events go to the window that created the session, and follow it if its tab
     // is moved to another window (`PtyManager::set_owner`), never to every window.
@@ -819,10 +1038,10 @@ fn create_pty(
         routes: state.routes(),
         default_owner: window.label().to_string(),
     });
-    let info = state.create_pty(emitter, options)?;
-    // Remember which window shows it: closing that window ends the session.
-    state.set_owner(&info.id, window.label());
-    Ok(info)
+    // Owned by this window from the moment it exists: closing the window ends it, also when
+    // the window closes while the shell is still starting (R3). `spawn_token` lets a page that
+    // reloads before it learns the id find this shell again (P3-N1).
+    state.create_pty_for(emitter, options, window.label(), spawn_token)
 }
 
 #[cfg(feature = "tauri")]
@@ -860,12 +1079,45 @@ fn pty_ack(state: State<'_, PtyManager>, id: String, bytes: u64) {
     state.ack_output(&id, bytes);
 }
 
-/// Which of the given sessions have a command running (not just an idle shell).
-/// Backs the "this will end running processes" confirmation before a close.
+/// The sessions this window's previous page showed, when its page was reloaded (REL2-04).
+/// Handed over once: the reloaded page attaches to each (`pty_handoff_finish`) instead of
+/// starting new shells next to the old ones.
 #[cfg(feature = "tauri")]
 #[tauri::command(async)]
-fn pty_busy_sessions(state: State<'_, PtyManager>, ids: Vec<String>) -> Vec<String> {
-    state.busy_sessions(&ids)
+fn pty_reattach_take(
+    window: tauri::WebviewWindow,
+    state: State<'_, PtyManager>,
+) -> Vec<pty::DetachedSession> {
+    state.take_detached(window.label())
+}
+
+/// A page started loading in a terminal window. Its first load is the window starting; a
+/// later one is a reload, whose running shells are kept for the new page (REL2-04).
+#[cfg(feature = "tauri")]
+fn on_terminal_page_load<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str) {
+    if !terminal_windows::is_terminal_label(label) {
+        return;
+    }
+    if app.state::<terminal_windows::PageLoads>().started(label) {
+        let detached = app.state::<PtyManager>().detach_for_reload(label);
+        // A close or quit question the old page was asking is gone with it.
+        app.state::<close_requests::CloseRequests>().forget(label);
+        if detached > 0 {
+            eprintln!("kai: window {label} reloaded; {detached} terminal session(s) kept for it");
+        }
+    }
+}
+
+/// What the live sessions among `ids` (every session, in every window, when `ids` is omitted)
+/// are doing: the running-work policy's input (`running_work.rs`). Backs the confirmation
+/// before a close, a shell switch, an update and a quit.
+#[cfg(feature = "tauri")]
+#[tauri::command(async)]
+fn pty_work_report(
+    state: State<'_, PtyManager>,
+    ids: Option<Vec<String>>,
+) -> running_work::WorkReport {
+    state.work_report(ids.as_deref())
 }
 
 #[cfg(feature = "tauri")]
@@ -964,12 +1216,32 @@ pub fn run() {
         set_taskbar_identity(&context.config().identifier);
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
+        // Every window loads only the app's own page (S7; `window_policy::navigation_allowed`).
+        .plugin(window_policy::navigation_guard())
         .manage(pty_manager)
         .manage(terminal_windows::WindowSeeds::default())
         .manage(terminal_windows::IncomingTabs::default())
         .manage(close_requests::CloseRequests::default())
+        .manage(running_work::Lifecycle::default())
+        .manage(terminal_windows::PageLoads::default())
         .manage(shared_agent::SharedAgentService::default())
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                on_terminal_page_load(webview.app_handle(), webview.label());
+            }
+        })
+        .on_menu_event(|app, event| {
+            if event.id() == QUIT_MENU_ID {
+                request_app_quit(app);
+            }
+        });
+    // macOS: Cmd+Q asks before ending running commands (see `app_menu`). The other platforms
+    // have no app menu: quitting there is closing the last window, which `CloseRequested` asks
+    // about.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_menu);
+    builder
         // Single-instance enforcement (Windows / Linux / macOS): a second
         // launch never starts a second process (no duplicate "ghost" app).
         // The plugin routes it here in the FIRST (already running) process.
@@ -1055,7 +1327,14 @@ pub fn run() {
                             std::thread::sleep(close_requests::ANSWER_WAIT);
                             let requests: State<'_, close_requests::CloseRequests> =
                                 waiting.app_handle().state();
-                            if requests.approve_if_unanswered(waiting.label(), question) {
+                            // Unanswered: close on the user's behalf only when that ends no
+                            // work. Otherwise the close is approved and the user's next close
+                            // request goes through: pressing close again is the confirmation
+                            // a page that cannot answer cannot ask for (REL2-03).
+                            if requests.approve_if_unanswered(waiting.label(), question)
+                                && !work_ended_by_closing(waiting.app_handle(), waiting.label())
+                                    .at_risk()
+                            {
                                 let _ = waiting.close();
                             }
                         });
@@ -1084,8 +1363,10 @@ pub fn run() {
                     app.state::<terminal_windows::WindowSeeds>().discard(&label);
                     app.state::<terminal_windows::IncomingTabs>()
                         .discard(&label);
+                    app.state::<terminal_windows::PageLoads>().forget(&label);
                     let pty: State<'_, PtyManager> = app.state();
                     pty.close_sessions_owned_by(&label);
+                    pty.forget_detached(&label);
                 });
             }
             tauri::WindowEvent::Destroyed if window.label() == MUSIC_PIP_LABEL => {
@@ -1105,6 +1386,7 @@ pub fn run() {
             open_shared_chat_window,
             close_shared_chat_window,
             music_relay_url,
+            music_pip_event,
             get_available_shells,
             get_ai_cli_status,
             get_ai_cli_details,
@@ -1151,7 +1433,9 @@ pub fn run() {
             resize_pty,
             close_pty,
             get_pty_cwd,
-            pty_busy_sessions,
+            pty_work_report,
+            pty_reattach_take,
+            quit_app,
             pty_ack,
             call_watch_set_enabled,
             get_system_terminal_config,

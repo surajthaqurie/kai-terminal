@@ -1,7 +1,7 @@
-import { PtyService } from "./ptyService";
+import { ALL_SESSIONS, describeWork, type WorkReport } from "./runningWork";
 
-/** What a close would end; decides the wording of the confirmation. */
-export type CloseKind = "tab" | "pane" | "window" | "workspace";
+/** What an operation would end; decides the wording of the confirmation. */
+export type CloseKind = "tab" | "pane" | "window" | "workspace" | "update" | "quit";
 
 export interface CloseConfirmation {
   title: string;
@@ -9,64 +9,70 @@ export interface CloseConfirmation {
   confirmLabel: string;
 }
 
+/** The panes behind a {@link WorkReport}, in the order given. */
+export interface PanesAtRisk {
+  /** Panes with a command running. */
+  running: string[];
+  /** Panes whose state Kai could not determine (protected like running ones). */
+  unknown: string[];
+}
+
 /**
- * Which of `paneIds` have a command running right now, in the order given.
- *
- * `backendIdOf` maps a pane to its live shell session (null while it has none,
- * e.g. a restored tab that was never shown). Any failure counts as "none busy":
- * checking must never be able to stop the user from closing something.
+ * Which of `paneIds` the report puts at risk. `backendIdOf` maps a pane to its live shell
+ * session (null while it has none, e.g. a restored tab that was never shown: nothing can be
+ * running there). A pane is reported once per session.
  */
-export async function findBusyPanes(
+export function panesAtRisk(
   paneIds: readonly string[],
   backendIdOf: (paneId: string) => string | null | undefined,
-  busySessions: (ids: string[]) => Promise<string[]> = (ids) => PtyService.busySessions(ids)
-): Promise<string[]> {
-  const ids = liveSessionIds(paneIds, backendIdOf);
-  if (ids.length === 0) return [];
-  let busy: Set<string>;
-  try {
-    busy = new Set(await busySessions(ids));
-  } catch {
-    return [];
-  }
-  // Several panes can't share a session, but a pane is reported once per session anyway.
+  report: WorkReport
+): PanesAtRisk {
+  const running = new Set(report.running);
+  const unknown = new Set(report.unknown);
+  const everything = unknown.has(ALL_SESSIONS);
   const seen = new Set<string>();
-  return paneIds.filter((paneId) => {
+  const out: PanesAtRisk = { running: [], unknown: [] };
+  for (const paneId of paneIds) {
     const id = backendIdOf(paneId);
-    if (!id || !busy.has(id) || seen.has(id)) return false;
+    if (!id || seen.has(id)) continue;
+    if (running.has(id)) out.running.push(paneId);
+    else if (everything || unknown.has(id)) out.unknown.push(paneId);
+    else continue;
     seen.add(id);
-    return true;
-  });
+  }
+  return out;
 }
 
-/** How many of `paneIds` have a command running right now (see {@link findBusyPanes}). */
-export async function countBusyPanes(
-  paneIds: readonly string[],
-  backendIdOf: (paneId: string) => string | null | undefined,
-  busySessions?: (ids: string[]) => Promise<string[]>
-): Promise<number> {
-  return (await findBusyPanes(paneIds, backendIdOf, busySessions)).length;
-}
-
-/** A tab that has running commands a close would end, for the confirmation's list. */
+/** A tab with work a close would end, for the confirmation's list. */
 export interface BusyTab {
   id: string;
   title: string;
   color?: string;
   /** Running commands in this tab (one per busy pane). */
   running: number;
+  /** Terminals in this tab Kai could not check (present only when there are some). */
+  unknown?: number;
 }
 
-/** The tabs behind `busyPaneIds`, in tab order, with how many commands each runs. */
+/**
+ * The tabs behind `busyPaneIds` (and `unknownPaneIds`), in tab order, with how many commands
+ * each runs and how many of its terminals could not be checked.
+ */
 export function busyTabsOf(
   tabs: readonly { id: string; title: string; color?: string; panes: readonly { id: string }[] }[],
-  busyPaneIds: readonly string[]
+  busyPaneIds: readonly string[],
+  unknownPaneIds: readonly string[] = []
 ): BusyTab[] {
   const busy = new Set(busyPaneIds);
+  const unsure = new Set(unknownPaneIds);
   const out: BusyTab[] = [];
   for (const tab of tabs) {
     const running = tab.panes.filter((p) => busy.has(p.id)).length;
-    if (running > 0) out.push({ id: tab.id, title: tab.title, color: tab.color, running });
+    const unknown = tab.panes.filter((p) => unsure.has(p.id)).length;
+    if (running === 0 && unknown === 0) continue;
+    const row: BusyTab = { id: tab.id, title: tab.title, color: tab.color, running };
+    if (unknown > 0) row.unknown = unknown;
+    out.push(row);
   }
   return out;
 }
@@ -84,29 +90,41 @@ export function liveSessionIds(
   return [...ids];
 }
 
-/** Confirmation text for closing `kind` while `busy` panes still run a command. */
-export function describeClose(kind: CloseKind, busy: number): CloseConfirmation {
-  const what =
-    busy === 1 ? "a command that is still running" : `${busy} commands that are still running`;
+/**
+ * Confirmation text for `kind` while `running` panes run a command and `unknown` panes could
+ * not be checked. `elsewhere` counts the work in other windows (an update or a quit ends it too).
+ */
+export function describeClose(
+  kind: CloseKind,
+  running: number,
+  unknown = 0,
+  elsewhere = 0
+): CloseConfirmation {
+  const what = describeWork(running, unknown);
+  const them = running + unknown === 1 ? "it" : "them";
+  const others =
+    elsewhere > 0
+      ? ` (${elsewhere} in ${elsewhere === 1 ? "another window" : "other windows"})`
+      : "";
   switch (kind) {
     case "pane":
       return {
         title: "Close this pane?",
-        message: `This pane has ${what}. Closing it ends the command.`,
+        message: `This pane has ${what}. Closing it ends ${
+          unknown === 0 ? "the command" : "anything running there"
+        }.`,
         confirmLabel: "Close pane",
       };
     case "tab":
       return {
         title: "Close this tab?",
-        message: `This tab has ${what}. Closing it ends ${busy === 1 ? "it" : "them"}.`,
+        message: `This tab has ${what}. Closing it ends ${them}.`,
         confirmLabel: "Close tab",
       };
     case "window":
       return {
         title: "Close this window?",
-        message: `This is the last tab and it has ${what}. Closing it ends ${
-          busy === 1 ? "it" : "them"
-        } and closes the window.`,
+        message: `This is the last tab and it has ${what}. Closing it ends ${them} and closes the window.`,
         confirmLabel: "Close window",
       };
     case "workspace":
@@ -114,6 +132,18 @@ export function describeClose(kind: CloseKind, busy: number): CloseConfirmation 
         title: "Replace the open tabs?",
         message: `Loading this workspace closes every open tab, and ${what} will be ended.`,
         confirmLabel: "Load workspace",
+      };
+    case "update":
+      return {
+        title: "Install the update now?",
+        message: `Kai quits to install the update and reopens by itself. That ends ${what}${others}. Cancel to keep working; the update stays ready to install.`,
+        confirmLabel: "Install and restart",
+      };
+    case "quit":
+      return {
+        title: "Quit Kai?",
+        message: `Quitting closes every window and ends ${what}${others}.`,
+        confirmLabel: "Quit Kai",
       };
   }
 }

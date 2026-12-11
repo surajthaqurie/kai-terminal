@@ -12,9 +12,47 @@ import reactHooks from "eslint-plugin-react-hooks";
 
 const files = ["src/**/*.{ts,tsx}", "e2e/**/*.ts"];
 
+// Node.js scripts (build, release, CI helpers; CI2-10): plain JavaScript modules. The globals
+// they may use are listed here rather than pulled from the `globals` package (no new dependency).
+const scriptFiles = ["scripts/**/*.mjs"];
+const nodeGlobals = Object.fromEntries(
+  [
+    "AbortController",
+    "AbortSignal",
+    "Buffer",
+    "URL",
+    "URLSearchParams",
+    "TextDecoder",
+    "TextEncoder",
+    "clearInterval",
+    "clearTimeout",
+    "console",
+    "fetch",
+    "process",
+    "queueMicrotask",
+    "setImmediate",
+    "setInterval",
+    "setTimeout",
+    "structuredClone",
+  ].map((name) => [name, "readonly"])
+);
+
 export default tseslint.config(
   { ignores: ["**/node_modules/**", "dist/**", "src-tauri/**", "kai-website/**"] },
   { ...js.configs.recommended, files },
+  {
+    ...js.configs.recommended,
+    files: scriptFiles,
+    languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: nodeGlobals },
+    rules: {
+      ...js.configs.recommended.rules,
+      "prefer-const": ["error", { ignoreReadBeforeAssign: true }],
+      "no-unused-vars": [
+        "error",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrors: "none" },
+      ],
+    },
+  },
   ...tseslint.configs.recommended.map((config) => ({ ...config, files })),
   {
     files,

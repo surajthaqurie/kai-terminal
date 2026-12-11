@@ -107,6 +107,12 @@ import { runGitAction } from "../services/projectService";
 import { PtyService } from "../services/ptyService";
 
 const LAYOUT_KEY = "terminal_tab_layout_v1";
+/** A running-work report (`services/runningWork.ts`) in which `running` have a command running. */
+const work = (running: string[], unknown: string[] = []) => ({
+  sessions: running.length + unknown.length,
+  running,
+  unknown,
+});
 
 let container: HTMLDivElement;
 let root: Root;
@@ -1627,8 +1633,8 @@ describe("App shell: footer shell picker", () => {
   const liveShell = (pane: string, running: boolean) => {
     registry.liveSessions.set(pane, `backend-${pane}`);
     return vi
-      .spyOn(PtyService, "busySessions")
-      .mockResolvedValue(running ? [`backend-${pane}`] : []);
+      .spyOn(PtyService, "workReport")
+      .mockResolvedValue(work(running ? [`backend-${pane}`] : []));
   };
 
   it("is the first footer item, ahead of the mode pill, and names the current shell", async () => {
@@ -1674,6 +1680,87 @@ describe("App shell: footer shell picker", () => {
     expect(beside.cwd).toBe("/work/proj");
     expect(chip().textContent).toContain("Zsh (Mock)");
     expect(container.querySelector(".toast-info")?.textContent).toContain("Nothing was stopped");
+  });
+
+  /** The terminal was left untouched and the chosen shell opened beside it. */
+  const openedBeside = (id: string) => {
+    expect(registry.panes.get(id)!.selectedShell.id).toBe("bash");
+    expect(registry.panes.get(id)!.resetKey ?? 0).toBe(0);
+    const ids = terminalsIn(0);
+    expect(ids).toHaveLength(2);
+    expect(registry.panes.get(ids[1])!.selectedShell.id).toBe("zsh");
+  };
+
+  it("REL2-01: a terminal Kai cannot check is never restarted; the shell opens beside it", async () => {
+    await mount();
+    const id = paneId(0);
+    registry.liveSessions.set(id, `backend-${id}`);
+    vi.spyOn(PtyService, "workReport").mockResolvedValue(work([], [`backend-${id}`]));
+    await pick("Zsh");
+    expect(dialog()).toBeNull();
+    openedBeside(id);
+    expect(container.querySelector(".toast-info")?.textContent).toContain(
+      "Kai could not confirm this terminal is idle"
+    );
+  });
+
+  it("REL2-01: a failed check is treated as unknown, never as idle", async () => {
+    await mount();
+    const id = paneId(0);
+    registry.liveSessions.set(id, `backend-${id}`);
+    vi.spyOn(PtyService, "workReport").mockRejectedValue(new Error("backend unavailable"));
+    await pick("Zsh");
+    openedBeside(id);
+  });
+
+  it("REL2-01: a terminal that restarted while it was being checked is left alone", async () => {
+    await mount();
+    const id = paneId(0);
+    registry.liveSessions.set(id, `backend-${id}`);
+    vi.spyOn(PtyService, "workReport").mockImplementation(async () => {
+      registry.liveSessions.set(id, `backend-${id}-respawned`);
+      return work([]);
+    });
+    await pick("Zsh");
+    openedBeside(id);
+  });
+
+  it("REL2-01: rapid repeated picks act once, on the first choice", async () => {
+    await mount();
+    const id = paneId(0);
+    registry.liveSessions.set(id, `backend-${id}`);
+    let answer: (r: ReturnType<typeof work>) => void = () => {};
+    const check = vi
+      .spyOn(PtyService, "workReport")
+      .mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    await pick("Zsh");
+    await pick("Bash"); // while the first is still being checked
+    await pick("Zsh");
+    expect(check).toHaveBeenCalledTimes(1);
+    await act(async () => answer(work([`backend-${id}`])));
+    await flush();
+    openedBeside(id);
+  });
+
+  it("REL2-01: with several terminals, only the focused one is checked and switched", async () => {
+    await mount();
+    await splitVerticalKey();
+    const [first, second] = terminalsIn(0);
+    registry.liveSessions.set(first, `backend-${first}`);
+    registry.liveSessions.set(second, `backend-${second}`);
+    // The first terminal runs a command; the focused (second) one is idle.
+    const check = vi
+      .spyOn(PtyService, "workReport")
+      .mockImplementation(async (ids?: string[]) =>
+        work((ids ?? []).filter((s) => s === `backend-${first}`))
+      );
+    await focusPane(second);
+    await pick("Zsh");
+    expect(check).toHaveBeenCalledWith([`backend-${second}`]);
+    expect(registry.panes.get(second)!.selectedShell.id).toBe("zsh");
+    expect(registry.panes.get(second)!.resetKey).toBe(1);
+    expect(registry.panes.get(first)!.resetKey ?? 0).toBe(0);
+    expect(terminalsIn(0)).toHaveLength(2);
   });
 
   it("choosing the shell already running does nothing", async () => {
@@ -1741,7 +1828,7 @@ describe("App shell: closing live work asks first", () => {
   it("closes an idle tab immediately, with no dialog", async () => {
     await mount();
     await newTabKey();
-    const busy = vi.spyOn(PtyService, "busySessions").mockResolvedValue([]);
+    const busy = vi.spyOn(PtyService, "workReport").mockResolvedValue(work([]));
     liveShell(paneId(1), false);
     await click(closeTabButton("Terminal 2"));
     expect(busy).toHaveBeenCalledTimes(1); // asked once; nothing was running
@@ -1752,7 +1839,7 @@ describe("App shell: closing live work asks first", () => {
   it("does not even query the backend for a tab whose shell never started", async () => {
     await mount();
     await newTabKey();
-    const busy = vi.spyOn(PtyService, "busySessions");
+    const busy = vi.spyOn(PtyService, "workReport");
     await click(closeTabButton("Terminal 2"));
     expect(busy).not.toHaveBeenCalled();
     expect(tabTitles()).toEqual(["Terminal 1"]);
@@ -1762,7 +1849,7 @@ describe("App shell: closing live work asks first", () => {
     await mount();
     await newTabKey();
     const running = liveShell(paneId(1), true);
-    vi.spyOn(PtyService, "busySessions").mockResolvedValue(running);
+    vi.spyOn(PtyService, "workReport").mockResolvedValue(work(running));
 
     await click(closeTabButton("Terminal 2"));
     expect(dialog()).not.toBeNull();
@@ -1778,7 +1865,7 @@ describe("App shell: closing live work asks first", () => {
     await mount();
     await newTabKey();
     const running = liveShell(paneId(1), true);
-    vi.spyOn(PtyService, "busySessions").mockResolvedValue(running);
+    vi.spyOn(PtyService, "workReport").mockResolvedValue(work(running));
 
     await click(closeTabButton("Terminal 2"));
     await click(dialogButton("Close tab"));
@@ -1790,7 +1877,7 @@ describe("App shell: closing live work asks first", () => {
     await mount();
     await newTabKey();
     const running = liveShell(paneId(1), true);
-    const busy = vi.spyOn(PtyService, "busySessions").mockResolvedValue(running);
+    const busy = vi.spyOn(PtyService, "workReport").mockResolvedValue(work(running));
 
     await press("KeyW", "w", { ctrl: true, shift: true });
     await flush();
@@ -1809,7 +1896,7 @@ describe("App shell: closing live work asks first", () => {
     // The second pane is the active one after a split.
     const running = liveShell(second, true);
     liveShell(first, false);
-    vi.spyOn(PtyService, "busySessions").mockResolvedValue(running);
+    vi.spyOn(PtyService, "workReport").mockResolvedValue(work(running));
 
     await press("KeyW", "w", { alt: true, shift: true });
     await flush();
@@ -1834,7 +1921,7 @@ describe("App shell: closing live work asks first", () => {
   it("asks before a workspace load replaces tabs that run a command", async () => {
     await mount();
     const running = liveShell(paneId(0), true);
-    vi.spyOn(PtyService, "busySessions").mockResolvedValue(running);
+    vi.spyOn(PtyService, "workReport").mockResolvedValue(work(running));
     const workspace = {
       id: "w1",
       name: "W",
@@ -1862,7 +1949,7 @@ describe("App shell: closing live work asks first", () => {
     await newTabKey();
     const second = paneId(1);
     const running = liveShell(second, true);
-    const busy = vi.spyOn(PtyService, "busySessions").mockResolvedValue(running);
+    const busy = vi.spyOn(PtyService, "workReport").mockResolvedValue(work(running));
     await exitPane(second, 0);
     expect(dialog()).toBeNull();
     expect(busy).not.toHaveBeenCalled();

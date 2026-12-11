@@ -326,12 +326,6 @@ pub fn check_windows_build_supported(build: u32) -> Result<(), TerminalError> {
     }
 }
 
-/// Verifies host PTY support before attempting `openpty`/ConPTY creation.
-/// On Windows, queries the current build number ONCE per process (cached in
-/// a `OnceLock`) and rejects unsupported hosts with an actionable error
-/// instead of a cryptic ConPTY failure. Caching matters: every PTY spawn
-/// previously ran `cmd /c ver` synchronously, adding seconds to session open.
-/// On Unix/macOS this is a no-op (native `openpty` is always present).
 /// Applies `CREATE_NO_WINDOW` on Windows so helper spawns (`reg`,
 /// `cmd`, editors) never flash a `conhost.exe` window behind the main
 /// window and never steal focus. No-op on other OSes.
@@ -378,6 +372,12 @@ pub fn warm_host_pty_cache() {
 #[cfg(target_os = "windows")]
 static BUILD_CACHE: OnceLock<u32> = OnceLock::new();
 
+/// Verifies host PTY support before attempting `openpty`/ConPTY creation.
+/// On Windows, queries the current build number ONCE per process (cached in
+/// a `OnceLock`) and rejects unsupported hosts with an actionable error
+/// instead of a cryptic ConPTY failure. Caching matters: every PTY spawn
+/// previously ran `cmd /c ver` synchronously, adding seconds to session open.
+/// On Unix/macOS this is a no-op (native `openpty` is always present).
 pub fn check_host_pty_support() -> Result<(), TerminalError> {
     #[cfg(target_os = "windows")]
     {
@@ -516,7 +516,8 @@ pub fn wsl_failure_hint() -> &'static str {
 /// at the Windows/Linux boundary and `kai <agent>` refuses to run inside WSL.
 /// Existing entries (including their `/p`, `/l`, `/u`, `/w` flags) are kept as
 /// they are, and a name that is already listed (any flags, any case) is not
-/// added again.
+/// added again. A name may carry its own flags (`PROMPT_COMMAND/u`); they are
+/// used only when the name is added.
 pub fn wsl_env_forward(existing: Option<&str>, names: &[&str]) -> String {
     let mut entries: Vec<String> = existing
         .unwrap_or("")
@@ -525,10 +526,11 @@ pub fn wsl_env_forward(existing: Option<&str>, names: &[&str]) -> String {
         .map(str::to_string)
         .collect();
     for name in names {
+        let bare = name.split('/').next().unwrap_or(name);
         let listed = entries.iter().any(|e| {
             e.split('/')
                 .next()
-                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                .is_some_and(|n| n.eq_ignore_ascii_case(bare))
         });
         if !listed {
             entries.push((*name).to_string());
@@ -2513,6 +2515,24 @@ mod tests {
         assert_eq!(
             wsl_env_forward(Some("KAI_TERMINAL_EXTRA"), &["KAI_TERMINAL"]),
             "KAI_TERMINAL_EXTRA:KAI_TERMINAL"
+        );
+    }
+
+    #[test]
+    fn test_wsl_env_forward_names_with_flags() {
+        // The prompt marker's PROMPT_COMMAND goes from Windows to Linux only (`/u`).
+        assert_eq!(
+            wsl_env_forward(None, &["KAI_TERMINAL", "PROMPT_COMMAND/u"]),
+            "KAI_TERMINAL:PROMPT_COMMAND/u"
+        );
+        // Listed already, with other flags or none: the user's entry wins, never a second one.
+        assert_eq!(
+            wsl_env_forward(Some("PROMPT_COMMAND"), &["PROMPT_COMMAND/u"]),
+            "PROMPT_COMMAND"
+        );
+        assert_eq!(
+            wsl_env_forward(Some("prompt_command/w"), &["PROMPT_COMMAND/u"]),
+            "prompt_command/w"
         );
     }
 

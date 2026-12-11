@@ -6,7 +6,21 @@ name: Bundled Node.js update
 # CI then runs on the PR; merging it is the only step that changes what ships. The major line is
 # never changed here (that is a deliberate edit of the file).
 #
-# Needs: Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests".
+# CI2-08: the pull request is opened with a short-lived GitHub App installation token, not
+# GITHUB_TOKEN. GitHub does not start workflows for events caused by GITHUB_TOKEN, so a PR opened
+# with it never got CI and could not satisfy required checks. The workflow's own token stays
+# read-only; only the App token (contents + pull requests, this repository, revoked when the job
+# ends) can push the branch and open the PR.
+#
+# Needs (Settings > Secrets and variables > Actions), see docs/RELEASE_GUIDE.md:
+#   - variable KAI_BOT_CLIENT_ID: the GitHub App's client ID;
+#   - secret   KAI_BOT_PRIVATE_KEY: a private key of that App.
+# The App needs repository permissions Contents: read & write and Pull requests: read & write,
+# installed on this repository only. Without them the run fails at "Check the bot is configured"
+# when there is something to open, and says so.
+#
+# No loop: this runs only on its schedule or by hand, never on push or pull_request, so the
+# App's own push cannot start it again.
 
 on:
   schedule:
@@ -14,17 +28,20 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   bump:
     name: Check for a newer bundled Node.js
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -37,30 +54,62 @@ jobs:
           set -euo pipefail
           line="$(node scripts/update-bundled-node.mjs | tail -n 1)"
           echo "$line"
-          echo "version=$(echo "$line" | sed -E 's/.*latest=([^ ]+).*/\1/')" >> "$GITHUB_OUTPUT"
-          echo "changed=$(echo "$line" | sed -E 's/.*changed=([^ ]+).*/\1/')" >> "$GITHUB_OUTPUT"
+          version="$(echo "$line" | sed -E 's/.*latest=([^ ]+).*/\1/')"
+          changed="$(echo "$line" | sed -E 's/.*changed=([^ ]+).*/\1/')"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::update-bundled-node.mjs printed no usable version: $line"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
-      - name: Verify the new runtime downloads and matches its published checksum
+      # gpg is preinstalled on ubuntu-latest; fetch-node.mjs fails closed without it.
+      - name: Verify the new runtime (release signature, then checksum)
         if: steps.bump.outputs.changed == 'true'
         run: node scripts/fetch-node.mjs && src-tauri/resources/node/node --version
+
+      - name: Check the bot is configured
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          CLIENT_ID: ${{ vars.KAI_BOT_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.KAI_BOT_PRIVATE_KEY != '' }}
+        run: |
+          if [ -z "$CLIENT_ID" ] || [ "$HAS_KEY" != "true" ]; then
+            echo "::error::Node.js ${{ steps.bump.outputs.version }} is available, but the pull request cannot be opened: set the repository variable KAI_BOT_CLIENT_ID and the secret KAI_BOT_PRIVATE_KEY (a GitHub App with Contents and Pull requests write on this repository). See docs/RELEASE_GUIDE.md."
+            exit 1
+          fi
+
+      - name: Create a short-lived App token
+        if: steps.bump.outputs.changed == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.KAI_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.KAI_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Open a pull request
         if: steps.bump.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
           VERSION: ${{ steps.bump.outputs.version }}
         run: |
           set -euo pipefail
           branch="chore/bundled-node-${VERSION}"
-          if gh pr list --head "$branch" --state open --json number --jq 'length' | grep -qv '^0$'; then
-            echo "A pull request for ${VERSION} is already open."
+          # git authenticates through gh with the App token (never written into the remote URL
+          # or the checkout's config by actions/checkout, which kept no credentials).
+          gh auth setup-git
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "Branch $branch already exists: a pull request for ${VERSION} was opened before."
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${APP_SLUG}[bot]@users.noreply.github.com"
           git checkout -b "$branch"
           git add scripts/bundled-node-version.txt
           git commit -m "chore(release): bundle Node.js ${VERSION}"
           git push origin "$branch"
-          gh pr create --title "chore(release): bundle Node.js ${VERSION}" \
-            --body "Automated: nodejs.org lists Node.js ${VERSION} as the newest LTS release of the pinned line. The release workflow verifies the download against the published SHASUMS256.txt. Merge to ship it in the next release."
+          gh pr create --head "$branch" --title "chore(release): bundle Node.js ${VERSION}" \
+            --body "Automated: nodejs.org lists Node.js ${VERSION} as the newest LTS release of the pinned line. This run verified the release's SHASUMS256.txt signature against the Node.js release keys committed in scripts/node-release-keys/ and the download against that file; the release workflow checks both again. Merge to ship it in the next release."

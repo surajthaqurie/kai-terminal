@@ -44,17 +44,9 @@ sudo apt-get update && sudo apt-get install -y \
 
 ## 3. GitHub Actions Secrets Reference
 
-Configure the following secrets in GitHub Repository Settings (`Settings > Secrets and variables > Actions`) for signing releases:
+Release signing needs nine secrets: `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` and `UPDATE_SIGNING_KEY`. A tag release fails without them. What each holds, who sets it and how they are checked: `RELEASE_GUIDE.md`, sections 1.0b to 1.3. A local build needs none of them.
 
-| Secret Name | Supported OS | Purpose |
-| :--- | :--- | :--- |
-| **`TAURI_SIGNING_PRIVATE_KEY`** | All | Private key string for signing Tauri updater bundles. |
-| **`TAURI_KEY_PASSWORD`** | All | Passphrase to decrypt `TAURI_SIGNING_PRIVATE_KEY`. |
-| **`WINDOWS_CERTIFICATE`** | Windows | Base64-encoded Code Signing Certificate (`.pfx`). |
-| **`WINDOWS_CERTIFICATE_PASSWORD`** | Windows | Password for `.pfx` certificate. |
-| **`APPLE_CERTIFICATE`** | macOS | Base64-encoded Developer ID Certificate (`.p12`). |
-| **`APPLE_CERTIFICATE_PASSWORD`** | macOS | Password for `.p12` certificate. |
-| **`APPLE_SIGNING_IDENTITY`** | macOS | Developer ID Application identity string. |
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_KEY_PASSWORD` are no longer used (Kai does not use Tauri's updater plugin).
 
 ---
 

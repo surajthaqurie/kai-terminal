@@ -156,7 +156,7 @@ function contextFiles(text) {
 
 const POLICIES = {
   // One call: the pre-assembled context package.
-  context: async (s, task, env) => {
+  context: async (s, task, _env) => {
     const out = { calls: [], read: new Set(), named: new Set(), spanText: "" };
     const c = await call(s, "kai_get_context", { task: task.task });
     out.calls.push(c);

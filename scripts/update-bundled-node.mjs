@@ -56,7 +56,8 @@ export function pickLatestLts(index, major) {
 
 export function readPinnedVersion(file = VERSION_FILE) {
   const text = fs.readFileSync(file, "utf8").trim();
-  if (!parseVersion(text)) throw new Error(`${file} must hold a version like 24.22.3, got "${text}"`);
+  if (!parseVersion(text))
+    throw new Error(`${file} must hold a version like 24.22.3, got "${text}"`);
   return text.replace(/^v/, "");
 }
 

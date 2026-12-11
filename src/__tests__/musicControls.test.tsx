@@ -87,6 +87,14 @@ describe("MusicPanel action buttons", () => {
     });
   };
 
+  it("sandboxes the player: it can never navigate the app's window or open others", async () => {
+    await render();
+    await paste(LINK);
+    const frame = $<HTMLIFrameElement>("iframe.music-video");
+    const flags = (frame.getAttribute("sandbox") ?? "").split(/\s+/).sort();
+    expect(flags).toEqual(["allow-presentation", "allow-same-origin", "allow-scripts"]);
+  });
+
   it("play/pause, mute and loop reach the player as commands and update the UI", async () => {
     await render();
     await paste(LINK);

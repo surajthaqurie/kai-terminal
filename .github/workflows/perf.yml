@@ -1,0 +1,83 @@
+name: Performance tier
+
+# CI2-07: the wall-clock tests (latency, throughput, "takes under N ms") run here, on purpose,
+# instead of inside the functional suite where a loaded runner made them fail with nothing
+# functionally wrong. `npm run test:perf` (scripts/run-perf-tests.mjs) runs them one at a time
+# and records each number with the machine it ran on (test-results/perf/, uploaded below).
+#
+# Not a merge gate: hosted runners are shared machines, so a number here is a signal to look at,
+# compared with earlier runs of this workflow, not a verdict on a pull request. The ceilings are
+# generous (they catch pathologies such as an unbounded scan, not a few percent). The functional
+# assertions of the same code run in ci.yml on every push. See docs/TESTING.md.
+
+on:
+  schedule:
+    - cron: "41 3 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  perf:
+    name: Perf tier (${{ matrix.target-name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target-name: linux-x86_64
+          - os: windows-latest
+            target-name: windows-x86_64
+          - os: macos-15
+            target-name: macos-aarch64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js v24 environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: "npm"
+          cache-dependency-path: "package-lock.json"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.99.0"
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: "src-tauri"
+          key: perf
+
+      - name: Install Frontend Dependencies
+        run: npm ci
+
+      # Built before the measured run, so compilation never competes with a measurement.
+      - name: Build the Rust test binaries
+        run: |
+          cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib --no-run
+          cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test pty_integration_tests --no-run
+
+      - name: Perf tier (Vitest, then Rust perf_* tests)
+        run: npm run test:perf
+
+      - name: Upload the measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-${{ matrix.target-name }}
+          path: test-results/perf/
+          if-no-files-found: warn
+          retention-days: 90

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   KNOWN_LSP_SERVERS,
   detectInstalledLspServers,
@@ -8,6 +8,8 @@ import {
   definitionLocations,
   queryLspCrossFileReferences,
 } from "../core/lspBridge";
+import fs from "fs";
+import os from "os";
 import nodePath from "path";
 import { pathToFileURL } from "url";
 
@@ -164,15 +166,47 @@ describe("LSP Bridge: Probing, Protocol & Fallbacks", () => {
   });
 });
 
+/**
+ * Puts exactly `installed` (server command names) on PATH, as empty executables, for the
+ * duration of one test. CI2-06: these tests used to `return` (and count as passed) when the
+ * machine happened to have, or lack, a real language server; now each one sets up the case it
+ * tests. Spawning is faked by `spawnControl`, so the empty files are never run.
+ */
+function withServersOnPath(installed: string[]): () => void {
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "kai-lsp-path-"));
+  for (const command of installed) {
+    const file = nodePath.join(dir, command + (process.platform === "win32" ? ".cmd" : ""));
+    fs.writeFileSync(file, "");
+    fs.chmodSync(file, 0o755);
+  }
+  // process.env is case-insensitive on Windows, so PATH also replaces `Path` there.
+  const saved = { PATH: process.env.PATH, PATHEXT: process.env.PATHEXT };
+  process.env.PATH = dir;
+  if (process.platform === "win32") process.env.PATHEXT = ".CMD;.EXE";
+  return () => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+}
+
 describe("LSP Bridge: degraded-contract hardening (KNOWN_LIMITATIONS 1.8.1)", () => {
+  let restorePath: (() => void) | undefined;
   beforeEach(() => {
     spawnControl.mode = "real";
     spawnControl.killCalls = 0;
   });
+  afterEach(() => {
+    restorePath?.();
+    restorePath = undefined;
+  });
 
   it("missing-server path carries the full degraded contract deterministically", async () => {
+    restorePath = withServersOnPath([]); // nothing installed: the degraded path is reached
     const missing = KNOWN_LSP_SERVERS.find((e) => !isCommandAvailable(e.command));
-    if (!missing) return; // every catalogued server installed: degraded path unreachable here
+    if (!missing) throw new Error("fixture: a server is still found on an empty PATH");
     const result = await queryLspCrossFileReferences(
       process.cwd(),
       EXT_FOR_LANGUAGE[missing.language] ?? "probe.ts",
@@ -212,8 +246,10 @@ describe("LSP Bridge: degraded-contract hardening (KNOWN_LIMITATIONS 1.8.1)", ()
   });
 
   it("unresponsive server resolves in degraded mode within the timeout and is reaped", async () => {
+    const server = KNOWN_LSP_SERVERS[0];
+    restorePath = withServersOnPath([server.command]); // one "installed" server, spawn faked
     const present = KNOWN_LSP_SERVERS.find((e) => isCommandAvailable(e.command));
-    if (!present) return; // no live server here: timeout path unreachable
+    if (!present) throw new Error("fixture: the server put on PATH is not found");
     spawnControl.mode = "hang";
     const start = Date.now();
     const result = await queryLspCrossFileReferences(
@@ -236,8 +272,10 @@ describe("LSP Bridge: degraded-contract hardening (KNOWN_LIMITATIONS 1.8.1)", ()
   });
 
   it("crashing server immediately resolves in degraded mode without waiting for timeout", async () => {
+    const server = KNOWN_LSP_SERVERS[0];
+    restorePath = withServersOnPath([server.command]); // one "installed" server, spawn faked
     const present = KNOWN_LSP_SERVERS.find((e) => isCommandAvailable(e.command));
-    if (!present) return;
+    if (!present) throw new Error("fixture: the server put on PATH is not found");
     spawnControl.mode = "crash";
     const start = Date.now();
     const result = await queryLspCrossFileReferences(
@@ -250,7 +288,9 @@ describe("LSP Bridge: degraded-contract hardening (KNOWN_LIMITATIONS 1.8.1)", ()
     );
     const elapsed = Date.now() - start;
     expect(result.degradedMode).toBe(true);
+    // The exit reason (not "timed out") is the proof it did not wait for the 4 s timeout; the
+    // elapsed time is only checked to be under that timeout (CI2-07: a 1 s limit is load-bound).
     expect(result.degradedReason).toContain("exited with code 1");
-    expect(elapsed).toBeLessThan(1000);
+    expect(elapsed).toBeLessThan(4000);
   });
 });

@@ -1,0 +1,2 @@
+# TEST ONLY: throwaway key, generated for src/__tests__/nodeSignature.test.ts
+04019B57F94BAE408B42BA1E8B5F22B6FB82A37B  Kai Test Release Key

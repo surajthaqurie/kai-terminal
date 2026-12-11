@@ -77,7 +77,7 @@ Download the installer for your system from the [latest release](https://github.
 | Linux x64 (any distro)    | `kai_0.2.3_amd64.AppImage`                                                        | `chmod +x kai_*.AppImage && ./kai_*.AppImage`      |
 | Linux ARM64               | `kai_0.2.3_arm64.deb` · `kai-0.2.3-1.aarch64.rpm` · `kai_0.2.3_aarch64.AppImage` | Same as above, ARM build                           |
 
-See [INSTALL.md](INSTALL.md) for details and troubleshooting. On macOS, if Kai is reported as "damaged", the app is not signed yet; INSTALL.md has the one-line fix. Kai checks for updates itself (**Settings → Updates**).
+See [INSTALL.md](INSTALL.md) for details and troubleshooting. Releases after v0.2.3 are signed and notarized (Windows Authenticode, macOS Developer ID). v0.2.3 and earlier were not: on macOS they may be reported as "damaged", and INSTALL.md has the one-line workaround for those versions only. Kai checks for updates itself (**Settings → Updates**).
 
 ## Quick start
 

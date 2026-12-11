@@ -10,7 +10,7 @@
 //! screen). It waits here until the new page asks for it, so nothing large travels
 //! through a URL or `localStorage`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
@@ -99,6 +99,31 @@ impl IncomingTabs {
 
     pub fn discard(&self, label: &str) {
         let _ = self.take_all(label);
+    }
+}
+
+/// Which terminal windows have loaded a page at least once. A window's first page load is its
+/// start; any later one is a reload (F5, the webview recovering from a crash, a dev-server
+/// reload) of a window whose shells are still running (REL2-04, `PtyManager::detach_for_reload`).
+#[derive(Default)]
+pub struct PageLoads(Mutex<HashSet<String>>);
+
+impl PageLoads {
+    /// A page started loading in window `label`. True when it is a reload.
+    pub fn started(&self, label: &str) -> bool {
+        !self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(label.to_string())
+    }
+
+    /// The window is gone; a later window can never reuse its label, but keep the set small.
+    pub fn forget(&self, label: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(label);
     }
 }
 
@@ -434,6 +459,46 @@ mod tests {
         assert!(a.starts_with("term-") && is_terminal_label(&a));
     }
 
+    /// The terminal capability's window glob `term-[0-9]*` (Tauri glob: one digit, then
+    /// anything) also matches look-alikes such as `term-1x`, which `is_terminal_label` refuses
+    /// (S8). Only the backend creates windows, so the gap is harmless as long as every label it
+    /// creates passes both: the config's windows and every `next_label()`.
+    #[test]
+    fn the_backend_never_creates_a_window_label_the_capability_glob_and_is_terminal_label_disagree_on(
+    ) {
+        let glob = |label: &str| {
+            label == MAIN_LABEL
+                || label
+                    .strip_prefix(TERMINAL_PREFIX)
+                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        assert_eq!(
+            capability["windows"],
+            serde_json::json!(["main", "term-[0-9]*"])
+        );
+        // The documented gap: granted by the glob, refused by the backend's own checks.
+        assert!(glob("term-1x") && !is_terminal_label("term-1x"));
+
+        for file in [
+            include_str!("../tauri.conf.json"),
+            include_str!("../tauri.windows.conf.json"),
+            include_str!("../tauri.macos.conf.json"),
+            include_str!("../tauri.linux.conf.json"),
+        ] {
+            let config: serde_json::Value = serde_json::from_str(file).unwrap();
+            for window in config["app"]["windows"].as_array().into_iter().flatten() {
+                let label = window["label"].as_str().unwrap_or(MAIN_LABEL);
+                assert!(is_terminal_label(label) && glob(label), "{label}");
+            }
+        }
+        for _ in 0..1000 {
+            let label = next_label();
+            assert!(is_terminal_label(&label) && glob(&label), "{label}");
+        }
+    }
+
     #[test]
     fn only_the_last_terminal_window_ends_the_app() {
         assert!(closing_ends_app(1));
@@ -490,6 +555,21 @@ mod tests {
         assert_eq!(window_at(&windows, "term-2", 900.0, 100.0), None);
         assert_eq!(window_at(&windows, "term-2", 1200.0, 600.0), None);
         assert_eq!(window_at(&windows, "term-2", f64::NAN, 10.0), None);
+    }
+
+    #[test]
+    fn only_a_second_page_load_of_a_window_is_a_reload() {
+        let loads = PageLoads::default();
+        assert!(
+            !loads.started("main"),
+            "the first page of main is its start"
+        );
+        assert!(!loads.started("term-2"));
+        assert!(loads.started("main"), "the second is a reload");
+        assert!(loads.started("main"));
+        assert!(loads.started("term-2"));
+        loads.forget("term-2");
+        assert!(!loads.started("term-2"));
     }
 
     #[test]

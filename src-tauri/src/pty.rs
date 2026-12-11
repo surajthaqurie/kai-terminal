@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::error::TerminalError;
+use crate::running_work::{Activity, WorkReport};
 use crate::shell::{
     check_host_pty_support, is_wsl_shell_path, validate_and_resolve_cwd,
     validate_and_resolve_shell, wsl_env_forward, wsl_failure_hint, LEAKED_CHROMIUM_ENV,
@@ -238,6 +239,26 @@ pub struct PtySessionHandle {
     /// Closing a session on Unix only sends SIGHUP; this tells the follow-up whether the shell
     /// really went away or has to be killed (REL-04).
     pub reaped: Arc<std::sync::atomic::AtomicBool>,
+    /// Prompt markers seen and commands submitted (see [`PromptState`]).
+    pub prompt: Arc<PromptState>,
+    /// Token the page chose when it asked for this shell (`PtyCreateOptions::spawn_token`), so a
+    /// page that reloaded before it learned the session id can still find its shell (P3-N1).
+    pub spawn_token: Option<String>,
+}
+
+impl PtySessionHandle {
+    /// The session's metadata as the frontend sees it (the cwd as last stored; callers refresh it).
+    fn info(&self) -> PtySessionInfo {
+        PtySessionInfo {
+            id: self.id.clone(),
+            pid: self.pid,
+            shell_path: self.shell_path.clone(),
+            cwd: self.cwd.clone(),
+            cols: self.cols,
+            rows: self.rows,
+            status: self.status.clone(),
+        }
+    }
 }
 
 /// What is needed to finish off a shell that did not leave when asked (Unix).
@@ -361,17 +382,95 @@ fn is_console_helper_process(image_name: &str) -> bool {
 
 /// Unix: the shell is idle at its prompt when it owns the terminal's foreground
 /// process group; anything else in the foreground is a running job. `fg_group`
-/// is the foreground group leader reported by the PTY (`None`: unknown, so not
-/// reported as busy).
+/// is the foreground group leader reported by the PTY; `None` (the query
+/// failed) or a value that cannot be a group is [`Activity::Unknown`], never idle.
 #[cfg(any(unix, test))]
-fn foreground_job_running(shell_pid: u32, fg_group: Option<i64>) -> bool {
-    matches!(fg_group, Some(group) if group > 0 && group != i64::from(shell_pid))
+fn foreground_activity(shell_pid: u32, fg_group: Option<i64>) -> Activity {
+    match fg_group {
+        Some(group) if group > 0 && group == i64::from(shell_pid) => Activity::Idle,
+        Some(group) if group > 0 => Activity::Running,
+        _ => Activity::Unknown,
+    }
 }
 
-/// Windows: true when `shell_pid` has a child process that is not a console
-/// helper — a command the user started (`ping`, a build, an editor...).
+/// What the shell's prompt says about a session (R1). Kai's shell integration makes the shell
+/// print an invisible marker, `OSC 133;A`, each time it draws its prompt (see
+/// [`PROMPT_MARKER_HINT`]); the reader thread sees those markers and `write_to_pty` sees Enter.
+///
+/// The process check alone cannot see work the shell does itself: a PowerShell script or
+/// cmdlet (`.\build.ps1`, `Start-Sleep`, `Copy-Item`), a cmd built-in (`for`, `copy`), or any
+/// command inside `wsl.exe` (its Linux processes are not Windows children of the shell). A
+/// command submitted after the last prompt, with no prompt since, is still running.
+#[derive(Debug, Default)]
+pub struct PromptState {
+    /// The shell has drawn at least one prompt with the marker: its integration is active.
+    markers_seen: std::sync::atomic::AtomicBool,
+    /// Enter (or a newline in pasted text) was sent after the last prompt marker.
+    submitted: std::sync::atomic::AtomicBool,
+}
+
+impl PromptState {
+    /// The shell drew its prompt: whatever was submitted before has finished.
+    pub fn prompt_drawn(&self) {
+        use std::sync::atomic::Ordering;
+        self.submitted.store(false, Ordering::SeqCst);
+        self.markers_seen.store(true, Ordering::SeqCst);
+    }
+
+    /// Input on its way to the shell. A line ending in it submits a command (typed, pasted, or
+    /// written by Kai itself). Called BEFORE the bytes are written: a command that finishes at
+    /// once draws its next prompt after this, never before it.
+    pub fn input(&self, data: &str) {
+        if data.contains(['\r', '\n']) {
+            self.submitted
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// `(markers_seen, submitted)` right now.
+    pub fn snapshot(&self) -> (bool, bool) {
+        use std::sync::atomic::Ordering;
+        (
+            self.markers_seen.load(Ordering::SeqCst),
+            self.submitted.load(Ordering::SeqCst),
+        )
+    }
+}
+
+/// One activity from the OS check (`os`: child processes on Windows, the foreground process
+/// group on Unix) and the prompt state.
+///
+/// - Running when the OS check says so, or when the integration is active (a marker was seen)
+///   and a command was submitted since the last one.
+/// - Idle only when the OS check says idle and, where `markers_required` (Windows), the shell
+///   has shown a marker and nothing was submitted since. A Windows shell that never showed one
+///   (no integration: a shell Kai cannot instrument, a profile or rc file that replaced it, or a
+///   shell still starting) is Unknown: the process check cannot see in-process work, and
+///   unknown is never treated as idle.
+/// - Unix keeps the foreground check as the base (`markers_required` false): no markers means
+///   the behaviour from before the integration existed.
+pub fn combine_activity(
+    os: Activity,
+    markers_seen: bool,
+    submitted: bool,
+    markers_required: bool,
+) -> Activity {
+    if markers_seen && submitted {
+        return Activity::Running;
+    }
+    match os {
+        Activity::Idle if markers_required && !markers_seen => Activity::Unknown,
+        other => other,
+    }
+}
+
+/// Windows: [`Activity::Running`] when `shell_pid` has a child process that is
+/// not a console helper (a command the user started: `ping`, a build, an
+/// editor...), [`Activity::Idle`] when it has none, and [`Activity::Unknown`]
+/// when the process list cannot be read. Work the shell does in its own process
+/// is not visible here; [`combine_activity`] adds the prompt state for that.
 #[cfg(windows)]
-fn windows_shell_has_running_child(shell_pid: u32) -> bool {
+fn windows_shell_activity(shell_pid: u32) -> Activity {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -384,12 +483,17 @@ fn windows_shell_has_running_child(shell_pid: u32) -> bool {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
-            return false;
+            return Activity::Unknown;
         }
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut busy = false;
         let mut more = Process32FirstW(snapshot, &mut entry);
+        if more == 0 {
+            // A snapshot always holds at least this process: an empty one was not read.
+            CloseHandle(snapshot);
+            return Activity::Unknown;
+        }
         while more != 0 {
             if entry.th32ParentProcessID == shell_pid {
                 let len = entry
@@ -405,7 +509,11 @@ fn windows_shell_has_running_child(shell_pid: u32) -> bool {
             more = Process32NextW(snapshot, &mut entry);
         }
         CloseHandle(snapshot);
-        busy
+        if busy {
+            Activity::Running
+        } else {
+            Activity::Idle
+        }
     }
 }
 
@@ -445,6 +553,9 @@ pub struct HandoffRelease {
     /// The shell ended during the move.
     pub exited: bool,
     pub exit_code: Option<i32>,
+    /// More than [`MAX_HELD_BYTES`] was printed while held, so the oldest output was dropped
+    /// (`data` then starts at the beginning of a line). The page says so in the terminal.
+    pub truncated: bool,
 }
 
 #[derive(Default)]
@@ -452,6 +563,26 @@ struct HeldSession {
     chunks: VecDeque<String>,
     bytes: usize,
     exit: Option<Option<i32>>,
+    truncated: bool,
+}
+
+/// After the oldest held output was dropped, the first kept chunk can start in the middle of
+/// an escape sequence (a colour, a cursor move), which would draw garbage. Replay starts after
+/// the first line break instead, where escape sequences do not continue. Text with no line
+/// break at all is kept as it is (there is no better place to start).
+fn start_at_line_boundary(chunks: &mut VecDeque<String>) {
+    let Some(at) = chunks.iter().position(|c| c.contains('\n')) else {
+        return;
+    };
+    chunks.drain(..at);
+    if let Some(first) = chunks.front_mut() {
+        if let Some(nl) = first.find('\n') {
+            first.drain(..=nl);
+        }
+        if first.is_empty() {
+            chunks.pop_front();
+        }
+    }
 }
 
 /// Holds back the output and exit events of sessions that are moving between windows.
@@ -490,7 +621,10 @@ impl HandoffGate {
         slot.chunks.push_back(payload.data);
         while slot.bytes > MAX_HELD_BYTES {
             match slot.chunks.pop_front() {
-                Some(dropped) => slot.bytes -= dropped.len(),
+                Some(dropped) => {
+                    slot.bytes -= dropped.len();
+                    slot.truncated = true;
+                }
                 None => break,
             }
         }
@@ -513,11 +647,15 @@ impl HandoffGate {
     /// Stops holding `id` and returns what was kept, in order. `None` when it was
     /// not held. Events after this call are emitted live again.
     pub fn release(&self, id: &str) -> Option<HandoffRelease> {
-        let slot = self.held.lock().ok()?.remove(id)?;
+        let mut slot = self.held.lock().ok()?.remove(id)?;
+        if slot.truncated {
+            start_at_line_boundary(&mut slot.chunks);
+        }
         Some(HandoffRelease {
             data: slot.chunks.into_iter().collect(),
             exited: slot.exit.is_some(),
             exit_code: slot.exit.flatten(),
+            truncated: slot.truncated,
         })
     }
 
@@ -685,12 +823,33 @@ impl TerminalEventEmitter for GatedEmitter {
     }
 }
 
+/// A session whose window's page reloaded: still running, waiting for the new page
+/// to attach to it (REL2-04). Its output and exit are held in the [`HandoffGate`]
+/// meanwhile, exactly as for a tab moving between windows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DetachedSession {
+    pub id: String,
+    pub shell_path: String,
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
+    /// The token the page gave when it asked for this shell, if any: lets the new page put the
+    /// shell back in the pane that was still waiting for its id when the page reloaded (P3-N1).
+    pub spawn_token: Option<String>,
+}
+
 /// Thread-safe manager for active PTY sessions.
 #[derive(Default)]
 pub struct PtyManager {
     pub sessions: Arc<Mutex<HashMap<String, PtySessionHandle>>>,
     gate: Arc<HandoffGate>,
     routes: Arc<OwnerRoutes>,
+    /// Window label -> its sessions detached by a page reload, until the new page takes them.
+    detached: Mutex<HashMap<String, Vec<DetachedSession>>>,
+    /// Windows whose sessions were ended because the window is gone (labels are never reused).
+    /// Read and written only while the sessions lock is held, so a shell that finishes starting
+    /// for such a window is either seen by the window's cleanup or sees the window is gone (R3).
+    ended_owners: Mutex<std::collections::HashSet<String>>,
     flow_high: u64,
     flow_low: u64,
 }
@@ -740,6 +899,8 @@ impl PtyManager {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             gate: Arc::new(HandoffGate::default()),
             routes: Arc::new(OwnerRoutes::default()),
+            detached: Mutex::new(HashMap::new()),
+            ended_owners: Mutex::new(std::collections::HashSet::new()),
             flow_high: FLOW_HIGH_WATER_BYTES,
             flow_low: FLOW_LOW_WATER_BYTES,
         }
@@ -770,12 +931,31 @@ impl PtyManager {
         self.routes.clone()
     }
 
-    /// Spawns a new native shell attached to a PTY.
+    /// Spawns a new native shell attached to a PTY, owned by no window (tests, tools).
     pub fn create_pty(
         &self,
         emitter: Arc<dyn TerminalEventEmitter>,
         options: PtyCreateOptions,
     ) -> Result<PtySessionInfo, TerminalError> {
+        self.create_pty_for(emitter, options, "", None)
+    }
+
+    /// Spawns a new native shell attached to a PTY, owned by window `owner` from the moment it
+    /// is in the session table (R3: setting the owner afterwards left a gap in which the
+    /// window's cleanup could miss it, and the shell then ran unseen until Kai quit). When the
+    /// window is already gone by the time the shell has started, the shell is ended and an
+    /// error is returned. `spawn_token` is the page's own name for this request (see
+    /// [`PtySessionHandle::spawn_token`]).
+    pub fn create_pty_for(
+        &self,
+        emitter: Arc<dyn TerminalEventEmitter>,
+        options: PtyCreateOptions,
+        owner: &str,
+        spawn_token: Option<String>,
+    ) -> Result<PtySessionInfo, TerminalError> {
+        if let Some(token) = spawn_token.as_deref() {
+            validate_spawn_token(token)?;
+        }
         // Every session's events go through the gate, so a tab can later be moved to
         // another window without losing output (see `HandoffGate`).
         let flow = Arc::new(FlowControl::new(self.flow_high, self.flow_low));
@@ -834,6 +1014,12 @@ impl PtyManager {
         // window" bug. Best-effort only: an explicit user `-Command`/`-File`
         // invocation or a custom PROMPT override opts out (tracking then
         // degrades to today's behavior, never worse).
+        //
+        // The same integration draws the prompt marker (OSC 133;A) that running-work
+        // detection relies on (`PromptState`): cmd.exe through PROMPT, PowerShell through
+        // its wrapped `prompt` function, bash (Git Bash, WSL, Linux, macOS) through
+        // PROMPT_COMMAND below. A shell without it simply shows no markers; on Windows
+        // that makes its state unknown, never idle (`combine_activity`).
         let user_env_has_prompt = options
             .env
             .as_ref()
@@ -903,7 +1089,9 @@ impl PtyManager {
             let existing = user_wslenv.or_else(|| std::env::var("WSLENV").ok());
             cmd.env(
                 "WSLENV",
-                wsl_env_forward(existing.as_deref(), &["KAI_TERMINAL"]),
+                // PROMPT_COMMAND carries the prompt marker into the Linux shell (`/u`: from
+                // Windows to Linux only).
+                wsl_env_forward(existing.as_deref(), &["KAI_TERMINAL", "PROMPT_COMMAND/u"]),
             );
         }
 
@@ -919,6 +1107,21 @@ impl PtyManager {
             for (k, v) in flatpak_cwd_hook_env(&shell_path, user_prompt) {
                 cmd.env(k, v);
             }
+        }
+
+        if is_bash_shell(&shell_path) || is_wsl_shell_path(&shell_path) {
+            // Prompt marker for bash, after any PROMPT_COMMAND already chosen (the caller's,
+            // the Flatpak cwd hook, the inherited one), which keeps running first. An rc file
+            // that assigns PROMPT_COMMAND replaces it: that shell then shows no markers. For
+            // WSL it reaches the distribution's shell through WSLENV (above); a default shell
+            // other than bash there (zsh, fish) ignores it the same way.
+            let current = cmd
+                .get_env(FLATPAK_CWD_HOOK_VAR)
+                .map(|v| v.to_string_lossy().into_owned());
+            cmd.env(
+                FLATPAK_CWD_HOOK_VAR,
+                bash_prompt_marker_command(current.as_deref()),
+            );
         }
 
         let cmd = route_through_flatpak_host(cmd, &cwd);
@@ -965,6 +1168,8 @@ impl PtyManager {
 
         let reaped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reaped_waiter = reaped.clone();
+        let prompt = Arc::new(PromptState::default());
+        let prompt_reader = prompt.clone();
         let handle = PtySessionHandle {
             id: session_id.clone(),
             pid,
@@ -977,19 +1182,31 @@ impl PtyManager {
             cols,
             rows,
             status: SessionStatus::Connected,
-            owner: String::new(),
+            owner: owner.to_string(),
             last_cwd_probe: std::time::Instant::now(),
             reaped,
+            prompt,
+            spawn_token,
         };
 
-        // Store active session in thread-safe map
-        {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .map_err(|e| TerminalError::IoError(format!("Lock failure: {}", e)))?;
+        // Store the session with its owner in one step, and decide under the same lock whether
+        // that window is already gone (`close_sessions_owned_by` marks it under this lock): either
+        // the window's cleanup sees this session, or this sees the window is gone. A poisoned lock
+        // still holds a usable map; refusing to insert would leave the shell running unseen.
+        let owner_gone = {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let gone = !owner.is_empty()
+                && self
+                    .ended_owners
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(owner);
             sessions.insert(session_id.clone(), handle);
-        }
+            if !owner.is_empty() {
+                self.routes.set(&session_id, owner);
+            }
+            gone
+        };
 
         // 1. Dedicated background reader thread for continuous output streaming with flow control
         let id_clone = session_id.clone();
@@ -1024,10 +1241,11 @@ impl PtyManager {
         let reader_thread = std::thread::spawn(move || {
             let mut read_buf = [0u8; READ_BUFFER_CHUNK_BYTES];
             // OSC 7 / 9;9 cwd reports (primary Windows mechanism — see the prompt
-            // integration in `create_pty`). The scanner returns each report once
+            // integration in `create_pty`) and OSC 133;A prompt markers (running-work
+            // detection, see `PromptState`). The scanner returns each sequence once
             // and only retains an incomplete trailing sequence, so sequences
             // split across reads are reassembled without re-parsing old bytes.
-            let mut osc_scanner = OscCwdScanner::default();
+            let mut osc_scanner = OscScanner::default();
 
             loop {
                 match read_retrying(&mut reader, &mut read_buf) {
@@ -1041,7 +1259,14 @@ impl PtyManager {
                         // on Windows, where `resolve_process_cwd` is
                         // unavailable. Frontend xterm parses the same bytes
                         // independently; output forwarding above is untouched.
-                        for osc_cwd in osc_scanner.push(&read_buf[..n]) {
+                        for event in osc_scanner.push(&read_buf[..n]) {
+                            let osc_cwd = match event {
+                                OscEvent::PromptStart => {
+                                    prompt_reader.prompt_drawn();
+                                    continue;
+                                }
+                                OscEvent::Cwd(cwd) => cwd,
+                            };
                             if osc_cwd != last_emitted_cwd && osc_cwd_is_usable(&osc_cwd) {
                                 last_emitted_cwd = osc_cwd.clone();
                                 if let Ok(mut map) = sessions_map_ref.lock() {
@@ -1111,6 +1336,10 @@ impl PtyManager {
         std::thread::spawn(move || {
             let mut child = child;
             let exit_status = child.wait();
+            // Reaped from here on: its pid may be reused by the OS at any moment, so the Unix
+            // close follow-up (`kill_if_still_running`) must stop signalling it NOW, not after
+            // the cleanup below, which can wait for the sessions lock and for ConPTY (R5).
+            reaped_waiter.store(true, std::sync::atomic::Ordering::SeqCst);
             let exit_code = exit_status.ok().map(|status| status.exit_code() as i32);
 
             // Clean up session entry & drop master so reader unblocks (hang fix on Windows ConPTY).
@@ -1118,7 +1347,6 @@ impl PtyManager {
             // sessions lock RELEASED: it can block until the reader drains, and the
             // reader itself takes that lock to publish cwd changes.
             let ended_by_itself = remove_and_drop_outside_lock(&sessions_map, &id_clone_waiter);
-            reaped_waiter.store(true, std::sync::atomic::Ordering::SeqCst);
 
             // Ensure reader thread finishes flushing before exit event is sent
             let _ = reader_thread.join();
@@ -1136,6 +1364,13 @@ impl PtyManager {
             routes_waiter.remove(&id_clone_waiter);
         });
 
+        if owner_gone {
+            // Its window closed while the shell was starting: nobody can ever see this shell.
+            let _ = self.close_pty(&session_id);
+            return Err(TerminalError::InvalidState(format!(
+                "window {owner} closed while its shell was starting; the shell was ended"
+            )));
+        }
         Ok(session_info)
     }
 
@@ -1161,7 +1396,7 @@ impl PtyManager {
         // Grab the per-session writer under a brief map lock, then release
         // the map before touching the pipe: a large paste must not stall
         // other sessions' create/resize/close on the global mutex.
-        let writer_handle: Arc<Mutex<Box<dyn Write + Send>>> = {
+        let (writer_handle, prompt): (Arc<Mutex<Box<dyn Write + Send>>>, Arc<PromptState>) = {
             let sessions = self
                 .sessions
                 .lock()
@@ -1169,12 +1404,15 @@ impl PtyManager {
 
             match sessions.get(id) {
                 Some(session) if session.status == SessionStatus::Connected => {
-                    Arc::clone(&session.writer)
+                    (Arc::clone(&session.writer), Arc::clone(&session.prompt))
                 }
                 Some(_) => return Ok(()),
                 None => return Err(TerminalError::SessionNotFound(id.to_string())),
             }
         };
+        // Before the bytes go out: a command that finishes at once draws its next prompt (and
+        // marker) after this, so it can never be left looking like it is still running.
+        prompt.input(data);
 
         let mut writer = writer_handle
             .lock()
@@ -1259,14 +1497,13 @@ impl PtyManager {
     pub fn close_pty(&self, id: &str) -> Result<(), TerminalError> {
         self.gate.forget(id);
         // Remove under a short lock, then kill WITHOUT holding it so a
-        // slow child cannot block other sessions (hang fix).
-        let mut session = {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .map_err(|e| TerminalError::IoError(format!("Lock failure: {}", e)))?;
-            sessions.remove(id)
-        };
+        // slow child cannot block other sessions (hang fix). A poisoned lock still holds
+        // the session: refusing to close it would leave the shell running (R5).
+        let mut session = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
 
         if let Some(s) = session.as_mut() {
             end_session(s);
@@ -1277,50 +1514,94 @@ impl PtyManager {
         }
     }
 
-    /// Which of `ids` currently have a foreground command running (anything beyond
-    /// an idle shell prompt). Used to ask before closing a tab, pane, or window
-    /// that would kill running work. Unknown or exited ids and any platform
-    /// failure count as NOT busy, so a question is never asked in error and
-    /// closing is never blocked.
+    /// Which of `ids` have a command running for certain (see [`PtyManager::work_report`]
+    /// for the full picture, including sessions whose state is unknown).
     pub fn busy_sessions(&self, ids: &[String]) -> Vec<String> {
         ids.iter()
-            .filter(|id| self.session_is_busy(id))
+            .filter(|id| self.session_activity(id) == Some(Activity::Running))
             .cloned()
             .collect()
     }
 
-    fn session_is_busy(&self, id: &str) -> bool {
-        // Short lock: take what is needed, probe the OS afterwards.
-        let (pid, master) = {
-            let Ok(sessions) = self.sessions.lock() else {
-                return false;
-            };
-            match sessions.get(id) {
-                Some(s) if s.status == SessionStatus::Connected => (s.pid, Arc::clone(&s.master)),
-                _ => return false,
+    /// What the live sessions among `ids` (every session when `None`) are doing, for the
+    /// running-work policy (`running_work.rs`). An id that is not a live session (closed,
+    /// exited, never existed) is left out: ending it cannot end anything. A live session
+    /// whose state cannot be determined is reported as unknown, never as idle.
+    pub fn work_report(&self, ids: Option<&[String]>) -> WorkReport {
+        let ids: Vec<String> = match ids {
+            Some(ids) => ids.to_vec(),
+            None => {
+                let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                let mut all: Vec<String> = sessions.keys().cloned().collect();
+                all.sort();
+                all
             }
         };
-        let Some(pid) = pid else {
-            return false;
+        WorkReport::from_activities(
+            ids.into_iter()
+                .filter_map(|id| self.session_activity(&id).map(|a| (id, a))),
+        )
+    }
+
+    /// [`PtyManager::work_report`] for the sessions shown by window `owner`.
+    pub fn work_report_owned_by(&self, owner: &str) -> WorkReport {
+        let ids: Vec<String> = {
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ids: Vec<String> = sessions
+                .values()
+                .filter(|s| s.owner == owner)
+                .map(|s| s.id.clone())
+                .collect();
+            ids.sort();
+            ids
         };
+        self.work_report(Some(&ids))
+    }
+
+    /// What session `id` is doing; `None` when it is not a live session.
+    fn session_activity(&self, id: &str) -> Option<Activity> {
+        // Short lock: take what is needed, probe the OS afterwards. A poisoned lock still
+        // holds readable data; refusing to look would hide running work.
+        let (pid, master, prompt) = {
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            match sessions.get(id) {
+                Some(s) if s.status == SessionStatus::Connected => {
+                    (s.pid, Arc::clone(&s.master), Arc::clone(&s.prompt))
+                }
+                // Still starting: no command of the user's can be running in it yet.
+                Some(s) if s.status == SessionStatus::Connecting => return Some(Activity::Idle),
+                // Exited or failed: nothing left to end.
+                _ => return None,
+            }
+        };
+        let (markers_seen, submitted) = prompt.snapshot();
+        let os = match pid {
+            None => Activity::Unknown,
+            Some(pid) => Self::os_activity(pid, &master),
+        };
+        Some(combine_activity(os, markers_seen, submitted, cfg!(windows)))
+    }
+
+    /// What the OS says about the shell: its foreground process group (Unix) or its child
+    /// processes (Windows). See [`combine_activity`] for what the prompt state adds.
+    fn os_activity(pid: u32, master: &Mutex<Box<dyn MasterPty + Send>>) -> Activity {
         #[cfg(unix)]
         {
-            let fg_group = master
-                .lock()
-                .ok()
-                .and_then(|m| m.process_group_leader())
-                .map(i64::from);
-            foreground_job_running(pid, fg_group)
+            let Ok(master) = master.lock() else {
+                return Activity::Unknown;
+            };
+            let fg_group = master.process_group_leader().map(i64::from);
+            foreground_activity(pid, fg_group)
         }
         #[cfg(windows)]
         {
             let _ = master;
-            windows_shell_has_running_child(pid)
+            windows_shell_activity(pid)
         }
         #[cfg(not(any(unix, windows)))]
         {
             let _ = (pid, master);
-            false
+            Activity::Unknown
         }
     }
 
@@ -1343,14 +1624,23 @@ impl PtyManager {
     }
 
     /// Ends every session shown by window `owner` (it was closed). Returns how many.
+    ///
+    /// The window is also remembered as gone, under the sessions lock, so a shell still starting
+    /// for it ends as soon as it exists (see [`PtyManager::create_pty_for`]). A poisoned lock is
+    /// recovered, not treated as "no sessions": that would leave the window's shells running
+    /// with nothing showing them (R5).
     pub fn close_sessions_owned_by(&self, owner: &str) -> usize {
-        let ids: Vec<String> = match self.sessions.lock() {
-            Ok(sessions) => sessions
+        let ids: Vec<String> = {
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            self.ended_owners
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(owner.to_string());
+            sessions
                 .values()
                 .filter(|s| s.owner == owner)
                 .map(|s| s.id.clone())
-                .collect(),
-            Err(_) => return 0,
+                .collect()
         };
         for id in &ids {
             let _ = self.close_pty(id);
@@ -1381,13 +1671,108 @@ impl PtyManager {
         self.gate.release(id).unwrap_or_default()
     }
 
+    /// The page of window `owner` is reloading (REL2-04): the page that showed its sessions
+    /// is gone, but the shells and whatever they are running are not. Each session stays
+    /// alive and owned by the window; its output and exit are held (bounded, see
+    /// [`HandoffGate`]) until the new page attaches with [`PtyManager::take_detached`] and
+    /// `handoff_finish`, and the output the old page never acknowledged no longer counts
+    /// against the flow-control budget. Returns how many sessions were detached.
+    ///
+    /// A second reload before the page took them keeps the earlier ones. Sessions that are
+    /// never taken live until their window closes or the app quits, like any other session
+    /// of the window, and both of those go through the running-work question.
+    pub fn detach_for_reload(&self, owner: &str) -> usize {
+        let mut fresh: Vec<DetachedSession> = {
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            sessions
+                .values()
+                .filter(|s| s.owner == owner)
+                .map(|s| {
+                    self.gate.begin(&s.id);
+                    s.flow.reset();
+                    DetachedSession {
+                        id: s.id.clone(),
+                        shell_path: s.shell_path.clone(),
+                        cwd: s.cwd.clone(),
+                        cols: s.cols,
+                        rows: s.rows,
+                        spawn_token: s.spawn_token.clone(),
+                    }
+                })
+                .collect()
+        };
+        fresh.sort_by(|a, b| a.id.cmp(&b.id));
+        let count = fresh.len();
+        let mut detached = self.detached.lock().unwrap_or_else(|e| e.into_inner());
+        let list = detached.entry(owner.to_string()).or_default();
+        for session in fresh {
+            if !list.iter().any(|d| d.id == session.id) {
+                list.push(session);
+            }
+        }
+        if list.is_empty() {
+            detached.remove(owner);
+        }
+        count
+    }
+
+    /// The sessions window `owner` lost to a page reload, handed over exactly once (a second
+    /// call, or a duplicate mount of the page, gets nothing). Includes sessions that ended
+    /// during the reload: their exit is waiting in the gate and is delivered by
+    /// `handoff_finish`, so the new page shows them as ended instead of losing them.
+    pub fn take_detached(&self, owner: &str) -> Vec<DetachedSession> {
+        let taken = self
+            .detached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(owner)
+            .unwrap_or_default();
+        // Sessions that were closed explicitly meanwhile are gone for good (nothing held).
+        taken
+            .into_iter()
+            .filter(|d| self.gate.is_held(&d.id) || self.sessions_contains(&d.id))
+            .collect()
+    }
+
+    /// How many sessions of window `owner` wait for a page to attach to them.
+    pub fn detached_count(&self, owner: &str) -> usize {
+        self.detached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(owner)
+            .map_or(0, Vec::len)
+    }
+
+    /// Window `owner` is gone: drops what was held for its detached sessions. (The live
+    /// ones end with the window through [`PtyManager::close_sessions_owned_by`].)
+    pub fn forget_detached(&self, owner: &str) {
+        let list = self
+            .detached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(owner)
+            .unwrap_or_default();
+        for d in list {
+            self.gate.forget(&d.id);
+        }
+    }
+
+    fn sessions_contains(&self, id: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(id)
+    }
+
     /// Reaps all child process handles on application shutdown.
     pub fn close_all(&self) {
-        let mut drained = if let Ok(mut sessions) = self.sessions.lock() {
-            sessions.drain().collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
+        // A poisoned lock still holds every session: reap them all regardless (R5).
+        let mut drained = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .collect::<Vec<_>>();
         let mut stragglers = Vec::new();
         for (_, mut session) in drained.drain(..) {
             stragglers.push(end_session(&mut session));
@@ -1434,18 +1819,7 @@ impl PtyManager {
             let mut sessions = self.sessions.lock().ok()?;
             let session = sessions.get_mut(id)?;
             let due_pid = take_cwd_probe_slot(session);
-            (
-                PtySessionInfo {
-                    id: session.id.clone(),
-                    pid: session.pid,
-                    shell_path: session.shell_path.clone(),
-                    cwd: session.cwd.clone(),
-                    cols: session.cols,
-                    rows: session.rows,
-                    status: session.status.clone(),
-                },
-                due_pid,
-            )
+            (session.info(), due_pid)
         };
         info.cwd = self.resolve_and_store_cwd(id, due_pid, info.cwd.clone());
         Some(info)
@@ -1458,18 +1832,7 @@ impl PtyManager {
                 .values_mut()
                 .map(|s| {
                     let due_pid = take_cwd_probe_slot(s);
-                    (
-                        PtySessionInfo {
-                            id: s.id.clone(),
-                            pid: s.pid,
-                            shell_path: s.shell_path.clone(),
-                            cwd: s.cwd.clone(),
-                            cols: s.cols,
-                            rows: s.rows,
-                            status: s.status.clone(),
-                        },
-                        due_pid,
-                    )
+                    (s.info(), due_pid)
                 })
                 .collect(),
             Err(_) => return Vec::new(),
@@ -1734,14 +2097,65 @@ fn route_through_flatpak_host(cmd: CommandBuilder, cwd: &str) -> CommandBuilder 
     }
 }
 
-/// PowerShell prompt hook reporting cwd via `OSC 9;9` on every prompt while
-/// preserving the user's prompt text. Passed as a single `-Command` argv
-/// (runs after profiles load, so it wraps a profile-defined `prompt` when
-/// one exists). `Write-Host -NoNewline` keeps the prompt line itself clean;
-/// failures are swallowed so a broken `$PWD` never breaks the prompt.
+/// PowerShell prompt hook: on every prompt it writes the prompt marker
+/// (`OSC 133;A`, see [`PromptState`]) and reports the cwd via `OSC 9;9`, then
+/// draws the user's own prompt. Passed as a single `-Command` argv (runs after
+/// profiles load, so it wraps a profile-defined `prompt`, oh-my-posh and
+/// starship included, the way Windows Terminal's documented shell integration
+/// does). `[char]27` / `[char]7` rather than `` `e ``, which Windows PowerShell
+/// 5.1 does not know. `Write-Host -NoNewline` keeps the prompt line itself
+/// clean; failures are swallowed so a broken `$PWD` never breaks the prompt.
 fn powershell_cwd_hook_script() -> String {
-    "$__kai_o=(GI function:prompt -EA SilentlyContinue).ScriptBlock; function global:prompt{$e=[char]27; try{$l=(Get-Location).Path; Write-Host -NoNewline \"$e]9;9;$l$e\\\"}catch{}; if($__kai_o){&$__kai_o}else{'PS> '}}"
+    "$__kai_o=(GI function:prompt -EA SilentlyContinue).ScriptBlock; function global:prompt{$e=[char]27; $m=\"$e]133;A$([char]7)\"; try{$l=(Get-Location).Path; $m+=\"$e]9;9;$l$e\\\"}catch{}; try{Write-Host -NoNewline $m}catch{}; if($__kai_o){&$__kai_o}else{'PS> '}}"
         .to_string()
+}
+
+/// bash: the shell function that draws the prompt marker. It keeps `$?` exactly as it was
+/// (prompts that show the last exit status read it after PROMPT_COMMAND), and costs no
+/// process: a function and a `printf` builtin.
+const BASH_PROMPT_MARKER_HOOK: &str =
+    "__kai_prompt_mark(){ local s=$?; printf '\\033]133;A\\007'; return $s; }; __kai_prompt_mark";
+
+/// PROMPT_COMMAND that draws the prompt marker after `existing` (which keeps running, first).
+/// Not added twice when `existing` already has it (Kai started from a Kai terminal).
+pub fn bash_prompt_marker_command(existing: Option<&str>) -> String {
+    match existing.map(str::trim) {
+        Some(t) if t.contains("__kai_prompt_mark") => t.to_string(),
+        Some(t) if !t.trim_end_matches(';').trim().is_empty() => {
+            format!(
+                "{}; {BASH_PROMPT_MARKER_HOOK}",
+                t.trim_end_matches(';').trim_end()
+            )
+        }
+        _ => BASH_PROMPT_MARKER_HOOK.to_string(),
+    }
+}
+
+/// True for bash (any directory, with or without `.exe`): Git Bash, MSYS2, Linux, macOS.
+fn is_bash_shell(shell_path: &str) -> bool {
+    let lower = shell_path.to_lowercase();
+    let file = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+    file.strip_suffix(".exe").unwrap_or(file) == "bash"
+}
+
+/// Longest spawn token accepted from the page.
+const MAX_SPAWN_TOKEN_BYTES: usize = 64;
+
+/// A spawn token is the page's own opaque name for one `create_pty` request: short, and only
+/// letters, digits, `-` and `_`, so it is safe to store and hand back.
+fn validate_spawn_token(token: &str) -> Result<(), TerminalError> {
+    let ok = !token.is_empty()
+        && token.len() <= MAX_SPAWN_TOKEN_BYTES
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if ok {
+        Ok(())
+    } else {
+        Err(TerminalError::InvalidState(
+            "Invalid spawn token: use 1-64 letters, digits, '-' or '_'".into(),
+        ))
+    }
 }
 
 /// True when argv already drives PowerShell non-interactively (`-Command`,
@@ -1760,21 +2174,26 @@ fn powershell_args_take_command(args: &[String]) -> bool {
     })
 }
 
-/// cmd.exe PROMPT value reporting cwd via `OSC 9;9` before every prompt.
+/// cmd.exe PROMPT value that draws the prompt marker (`OSC 133;A`, see
+/// [`PromptState`]) and reports cwd via `OSC 9;9` before every prompt.
 /// `$e` = ESC (Windows 10+), `$P` = drive+path. An existing prompt tail is
-/// preserved; prompts that already report cwd are left untouched.
+/// preserved; a part the prompt already has is not added again.
 fn cmd_cwd_prompt_value(existing: Option<&str>) -> String {
     const OSC_PREFIX: &str = "$e]9;9;$P$e\\";
-    match existing {
-        Some(t) if !t.trim().is_empty() => {
-            let trimmed = t.trim();
-            if trimmed.contains("]9;9;") {
-                trimmed.to_string()
-            } else {
-                format!("{OSC_PREFIX}{trimmed}")
-            }
-        }
-        _ => format!("{OSC_PREFIX}$P$G"),
+    const MARKER: &str = "$e]133;A$e\\";
+    let base = match existing.map(str::trim) {
+        Some(t) if !t.is_empty() => t.to_string(),
+        _ => "$P$G".to_string(),
+    };
+    let with_cwd = if base.contains("]9;9;") {
+        base
+    } else {
+        format!("{OSC_PREFIX}{base}")
+    };
+    if with_cwd.contains("]133;A") {
+        with_cwd
+    } else {
+        format!("{MARKER}{with_cwd}")
     }
 }
 
@@ -1867,15 +2286,85 @@ fn parse_osc7_data(data: &[u8]) -> Option<String> {
     {
         return None;
     }
+    let path = accept_reported_cwd(trimmed)?;
     // A report naming another machine (an `ssh` session, a `cat`ed file) describes a folder of
     // THAT machine, not one of ours: taking it would point the git panel and new tabs at a
     // local folder of the same name chosen by whatever printed it (SEC-12). A path that cannot
     // be a folder of this OS (a Linux path under Windows) cannot point at one either, and a WSL
     // shell reports under its own host name, so only native-looking paths need the check.
-    if is_native_path(trimmed) && !osc7_host_is_local(host) {
+    if is_native_path(&path) && !osc7_host_is_local(host) {
         return None;
     }
-    Some(trimmed.to_string())
+    Some(path)
+}
+
+/// A shell-reported folder as Kai keeps it, or `None` to ignore the report.
+///
+/// On Windows a path that can reach another machine (`\\server\share`, `//server/share`,
+/// `\\?\UNC\server\share`, `\\host@SSL\share`, ...) is refused. Whatever printed the report
+/// chose it, and merely looking at it (the folder check, a git probe, a new tab started there)
+/// makes Windows connect to that server and sign in with the user's credentials (SEC2-05). A
+/// local drive path written in the device namespace (`\\?\C:\x`) is kept, as `C:\x`.
+fn accept_reported_cwd(path: &str) -> Option<String> {
+    accept_reported_cwd_for(path, cfg!(windows))
+}
+
+fn accept_reported_cwd_for(path: &str, windows: bool) -> Option<String> {
+    if !windows {
+        // `//x` and `\\x` are ordinary local paths on Unix.
+        return Some(path.to_string());
+    }
+    if let Some(local) = windows_device_drive_path(path) {
+        return Some(local);
+    }
+    if windows_path_may_reach_network(path) {
+        return None;
+    }
+    Some(path.to_string())
+}
+
+/// Whether `path` names, on this OS, a location that may be on another machine. Always
+/// `false` off Windows, where `//server/share` is a local path.
+pub(crate) fn is_network_path(path: &str) -> bool {
+    cfg!(windows) && windows_path_may_reach_network(path)
+}
+
+/// Whether `path`, read as a Windows path, can lead to another machine: anything starting with
+/// two separators (`\\server\share`, `//server/share`, `\\host@SSL\share`, `\\?\UNC\...`,
+/// `\\.\UNC\...`, `\\?\GLOBALROOT\...`) other than a drive in the device namespace
+/// (`\\?\C:\`, `\\.\C:\`), and NT namespace paths (`\??\UNC\...`). Also checked after every
+/// `::`, as PowerShell writes a network folder `Microsoft.PowerShell.Core\FileSystem::\\server\share`.
+/// Drive-letter, root-relative and relative paths are not network paths. Surrounding quotes
+/// are looked through, as the code that later uses a folder strips them (`"\\server\share"`).
+fn windows_path_may_reach_network(path: &str) -> bool {
+    let p = path
+        .trim_matches(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+        .replace('/', "\\");
+    std::iter::once(0)
+        .chain(p.match_indices("::").map(|(i, _)| i + 2))
+        .any(|start| {
+            let part = p[start..].trim_start();
+            part.starts_with(r"\??\")
+                || (part.starts_with(r"\\") && windows_device_drive_path(part).is_none())
+        })
+}
+
+/// `\\?\C:\x` or `\\.\C:\x` (either separator) as the plain drive path `C:\x`; `None` for
+/// anything else.
+fn windows_device_drive_path(path: &str) -> Option<String> {
+    let p = path.trim().replace('/', "\\");
+    let rest = p
+        .strip_prefix(r"\\?\")
+        .or_else(|| p.strip_prefix(r"\\.\"))?;
+    let b = rest.as_bytes();
+    if b.len() < 2 || !b[0].is_ascii_alphabetic() || b[1] != b':' {
+        return None;
+    }
+    match b.get(2) {
+        None => Some(format!("{}\\", rest)),
+        Some(b'\\') => Some(rest.to_string()),
+        Some(_) => None,
+    }
 }
 
 /// Whether `path` is written the way this OS writes its own paths (a drive letter on Windows).
@@ -1936,8 +2425,13 @@ fn host_names_this_machine(host: &str, local: Option<&str>) -> bool {
 
 /// A cwd report is applied only when it names a real folder, if it is a path of this OS. A
 /// Windows-style path (`C:/x`) must exist; a path that cannot belong to this OS (a Linux path
-/// from a WSL shell) cannot be checked here and is accepted as before.
+/// from a WSL shell) cannot be checked here and is accepted as before. A network path is never
+/// usable, and is refused before anything touches it: checking that `\\server\share` is a
+/// folder is itself a connection to that server (SEC2-05).
 fn osc_cwd_is_usable(cwd: &str) -> bool {
+    if is_network_path(cwd) {
+        return false;
+    }
     !is_native_path(cwd) || std::path::Path::new(cwd).is_dir()
 }
 
@@ -1952,8 +2446,17 @@ fn parse_osc9_data(data: &[u8]) -> Option<String> {
     if p.is_empty() || p.len() > 4096 || p.contains('\0') || p.chars().any(|c| (c as u32) < 0x20) {
         None
     } else {
-        Some(p.to_string())
+        accept_reported_cwd(p)
     }
+}
+
+/// An OSC sequence in shell output that the backend acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OscEvent {
+    /// A folder report (OSC 7 or OSC 9;9), already vetted (`accept_reported_cwd`).
+    Cwd(String),
+    /// OSC 133;A: the shell is drawing its prompt (see [`PromptState`]).
+    PromptStart,
 }
 
 /// Scans raw PTY output bytes for completed OSC 7 / OSC 9;9 cwd reports and
@@ -1961,15 +2464,23 @@ fn parse_osc9_data(data: &[u8]) -> Option<String> {
 /// terminators. Incomplete trailing sequences are skipped (callers retain the
 /// unconsumed tail — see [`OscCwdScanner`] — and prepend it to the next chunk).
 pub fn extract_osc_cwds(chunk: &[u8]) -> Vec<String> {
-    scan_osc_cwds(chunk).0
+    scan_osc_events(chunk)
+        .0
+        .into_iter()
+        .filter_map(|e| match e {
+            OscEvent::Cwd(cwd) => Some(cwd),
+            OscEvent::PromptStart => None,
+        })
+        .collect()
 }
 
-/// Like [`extract_osc_cwds`], and also returns how many leading bytes are
-/// fully processed: they hold no report that a later chunk could still
-/// complete, so the caller must not scan them again. Everything from that
-/// offset on is the start of a possibly incomplete trailing sequence
-/// (`ESC`, `ESC ]`, `ESC ] 9`, `ESC ] 9 ; 9`, `ESC ] 7 ; /partial/pa`, ...).
-fn scan_osc_cwds(chunk: &[u8]) -> (Vec<String>, usize) {
+/// Scans for OSC 7 / OSC 9;9 cwd reports and OSC 133;A prompt markers, in order,
+/// and also returns how many leading bytes are fully processed: they hold no
+/// sequence that a later chunk could still complete, so the caller must not scan
+/// them again. Everything from that offset on is the start of a possibly incomplete
+/// trailing sequence (`ESC`, `ESC ]`, `ESC ] 9`, `ESC ] 9 ; 9`, `ESC ] 133 ;`,
+/// `ESC ] 7 ; /partial/pa`, ...).
+fn scan_osc_events(chunk: &[u8]) -> (Vec<OscEvent>, usize) {
     let mut out = Vec::new();
     let mut i = 0;
     // Offset where a not-yet-complete report starts, once the end of `chunk`
@@ -2010,7 +2521,7 @@ fn scan_osc_cwds(chunk: &[u8]) -> (Vec<String>, usize) {
             match find_osc_end(chunk, j) {
                 Some((end, next)) => {
                     if let Some(cwd) = parse_osc7_data(&chunk[j..end]) {
-                        out.push(cwd);
+                        out.push(OscEvent::Cwd(cwd));
                     }
                     i = next;
                     continue;
@@ -2031,7 +2542,29 @@ fn scan_osc_cwds(chunk: &[u8]) -> (Vec<String>, usize) {
                 match find_osc_end(chunk, j) {
                     Some((end, next)) => {
                         if let Some(cwd) = parse_osc9_data(&chunk[j..end]) {
-                            out.push(cwd);
+                            out.push(OscEvent::Cwd(cwd));
+                        }
+                        i = next;
+                        continue;
+                    }
+                    None => {
+                        pending = Some(i);
+                        break;
+                    }
+                }
+            }
+        } else if id == 133 {
+            // FinalTerm / Windows Terminal shell integration: `OSC 133;A` marks the start of
+            // a prompt, optionally with `;key=value` options. B, C and D are not used here.
+            if j >= chunk.len() {
+                pending = Some(i); // `ESC ] 133 ;` at the end
+                break;
+            }
+            if chunk[j] == b'A' {
+                match find_osc_end(chunk, j + 1) {
+                    Some((end, next)) => {
+                        if end == j + 1 || chunk[j + 1] == b';' {
+                            out.push(OscEvent::PromptStart);
                         }
                         i = next;
                         continue;
@@ -2053,33 +2586,67 @@ fn scan_osc_cwds(chunk: &[u8]) -> (Vec<String>, usize) {
 /// beyond this is not a report and is discarded.
 const OSC_SCAN_TAIL_MAX: usize = 8192;
 
-/// Incremental OSC 7 / OSC 9;9 cwd-report scanner for the PTY reader thread.
+/// Incremental scanner for the PTY reader thread: OSC 7 / OSC 9;9 cwd reports and
+/// OSC 133;A prompt markers ([`OscEvent`]).
 ///
-/// Each report is returned exactly once: bytes already parsed are dropped, and
+/// Each sequence is returned exactly once: bytes already parsed are dropped, and
 /// only an incomplete trailing sequence is carried to the next read. (The
 /// previous implementation re-parsed the last 8 KiB on every read, so once
 /// two different reports sat in that window — `cd a`, `cd b` — every later
 /// read containing any ESC re-emitted `a` then `b`, ~100 events for 2 `cd`s.)
+/// A chunk with no ESC and nothing carried over is not scanned or copied at all.
 #[derive(Default)]
-pub struct OscCwdScanner {
+pub struct OscScanner {
     tail: Vec<u8>,
 }
 
-impl OscCwdScanner {
-    /// Feeds the next chunk of PTY output; returns the cwd reports completed by it.
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+impl OscScanner {
+    /// Feeds the next chunk of PTY output; returns the sequences completed by it.
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<OscEvent> {
         // Fast path: an OSC sequence always starts with ESC. Plain-text floods
         // (logs, `cat`, installs) have no ESC at all, so skip the scan.
         if self.tail.is_empty() && !chunk.contains(&0x1B) {
             return Vec::new();
         }
+        if self.tail.is_empty() {
+            // Nothing carried over: scan the chunk where it is, and keep only its unfinished
+            // tail (usually nothing), instead of copying every chunk that has an ESC in it.
+            let (events, consumed) = scan_osc_events(chunk);
+            self.keep_tail(&chunk[consumed..]);
+            return events;
+        }
         self.tail.extend_from_slice(chunk);
-        let (cwds, consumed) = scan_osc_cwds(&self.tail);
+        let (events, consumed) = scan_osc_events(&self.tail);
         self.tail.drain(..consumed);
         if self.tail.len() > OSC_SCAN_TAIL_MAX {
             self.tail.clear();
         }
-        cwds
+        events
+    }
+
+    fn keep_tail(&mut self, rest: &[u8]) {
+        // An unterminated sequence longer than any report is not one: drop it.
+        if rest.len() <= OSC_SCAN_TAIL_MAX {
+            self.tail.extend_from_slice(rest);
+        }
+    }
+}
+
+/// [`OscScanner`] for callers that only want the cwd reports.
+#[derive(Default)]
+pub struct OscCwdScanner(OscScanner);
+
+impl OscCwdScanner {
+    /// Feeds the next chunk of PTY output; returns the cwd reports completed by it.
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+        self.0
+            .push(chunk)
+            .into_iter()
+            .filter_map(|e| match e {
+                OscEvent::Cwd(cwd) => Some(cwd),
+                OscEvent::PromptStart => None,
+            })
+            .collect()
     }
 }
 
@@ -2784,118 +3351,6 @@ mod tests {
     }
 
     #[test]
-    fn test_real_pty_ai_cli_integration() {
-        let _env = crate::test_support::lock_test_env();
-        let agy_path = "/home/kali/.local/bin/agy";
-        if !std::path::Path::new(agy_path).exists() {
-            return; // Skip if agy CLI binary is not present on environment
-        }
-
-        let manager = PtyManager::new();
-        let logs = Arc::new(Mutex::new(Vec::new()));
-        let exited = Arc::new(AtomicBool::new(false));
-
-        let emitter = Arc::new(TestEventEmitter {
-            output_received: logs.clone(),
-            exit_received: exited.clone(),
-        });
-
-        // Test 1: Direct PTY execution of AI CLI help
-        let session_info = manager
-            .create_pty(
-                emitter.clone(),
-                PtyCreateOptions {
-                    shell_path: Some(agy_path.to_string()),
-                    args: Some(vec!["--help".to_string()]),
-                    cwd: None,
-                    cols: 100,
-                    rows: 30,
-                    env: None,
-                },
-            )
-            .expect("Failed to launch agy AI CLI in PTY");
-
-        let mut captured_help = false;
-        for _ in 0..20 {
-            if let Ok(l) = logs.lock() {
-                let text = l.join("");
-                if text.contains("Usage of agy:") {
-                    captured_help = true;
-                    break;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-
-        assert!(
-            captured_help,
-            "AI CLI help output should be captured over PTY stream"
-        );
-        manager.close_pty(&session_info.id).unwrap();
-
-        // Test 2: Interactive shell session running AI CLI version check & Ctrl+C interruption
-        let shell_logs = Arc::new(Mutex::new(Vec::new()));
-        let shell_exited = Arc::new(AtomicBool::new(false));
-        let shell_emitter = Arc::new(TestEventEmitter {
-            output_received: shell_logs.clone(),
-            exit_received: shell_exited.clone(),
-        });
-
-        let shell_session = manager
-            .create_pty(
-                shell_emitter,
-                PtyCreateOptions {
-                    shell_path: None,
-                    args: None,
-                    cwd: None,
-                    cols: 80,
-                    rows: 24,
-                    env: None,
-                },
-            )
-            .expect("Failed to spawn shell session");
-
-        // Execute agy --version command inside interactive PTY shell
-        #[cfg(not(target_os = "windows"))]
-        let version_cmd = format!("{} --version\n", agy_path);
-        #[cfg(target_os = "windows")]
-        let version_cmd = format!("{} --version\r\n", agy_path);
-
-        manager
-            .write_to_pty(&shell_session.id, &version_cmd)
-            .unwrap();
-
-        let mut captured_version = false;
-        for _ in 0..20 {
-            if let Ok(l) = shell_logs.lock() {
-                let text = l.join("");
-                if !text.trim().is_empty() {
-                    captured_version = true;
-                    break;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-
-        assert!(
-            captured_version,
-            "Interactive PTY session should execute agy AI CLI and stream version output"
-        );
-
-        // Send Ctrl+C (\x03) interrupt signal
-        manager.write_to_pty(&shell_session.id, "\x03").unwrap();
-
-        // Test resizing during active AI session
-        let resize_res = manager.resize_pty(&shell_session.id, 120, 40);
-        assert!(
-            resize_res.is_ok(),
-            "Resize during active session should succeed"
-        );
-
-        manager.close_pty(&shell_session.id).unwrap();
-    }
-
-    #[test]
     fn test_split_valid_utf8_buffers_partial_sequences() {
         let _env = crate::test_support::lock_test_env();
         // ASCII fast path drains the buffer without copying leftovers.
@@ -3388,15 +3843,16 @@ mod tests {
     #[test]
     fn test_cmd_prompt_reports_osc99() {
         let _env = crate::test_support::lock_test_env();
+        // The prompt marker (R1) comes first, then the cwd report.
         let def = cmd_cwd_prompt_value(None);
-        assert!(def.starts_with("$e]9;9;$P$e\\"), "got: {def}");
+        assert!(def.starts_with("$e]133;A$e\\$e]9;9;$P$e\\"), "got: {def}");
         assert!(def.ends_with("$P$G"));
         // Existing custom prompt tail is preserved, not replaced.
         let custom = cmd_cwd_prompt_value(Some("$P$G$S"));
-        assert!(custom.starts_with("$e]9;9;$P$e\\"));
+        assert!(custom.starts_with("$e]133;A$e\\$e]9;9;$P$e\\"));
         assert!(custom.ends_with("$P$G$S"), "got: {custom}");
         // Already-integrated prompts are left untouched (no doubling).
-        let already = "$e]9;9;$P$e\\$P$G";
+        let already = "$e]133;A$e\\$e]9;9;$P$e\\$P$G";
         assert_eq!(cmd_cwd_prompt_value(Some(already)), already);
     }
 
@@ -3496,6 +3952,151 @@ mod tests {
         }
     }
 
+    /// SEC2-05: every spelling of a Windows path that can reach another machine is recognised,
+    /// and refused as a reported folder (checked on every OS: the rules are pure string rules).
+    #[test]
+    fn test_windows_network_paths_are_refused_as_reported_folders() {
+        for remote in [
+            r"\\server\share",
+            r"\\server\share\dir",
+            "//server/share",
+            r"\/server/share",
+            r"/\server\share",
+            r"\\?\UNC\server\share",
+            "//?/UNC/server/share",
+            r"\\.\UNC\server\share",
+            r"\\host@SSL\share",
+            r"\\host@SSL@443\DavWWWRoot\x",
+            r"\\192.168.1.5\c$",
+            r"\\?\GLOBALROOT\Device\Mup\server\share",
+            r"\\.\pipe\x",
+            r"\\?\C:folder",
+            r"\??\UNC\server\share",
+            r"Microsoft.PowerShell.Core\FileSystem::\\server\share",
+            r"FileSystem::\\wsl$\Ubuntu\home",
+            "  \\\\server\\share  ",
+            // Quotes are stripped by the code that later opens the folder.
+            r#""\\server\share""#,
+            r"'\\server\share'",
+            r#"" '\\server\share' ""#,
+        ] {
+            assert!(
+                windows_path_may_reach_network(remote),
+                "{remote:?} must count as a network path"
+            );
+            assert_eq!(
+                accept_reported_cwd_for(remote, true),
+                None,
+                "{remote:?} must be refused on Windows"
+            );
+        }
+        for local in [
+            r"C:\Users\kai",
+            "C:/Users/kai",
+            "c:",
+            r"D:\",
+            r"\Users\kai",
+            "/home/kai/proj",
+            r"relative\dir",
+            r"Microsoft.PowerShell.Core\FileSystem::C:\x",
+        ] {
+            assert!(!windows_path_may_reach_network(local), "{local:?} is local");
+            assert_eq!(accept_reported_cwd_for(local, true).as_deref(), Some(local));
+        }
+    }
+
+    #[test]
+    fn test_windows_device_namespace_drive_paths_are_kept_as_drive_paths() {
+        for (reported, kept) in [
+            (r"\\?\C:\folder", r"C:\folder"),
+            (r"\\?\C:\folder\sub dir", r"C:\folder\sub dir"),
+            ("//?/C:/folder", r"C:\folder"),
+            (r"\\.\D:\repo", r"D:\repo"),
+            (r"\\?\C:", r"C:\"),
+            (r"\\?\C:\", r"C:\"),
+        ] {
+            assert!(!windows_path_may_reach_network(reported), "{reported:?}");
+            assert_eq!(
+                accept_reported_cwd_for(reported, true).as_deref(),
+                Some(kept),
+                "{reported:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_unix_paths_are_untouched_by_the_network_rules() {
+        for p in [
+            "//server/share",
+            r"\\server\share",
+            "/home/kai/proj",
+            "/",
+            "//",
+        ] {
+            assert_eq!(accept_reported_cwd_for(p, false).as_deref(), Some(p));
+        }
+        if !cfg!(windows) {
+            assert!(!is_network_path("//server/share"));
+            assert_eq!(
+                extract_osc_cwds(b"\x1b]7;file:////srv/data\x07"),
+                vec!["//srv/data"]
+            );
+        }
+    }
+
+    // Windows only: compiled out elsewhere, so other platforms do not report it as passed.
+    #[cfg(windows)]
+    #[test]
+    fn test_osc_reports_of_network_folders_are_ignored_on_windows() {
+        let _env = crate::test_support::lock_test_env();
+        let reports: [&[u8]; 11] = [
+            b"\x1b]9;9;\\\\server\\share\x07",
+            b"\x1b]9;9;//server/share\x1b\\",
+            b"\x1b]9;9;\\\\?\\UNC\\server\\share\x07",
+            b"\x1b]9;9;\\\\host@SSL\\share\x07",
+            b"\x1b]9;9;Microsoft.PowerShell.Core\\FileSystem::\\\\server\\share\x07",
+            b"\x1b]7;file:////server/share\x07",
+            b"\x1b]7;file://localhost//server/share\x07",
+            b"\x1b]7;file:///%5C%5Cserver%5Cshare\x07",
+            b"\x1b]7;file:///%5C%5C%3F%5CUNC%5Cserver%5Cshare\x07",
+            b"\x1b]7;file://other-pc//server/share\x07",
+            b"\x1b]9;9;\"\\\\server\\share\"\x07",
+        ];
+        for report in reports {
+            assert!(
+                extract_osc_cwds(report).is_empty(),
+                "{:?} must be ignored",
+                String::from_utf8_lossy(report)
+            );
+        }
+        // The reader thread's own gate refuses them too, before any filesystem call.
+        for p in [
+            r"\\server\share",
+            "//server/share",
+            r"\\?\UNC\server\share",
+            r"\\host@SSL\share",
+        ] {
+            assert!(!osc_cwd_is_usable(p), "{p:?}");
+        }
+        // Local folders keep working, also when written in the device namespace.
+        let dir = std::env::temp_dir()
+            .to_string_lossy()
+            .trim_end_matches('\\')
+            .to_string();
+        let seq = format!("\x1b]9;9;\\\\?\\{dir}\x07");
+        let got = extract_osc_cwds(seq.as_bytes());
+        assert_eq!(got, vec![dir.clone()]);
+        assert!(osc_cwd_is_usable(&got[0]));
+        assert_eq!(
+            extract_osc_cwds(b"\x1b]9;9;C:\\Users\\kai\x07"),
+            vec!["C:\\Users\\kai"]
+        );
+        assert_eq!(
+            extract_osc_cwds(b"\x1b]7;file:///C:/Users/kai\x07"),
+            vec!["C:/Users/kai"]
+        );
+    }
+
     #[test]
     fn test_extract_osc_split_across_chunks() {
         let _env = crate::test_support::lock_test_env();
@@ -3519,11 +4120,12 @@ mod tests {
         assert!(!is_console_helper_process("ping.exe"));
         assert!(!is_console_helper_process("cargo.exe"));
         // Unix: the shell owning the foreground group is idle; any other group is a job.
-        assert!(!foreground_job_running(100, Some(100)));
-        assert!(foreground_job_running(100, Some(2500)));
-        assert!(!foreground_job_running(100, None), "unknown is not busy");
-        assert!(!foreground_job_running(100, Some(0)));
-        assert!(!foreground_job_running(100, Some(-1)));
+        assert_eq!(foreground_activity(100, Some(100)), Activity::Idle);
+        assert_eq!(foreground_activity(100, Some(2500)), Activity::Running);
+        // A failed query is unknown, and unknown is never taken to mean idle (REL2).
+        assert_eq!(foreground_activity(100, None), Activity::Unknown);
+        assert_eq!(foreground_activity(100, Some(0)), Activity::Unknown);
+        assert_eq!(foreground_activity(100, Some(-1)), Activity::Unknown);
     }
 
     #[test]
@@ -3532,6 +4134,16 @@ mod tests {
         assert!(manager
             .busy_sessions(&["nope".to_string(), String::new()])
             .is_empty());
+    }
+
+    #[test]
+    fn test_work_report_leaves_out_ids_that_are_not_live_sessions() {
+        // A closed or never-created session cannot lose any work.
+        let manager = PtyManager::new();
+        let report = manager.work_report(Some(&["gone".to_string(), String::new()]));
+        assert_eq!(report, WorkReport::default());
+        assert_eq!(manager.work_report(None), WorkReport::default());
+        assert_eq!(manager.work_report_owned_by("main"), WorkReport::default());
     }
 
     #[test]
@@ -3794,7 +4406,7 @@ mod tests {
             assert!(scanner.push(&[b'a'; 1024]).is_empty());
         }
         assert!(
-            scanner.tail.len() <= OSC_SCAN_TAIL_MAX,
+            scanner.0.tail.len() <= OSC_SCAN_TAIL_MAX,
             "an unterminated report must not grow without bound"
         );
         // It recovers for the next well-formed report.
@@ -3809,7 +4421,7 @@ mod tests {
         for _ in 0..100 {
             assert!(scanner.push(&[b'x'; 32768]).is_empty());
         }
-        assert!(scanner.tail.is_empty());
+        assert!(scanner.0.tail.is_empty());
     }
 
     /// A session whose `Drop` records whether the shared map lock was free —
@@ -3869,5 +4481,402 @@ mod tests {
         {
             let _ = resolve_process_cwd(pid);
         }
+    }
+
+    // ---- R1: prompt markers and running-work detection ------------------------------------
+
+    fn events(bytes: &[u8]) -> Vec<OscEvent> {
+        scan_osc_events(bytes).0
+    }
+
+    #[test]
+    fn prompt_marker_is_found_with_bel_and_st_terminators_and_options() {
+        assert_eq!(events(b"\x1b]133;A\x07"), vec![OscEvent::PromptStart]);
+        assert_eq!(events(b"\x1b]133;A\x1b\\"), vec![OscEvent::PromptStart]);
+        // Options after the kind (fish, Windows Terminal's examples) are allowed.
+        assert_eq!(
+            events(b"\x1b]133;A;cl=m;aid=1\x07"),
+            vec![OscEvent::PromptStart]
+        );
+    }
+
+    #[test]
+    fn other_shell_integration_marks_and_look_alikes_are_not_prompts() {
+        // B (command start), C (output start), D (finished) are not a prompt.
+        for seq in [
+            &b"\x1b]133;B\x07"[..],
+            b"\x1b]133;C\x07",
+            b"\x1b]133;D;0\x07",
+            // Another OSC number, a kind that only starts with A, text without ESC.
+            b"\x1b]1133;A\x07",
+            b"\x1b]133;AB\x07",
+            b"]133;A\x07",
+            b"\x1b[133;A",
+        ] {
+            assert!(events(seq).is_empty(), "{seq:?} is not a prompt marker");
+        }
+    }
+
+    #[test]
+    fn prompt_markers_and_cwd_reports_come_out_in_order_among_noise() {
+        let stream = b"output \x1b[31mred\x1b[0m\r\n\x1b]133;A\x1b\\\x1b]9;9;C:\\one\x1b\\C:\\one>dir\r\n\x1b]0;title\x07listing\x1b]133;A\x07";
+        // OSC 9;9 paths are only accepted where they are native paths: compare the kinds.
+        let kinds: Vec<&str> = events(stream)
+            .iter()
+            .map(|e| match e {
+                OscEvent::PromptStart => "prompt",
+                OscEvent::Cwd(_) => "cwd",
+            })
+            .collect();
+        #[cfg(windows)]
+        assert_eq!(kinds, vec!["prompt", "cwd", "prompt"]);
+        #[cfg(not(windows))]
+        assert_eq!(kinds.first(), Some(&"prompt"));
+        assert_eq!(kinds.iter().filter(|k| **k == "prompt").count(), 2);
+    }
+
+    #[test]
+    fn a_prompt_marker_split_across_reads_is_seen_once() {
+        let marker_bel = b"\x1b]133;A\x07".to_vec();
+        let marker_st = b"\x1b]133;A\x1b\\".to_vec();
+        for marker in [marker_bel, marker_st] {
+            // Every possible split point, and byte by byte.
+            for cut in 1..marker.len() {
+                let mut scanner = OscScanner::default();
+                let mut seen = scanner.push(&marker[..cut]);
+                seen.extend(scanner.push(&marker[cut..]));
+                assert_eq!(seen, vec![OscEvent::PromptStart], "split at {cut}");
+                assert!(scanner.tail.is_empty());
+            }
+            let mut scanner = OscScanner::default();
+            let mut seen = Vec::new();
+            for b in b"text ".iter().chain(marker.iter()).chain(b" more".iter()) {
+                seen.extend(scanner.push(std::slice::from_ref(b)));
+            }
+            assert_eq!(seen, vec![OscEvent::PromptStart]);
+        }
+    }
+
+    #[test]
+    fn the_scanner_keeps_only_an_unfinished_tail() {
+        let mut scanner = OscScanner::default();
+        // A complete marker followed by the start of the next one: only that start is kept.
+        assert_eq!(
+            scanner.push(b"\x1b]133;A\x07abc\x1b]13"),
+            vec![OscEvent::PromptStart]
+        );
+        assert_eq!(scanner.tail, b"\x1b]13".to_vec());
+        assert_eq!(scanner.push(b"3;A\x07"), vec![OscEvent::PromptStart]);
+        assert!(scanner.tail.is_empty());
+        // Colour codes alone (an ESC but no OSC) leave nothing behind.
+        assert!(scanner.push(b"\x1b[1;32mgreen\x1b[0m").is_empty());
+        assert!(scanner.tail.is_empty());
+    }
+
+    #[test]
+    fn prompt_state_runs_from_submit_to_the_next_prompt() {
+        let p = PromptState::default();
+        assert_eq!(p.snapshot(), (false, false), "nothing seen yet");
+        p.prompt_drawn();
+        assert_eq!(p.snapshot(), (true, false), "at the prompt");
+        // Typing is not submitting.
+        p.input("Start-Sleep 5");
+        p.input("\x1b[A");
+        assert_eq!(p.snapshot(), (true, false));
+        // Enter, or a pasted newline, submits.
+        p.input("\r");
+        assert_eq!(p.snapshot(), (true, true), "a command was submitted");
+        p.prompt_drawn();
+        assert_eq!(p.snapshot(), (true, false), "the next prompt ends it");
+        p.input("line one\nline two");
+        assert_eq!(p.snapshot(), (true, true));
+    }
+
+    #[test]
+    fn combined_activity_follows_the_policy() {
+        use Activity::{Idle, Running, Unknown};
+        // (os, markers_seen, submitted, markers_required) -> result
+        let cases = [
+            // Windows (markers required).
+            (Idle, true, false, true, Idle),        // at the prompt
+            (Idle, true, true, true, Running),      // in-process work (cmdlet, built-in, WSL)
+            (Running, true, false, true, Running),  // a child process
+            (Running, false, false, true, Running), // a child process, no integration
+            (Idle, false, false, true, Unknown),    // no integration: never idle
+            (Idle, false, true, true, Unknown),     // no integration, input sent: still unknown
+            (Unknown, true, false, true, Unknown),  // the OS check failed
+            (Unknown, true, true, true, Running),   // ... but a command is known to run
+            // Unix (foreground check is enough on its own).
+            (Idle, false, false, false, Idle), // no integration: as before
+            (Idle, false, true, false, Idle),  // no integration: as before
+            (Idle, true, true, false, Running), // a builtin loop at the prompt
+            (Running, false, false, false, Running),
+            (Unknown, false, false, false, Unknown),
+        ];
+        for (os, seen, submitted, required, want) in cases {
+            assert_eq!(
+                combine_activity(os, seen, submitted, required),
+                want,
+                "os {os:?}, markers {seen}, submitted {submitted}, required {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_with_no_markers_is_unknown_on_windows_and_unchanged_elsewhere() {
+        // The rule as `session_activity` applies it on this platform.
+        let got = combine_activity(Activity::Idle, false, false, cfg!(windows));
+        if cfg!(windows) {
+            assert_eq!(got, Activity::Unknown);
+        } else {
+            assert_eq!(got, Activity::Idle);
+        }
+    }
+
+    #[test]
+    fn cmd_prompt_draws_the_marker_once_and_keeps_the_rest() {
+        let _env = crate::test_support::lock_test_env();
+        let def = cmd_cwd_prompt_value(None);
+        assert_eq!(def, "$e]133;A$e\\$e]9;9;$P$e\\$P$G");
+        // A prompt that already reports the cwd still gets the marker.
+        assert_eq!(
+            cmd_cwd_prompt_value(Some("$e]9;9;$P$e\\$P$G")),
+            "$e]133;A$e\\$e]9;9;$P$e\\$P$G"
+        );
+        // A prompt that has both is left as it is (Kai started from a Kai terminal).
+        assert_eq!(cmd_cwd_prompt_value(Some(&def)), def);
+    }
+
+    #[test]
+    fn powershell_hook_draws_the_marker_before_the_users_prompt() {
+        let _env = crate::test_support::lock_test_env();
+        let hook = powershell_cwd_hook_script();
+        let marker = hook.find("]133;A$([char]7)").expect("marker in the hook");
+        let original = hook.find("&$__kai_o").expect("runs the user's prompt");
+        assert!(marker < original, "the marker comes before the prompt text");
+        // Works in Windows PowerShell 5.1: no `e escape.
+        assert!(!hook.contains("`e"));
+        assert!(hook.contains("[char]27"));
+    }
+
+    #[test]
+    fn bash_prompt_command_adds_the_marker_last_and_keeps_the_exit_status() {
+        let _env = crate::test_support::lock_test_env();
+        assert_eq!(bash_prompt_marker_command(None), BASH_PROMPT_MARKER_HOOK);
+        assert_eq!(
+            bash_prompt_marker_command(Some("  ")),
+            BASH_PROMPT_MARKER_HOOK
+        );
+        // The user's PROMPT_COMMAND keeps running first (it may read `$?`).
+        assert_eq!(
+            bash_prompt_marker_command(Some("history -a;")),
+            format!("history -a; {BASH_PROMPT_MARKER_HOOK}")
+        );
+        // Not added twice.
+        let once = bash_prompt_marker_command(Some("x"));
+        assert_eq!(bash_prompt_marker_command(Some(&once)), once);
+        // `$?` is handed on as it was.
+        assert!(BASH_PROMPT_MARKER_HOOK.contains("local s=$?"));
+        assert!(BASH_PROMPT_MARKER_HOOK.contains("return $s"));
+        assert!(BASH_PROMPT_MARKER_HOOK.contains("\\033]133;A\\007"));
+    }
+
+    #[test]
+    fn bash_is_recognised_on_every_path_style() {
+        assert!(is_bash_shell("/bin/bash"));
+        assert!(is_bash_shell("C:\\Program Files\\Git\\bin\\bash.exe"));
+        assert!(is_bash_shell("BASH.EXE"));
+        assert!(!is_bash_shell("/bin/zsh"));
+        assert!(!is_bash_shell("C:\\Windows\\System32\\wsl.exe"));
+        assert!(!is_bash_shell("/usr/bin/bashful"));
+    }
+
+    // ---- R6: output held during a move or reload ------------------------------------------
+
+    #[test]
+    fn handoff_release_says_when_output_was_dropped_and_starts_on_a_new_line() {
+        let gate = HandoffGate::default();
+        gate.begin("a");
+        gate.hold_output(out("a", "small"));
+        let kept = gate.release("a").unwrap();
+        assert!(!kept.truncated, "nothing was dropped");
+        assert_eq!(kept.data, vec!["small"]);
+
+        gate.begin("b");
+        // The newest kept chunk begins in the middle of a colour sequence.
+        gate.hold_output(out("b", &"x".repeat(MAX_HELD_BYTES - 10)));
+        gate.hold_output(out("b", "[31mtail of a line\r\nnext line\r\n"));
+        gate.hold_output(out("b", "newest"));
+        let released = gate.release("b").unwrap();
+        assert!(released.truncated, "the oldest output was dropped");
+        assert_eq!(
+            released.data,
+            vec!["next line\r\n".to_string(), "newest".to_string()],
+            "replay starts after a line break, never inside an escape sequence"
+        );
+    }
+
+    #[test]
+    fn start_at_line_boundary_keeps_text_without_any_line_break() {
+        let mut chunks: VecDeque<String> = ["abc".to_string(), "def".to_string()].into();
+        start_at_line_boundary(&mut chunks);
+        assert_eq!(
+            chunks,
+            VecDeque::from(["abc".to_string(), "def".to_string()])
+        );
+        let mut chunks: VecDeque<String> =
+            ["no break".to_string(), "x\n".to_string(), "y".to_string()].into();
+        start_at_line_boundary(&mut chunks);
+        assert_eq!(chunks, VecDeque::from(["y".to_string()]));
+    }
+
+    // ---- R3 / R5 / P3-N1: ownership, lock poisoning, reaping, spawn tokens -----------------
+
+    fn spawn_owned(
+        manager: &PtyManager,
+        owner: &str,
+        token: Option<&str>,
+    ) -> Result<PtySessionInfo, TerminalError> {
+        let emitter = Arc::new(TestEventEmitter {
+            output_received: Arc::new(Mutex::new(Vec::new())),
+            exit_received: Arc::new(AtomicBool::new(false)),
+        });
+        manager.create_pty_for(
+            emitter,
+            PtyCreateOptions {
+                shell_path: None,
+                args: None,
+                cwd: None,
+                cols: 80,
+                rows: 24,
+                env: None,
+            },
+            owner,
+            token.map(str::to_string),
+        )
+    }
+
+    #[test]
+    fn a_session_belongs_to_its_window_from_the_moment_it_exists() {
+        let _env = crate::test_support::lock_test_env();
+        let manager = PtyManager::new();
+        let info = spawn_owned(&manager, "term-5", None).expect("spawn");
+        // No separate `set_owner` call: the window's cleanup finds it at once.
+        assert_eq!(manager.routes.owner_of(&info.id).as_deref(), Some("term-5"));
+        assert_eq!(manager.work_report_owned_by("term-5").sessions, 1);
+        assert_eq!(manager.close_sessions_owned_by("term-5"), 1);
+        assert!(manager.get_session_info(&info.id).is_none());
+    }
+
+    #[test]
+    fn a_shell_that_finishes_starting_after_its_window_closed_is_ended() {
+        let _env = crate::test_support::lock_test_env();
+        let manager = PtyManager::new();
+        // The window was destroyed while ConPTY was still spawning the shell.
+        assert_eq!(manager.close_sessions_owned_by("term-9"), 0);
+        let err = spawn_owned(&manager, "term-9", None).expect_err("the window is gone");
+        assert!(format!("{err:?}").contains("term-9"), "{err:?}");
+        assert!(
+            manager.list_sessions().is_empty(),
+            "no shell is left running unseen"
+        );
+        // Other windows are not affected.
+        let other = spawn_owned(&manager, "term-10", None).expect("spawn");
+        manager.close_pty(&other.id).unwrap();
+    }
+
+    #[test]
+    fn a_poisoned_session_lock_still_closes_every_session() {
+        let _env = crate::test_support::lock_test_env();
+        let manager = Arc::new(PtyManager::new());
+        let a = spawn_owned(&manager, "term-3", None).expect("spawn");
+        let b = spawn_owned(&manager, "term-4", None).expect("spawn");
+        let poisoner = manager.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.sessions.lock().unwrap();
+            panic!("poison the sessions lock (expected in this test)");
+        })
+        .join();
+        assert!(manager.sessions.is_poisoned());
+        // The window's shells still end with it...
+        assert_eq!(manager.close_sessions_owned_by("term-3"), 1);
+        assert!(!manager
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&a.id));
+        // ...and quitting still reaps the rest.
+        manager.close_all();
+        assert!(manager
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&b.id)
+            .is_none());
+    }
+
+    #[test]
+    fn a_shell_counts_as_reaped_as_soon_as_it_has_exited() {
+        let _env = crate::test_support::lock_test_env();
+        let manager = PtyManager::new();
+        let info = spawn_owned(&manager, "term-6", None).expect("spawn");
+        let reaped = manager
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&info.id)
+            .unwrap()
+            .reaped
+            .clone();
+        #[cfg(windows)]
+        let exit = "exit\r\n";
+        #[cfg(not(windows))]
+        let exit = "exit\n";
+        manager.write_to_pty(&info.id, exit).unwrap();
+        // Hold the sessions lock, as a slow cleanup elsewhere might: the waiter cannot remove
+        // the session meanwhile, but the shell is gone and must already count as reaped (the
+        // Unix close follow-up must never signal a pid the OS may have reused).
+        let guard = manager.sessions.lock().unwrap();
+        let start = std::time::Instant::now();
+        while !reaped.load(Ordering::SeqCst) {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(60),
+                "the exited shell was not marked reaped while the lock was held"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        drop(guard);
+    }
+
+    #[test]
+    fn the_spawn_token_travels_with_a_session_detached_by_a_reload() {
+        let _env = crate::test_support::lock_test_env();
+        let manager = PtyManager::new();
+        let info = spawn_owned(&manager, "main", Some("spawn-abc_123")).expect("spawn");
+        assert_eq!(manager.detach_for_reload("main"), 1);
+        let taken = manager.take_detached("main");
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].id, info.id);
+        assert_eq!(taken[0].spawn_token.as_deref(), Some("spawn-abc_123"));
+        manager.handoff_finish(&info.id);
+        manager.close_pty(&info.id).unwrap();
+    }
+
+    #[test]
+    fn spawn_tokens_are_short_and_plain() {
+        assert!(validate_spawn_token("a").is_ok());
+        assert!(validate_spawn_token("pane-1_x9").is_ok());
+        assert!(validate_spawn_token(&"x".repeat(MAX_SPAWN_TOKEN_BYTES)).is_ok());
+        for bad in ["", "a b", "a/b", "é", "a\0", "a;rm"] {
+            assert!(validate_spawn_token(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_spawn_token(&"x".repeat(MAX_SPAWN_TOKEN_BYTES + 1)).is_err());
+        let _env = crate::test_support::lock_test_env();
+        let manager = PtyManager::new();
+        assert!(spawn_owned(&manager, "main", Some("bad token")).is_err());
+        assert!(
+            manager.list_sessions().is_empty(),
+            "rejected before spawning"
+        );
     }
 }

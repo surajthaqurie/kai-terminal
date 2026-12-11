@@ -109,6 +109,23 @@ describe("tab seed", () => {
 });
 
 describe("detachTab", () => {
+  it("refuses, touching nothing, while a pane is still attaching to its shell (R2)", async () => {
+    const { d, calls } = deps();
+    // The pane's shell is running, but the pane has not drawn it yet (it was just moved here,
+    // or the page just reloaded). Moving it now would leave it out and end that shell.
+    const attaching = { ...terminal("pty-b", null), handoffAttaching: vi.fn(() => true) };
+    const result = await detachTab(
+      tab(["a", "b"]),
+      { a: terminal("pty-a"), b: attaching },
+      undefined,
+      d
+    );
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.reason).toMatch(/still connecting/);
+    expect(calls).toEqual([]);
+    expect(attaching.handoffRelease).not.toHaveBeenCalled();
+  });
+
   it("holds output, captures, opens the window, then lets go, in that order", async () => {
     const { d, calls } = deps();
     const term = terminal("pty-a");

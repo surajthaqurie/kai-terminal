@@ -1,12 +1,17 @@
 {
   "$schema": "https://schema.tauri.app/config/capability/2",
   "identifier": "music-pip",
-  "description": "Least-privilege scope for the detached music picture-in-picture window",
-  "windows": ["music-pip"],
+  "description": "Least-privilege scope for the detached music picture-in-picture window, which hosts a third-party video embed. It cannot emit events: its player events go through music_pip_event, which relays only those (SEC2-08).",
+  "windows": [
+    "music-pip"
+  ],
   "permissions": [
-    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "core:window:allow-start-dragging",
+    "core:window:allow-scale-factor",
     "allow-close-music-pip",
-    "allow-music-relay-url"
+    "allow-music-relay-url",
+    "allow-music-pip-event"
   ]
 }

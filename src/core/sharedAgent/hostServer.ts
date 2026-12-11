@@ -17,7 +17,8 @@
  *  - Defence in depth on top: only callers on a subnet this PC is attached to
  *    (or this PC), plus tunnel traffic while a tunnel address is set; a PC only
  *    works from the kind of network it joined from; only Kai clients are served.
- *  - Agents run read-only in an empty folder; no file, shell or MCP access.
+ *  - Agents run read-only in an empty private folder made for each run (one
+ *    path per PC, never shared between PCs); no file, shell or MCP access.
  */
 import crypto from "crypto";
 import http from "http";
@@ -28,9 +29,9 @@ import {
   AgentError,
   addUsage,
   detectOtherClis,
-  ensureChatDir,
   locateAgent,
   probeAgent,
+  runDirFor,
   type AgentLocator,
   type AgentProbe,
   type OtherCliDetector,
@@ -137,8 +138,17 @@ const POLL_WAIT_MS = 8_000;
 const SESSION_IDLE_MS = 15 * 60_000;
 const UNPROVEN_SESSION_MS = 30_000;
 const SESSION_MAX_MS = 8 * 3600_000;
+/** Proven sessions (a sealed call decrypted), in all and per PC (a joined PC or an invite). */
 const MAX_SESSIONS = 200;
 const MAX_SESSIONS_PER_PC = 4;
+/**
+ * Handshakes not yet proven, kept apart from the proven sessions. Anyone who saw a PC's id (it
+ * travels in clear) can start one, so they never count toward, or take the place of, a proven
+ * session; past these caps the oldest unproven one goes (from that address first). A real client
+ * proves its session with its next request, well inside {@link UNPROVEN_SESSION_MS}.
+ */
+const MAX_UNPROVEN_SESSIONS = 64;
+const MAX_UNPROVEN_PER_ADDRESS = 8;
 const MAX_HELLOS_PER_MINUTE = 30;
 /** Addresses tracked for rate limiting; the oldest is forgotten past this. */
 const MAX_TRACKED_ADDRESSES = 4096;
@@ -192,7 +202,10 @@ export interface HostServerOptions {
    * one (tests) a new key is made each run, so earlier joins stop working.
    */
   secrets?: SecretStore;
-  /** The empty folder every shared chat runs in. */
+  /**
+   * Holds one folder per PC (`runDirFor`); each run gets it new and empty, and it is deleted
+   * when the run ends.
+   */
   chatDir: string;
   /** Overridable so tests can pretend to be on a LAN. */
   networks?: () => LocalNetwork[];
@@ -847,17 +860,15 @@ export class HostServer {
     }
 
     this.dropStaleSessions();
-    if (this.sessions.size >= MAX_SESSIONS) {
+    // Only proven sessions fill the table. A PC already at its own limit is let through: once
+    // its new session is proven, it replaces that PC's oldest (see promote).
+    if (
+      this.provenCount() >= MAX_SESSIONS &&
+      this.provenOf({ deviceId, inviteId }).length < MAX_SESSIONS_PER_PC
+    ) {
       throw new HttpError(503, "This host is busy. Try again in a minute.");
     }
-    const mine = [...this.sessions.entries()].filter(
-      ([, s]) => (deviceId && s.deviceId === deviceId) || (inviteId && s.inviteId === inviteId)
-    );
-    if (mine.length >= MAX_SESSIONS_PER_PC) {
-      // Oldest goes: a PC that reconnects many times keeps working.
-      mine.sort((a, b) => a[1].lastMs - b[1].lastMs);
-      this.sessions.delete(mine[0][0]);
-    }
+    this.makeRoomForUnproven(client);
 
     const ephemeral = generateKeyPair();
     const sid = randomToken(18);
@@ -891,6 +902,7 @@ export class HostServer {
       deviceId,
       inviteId,
       net,
+      client,
       createdMs: now,
       lastMs: now,
       replay: new ReplayWindow(),
@@ -913,6 +925,58 @@ export class HostServer {
         this.sessions.delete(sid);
       }
     }
+  }
+
+  private provenCount(): number {
+    let n = 0;
+    for (const s of this.sessions.values()) if (s.proven) n++;
+    return n;
+  }
+
+  /** The proven sessions of one PC (its device, or the invite it is joining with), oldest first. */
+  private provenOf(
+    pc: Pick<SecureSession, "deviceId" | "inviteId">
+  ): Array<[string, SecureSession]> {
+    return [...this.sessions.entries()]
+      .filter(
+        ([, s]) =>
+          s.proven &&
+          ((pc.deviceId && s.deviceId === pc.deviceId) ||
+            (pc.inviteId && s.inviteId === pc.inviteId))
+      )
+      .sort((a, b) => a[1].lastMs - b[1].lastMs);
+  }
+
+  /**
+   * Bounds the unproven handshakes, per address and in all, by dropping the oldest unproven ones.
+   * Proven sessions are never touched here: a handshake proves nothing about the caller.
+   */
+  private makeRoomForUnproven(client: string): void {
+    // Map order is creation order, so the first match is the oldest.
+    const unproven = [...this.sessions.entries()].filter(([, s]) => !s.proven);
+    const fromHere = unproven.filter(([, s]) => s.client === client);
+    if (fromHere.length >= MAX_UNPROVEN_PER_ADDRESS) {
+      this.sessions.delete(fromHere[0][0]);
+      return;
+    }
+    if (unproven.length >= MAX_UNPROVEN_SESSIONS) this.sessions.delete(unproven[0][0]);
+  }
+
+  /**
+   * A session's first call decrypted: the caller holds the keys, and only now does the session
+   * count. A PC at its limit loses its oldest session (a PC that reconnects many times keeps
+   * working); a full table refuses the newcomer rather than end anybody's session.
+   */
+  private promote(sid: string, session: SecureSession): void {
+    if (session.proven) return;
+    const mine = this.provenOf(session);
+    if (mine.length >= MAX_SESSIONS_PER_PC) {
+      this.sessions.delete(mine[0][0]);
+    } else if (this.provenCount() >= MAX_SESSIONS) {
+      this.sessions.delete(sid);
+      throw new HttpError(503, "This host is busy. Try again in a minute.");
+    }
+    session.proven = true;
   }
 
   private dropSessionsOf(deviceId: string): void {
@@ -954,7 +1018,7 @@ export class HostServer {
     session.badCalls = 0;
     // Checked only after it decrypted, so nobody without the keys can burn counters.
     if (!session.replay.accept(n)) throw new HttpError(409, "Replayed message refused.", "replay");
-    session.proven = true;
+    this.promote(sid, session);
     session.lastMs = Date.now();
 
     let status = 200;
@@ -1317,7 +1381,8 @@ export class HostServer {
       run = this.runs.start({
         agent,
         prompt,
-        cwd: ensureChatDir(this.opts.chatDir),
+        cwd: runDirFor(this.opts.chatDir, device.id),
+        ownsCwd: true,
         deviceId: device.id,
         deviceName: deviceLabel(device),
         resume,
@@ -1408,10 +1473,15 @@ interface SecureSession {
   inviteId?: string;
   /** The network the handshake came from; the session works only from there. */
   net: string;
+  /** The caller's address at the handshake (caps the unproven handshakes per address). */
+  client: string;
   createdMs: number;
   lastMs: number;
   replay: ReplayWindow;
-  /** True once a sealed call decrypted: the client really holds the keys. */
+  /**
+   * True once a sealed call decrypted: the client really holds the keys. Until then the session
+   * counts toward no limit and can displace no other session (see promote).
+   */
   proven: boolean;
   /** Calls in a row that failed to decrypt (see MAX_BAD_CALLS_PER_SESSION). */
   badCalls: number;

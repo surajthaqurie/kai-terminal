@@ -3,3 +3,7 @@
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
 .husky/* text eol=lf
+
+# Signed Node.js release files used as test fixtures: their bytes must not change (CI2-08).
+src/__tests__/fixtures/node-release/** -text
+src/__tests__/fixtures/node-signature/** -text

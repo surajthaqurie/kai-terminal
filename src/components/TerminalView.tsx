@@ -22,17 +22,23 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import type { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
-import { canFitPane, createPtySizeSync, serializeLatest, type PtySizeSync } from "./terminalFit";
-import { commandKeystrokes, waitForShellQuiet } from "../services/initialCommand";
 import {
-  GPU_REATTACH_DELAYS_MS,
-  attachGpuRenderer,
-  detachGpuRenderer,
-  hiddenGpuBudget,
-} from "./gpuRenderer";
+  canFitPane,
+  createPtySizeSync,
+  serializeLatest,
+  watchPaneLayout,
+  type PtySizeSync,
+} from "./terminalFit";
+import { commandKeystrokes, waitForShellQuiet } from "../services/initialCommand";
+import { createPaneGpuRenderer, detachGpuRenderer, hiddenGpuBudget } from "./gpuRenderer";
 import { ptyService, PtyService } from "../services/ptyService";
 import { boundedSnapshot } from "../services/handoffSnapshot";
-import { replayHandoff, spawnPaneShell } from "../services/paneSpawn";
+import {
+  heldOutputNotice,
+  newSpawnToken,
+  replayHandoff,
+  spawnPaneShell,
+} from "../services/paneSpawn";
 import { sameShellPath, shellLabel } from "../services/paneShell";
 import {
   claimPtyId,
@@ -65,19 +71,24 @@ import {
   readPasteContent,
 } from "../services/clipboardService";
 import { guardLinkClicks, isOpenLinkClick, openTerminalLink } from "../services/terminalLinks";
-import { CODE_MODE_OSC, parseCodeModeSignal } from "../core/codeModeSignal";
-import { TEAMS_OSC, parseTeamsSignal } from "../core/teamsSignal";
+import {
+  registerFolderReportHandlers,
+  registerKaiSignalHandlers,
+} from "../services/terminalOscHandlers";
+import { subscribePtyStreams } from "../services/ptyStreamSubscription";
 import { createPaneCwdTracker, type PaneCwdTracker } from "../services/paneCwdTracker";
 import { noteTerminalInput } from "../services/userActivity";
-import { TERMINAL_MODE_RESET_SEQ, scanAgentFinishedTail } from "../services/terminalModes";
 import {
-  STALE_REPLY_WINDOW_MS,
+  TERMINAL_MODE_RESET_SEQ,
   preparePasteText,
   stripCopiedPromptChrome,
-  shouldAutoResetModes,
-  stripStaleTerminalReplies,
-  stripStuckInputReports,
 } from "../services/terminalModes";
+import {
+  createCommandLineBuffer,
+  createGhostInputGuard,
+  type CommandLineBuffer,
+  type GhostInputGuard,
+} from "../services/terminalInput";
 // Search UI only mounts on first toggle (Ctrl+Shift+F), so it stays out of
 // the per-pane startup path.
 const SearchBar = lazy(() => import("./SearchBar").then((m) => ({ default: m.SearchBar })));
@@ -99,7 +110,21 @@ export interface TerminalViewRef extends HandoffTerminal {
    * blank until the next tab switch — the "reopen shows blank" bug.
    */
   refit: () => void;
+  /**
+   * The running session and its screen, captured synchronously for a page reload (REL2-04:
+   * `pagehide` cannot wait). The screen is empty until the serializer has loaded (shortly
+   * after the shell starts); the session id is enough to reattach. Null without a session.
+   */
+  reloadCapture: (maxChars: number) => PaneCapture | null;
+  /**
+   * The token of the shell this pane asked for while it does not know its id yet (P3-N1), so a
+   * reload in that moment can still find the shell. Null otherwise.
+   */
+  reloadSpawnToken: () => string | null;
 }
+
+/** How long after a shell starts its screen serializer is loaded, for a reload to use. */
+const SERIALIZER_PRELOAD_MS = 3000;
 
 interface TerminalViewProps {
   sessionId: string;
@@ -198,7 +223,12 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     // One-shot command for the first shell this pane starts, and when it last printed.
     const initialCommandRef = useRef(initialCommand);
     const lastOutputAtRef = useRef(0);
+    // The session this pane is attaching to (a moved tab, a reloaded page) until it is live. Set
+    // from the moment the pane mounts with an adoption, not when the attach starts: closing,
+    // switching or moving the pane in between must see (and end, or keep) that shell (R2).
     const pendingAdoptIdRef = useRef<string | null>(null);
+    // The token of the shell being started, until the pane knows its id (P3-N1).
+    const spawnTokenRef = useRef<string | null>(null);
     // Bumped when the terminal is torn down, so the image add-on finishing its load afterwards is
     // dropped. Search and Serialize have their own slots that do the same (`createLazyAddonSlot`).
     const lazyAddonEpochRef = useRef(0);
@@ -209,6 +239,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       () => xtermRef.current
     );
     const serializeSlot = serializeSlotRef.current;
+    const serializerPreloadRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     // Find-in-terminal: the bar, the match count and the lazily loaded search add-on.
     const terminalSearch = useTerminalSearch(() => xtermRef.current, settings.theme);
 
@@ -218,50 +249,18 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     // user staring at a dead pane with "use the + button" as the only fix.
     const [launchError, setLaunchError] = useState<string | null>(null);
 
-    // ---- Command line tracking (in memory only) --------------------------
-    // Native shell autocompletion (ZSH autosuggestions, compinit,
-    // bash-completion) is owned by the shell over the PTY. We do not inject
-    // popup overlays over the buffer so Tab, arrow keys, and ghost text
-    // behave identically to native terminals.
-    //
-    // The line buffer exists only so an Enter can be checked for "this line
-    // probably changes the directory" (see `lineLikelyChangesCwd`). It is never
-    // persisted: it cannot tell a password typed at a no-echo prompt, or text
-    // typed into a TUI, from a command, so recording it (as an earlier version
-    // did, in localStorage) stored secrets at rest.
-    const lineBufferRef = useRef("");
-
-    const trackInputData = (data: string) => {
-      // Enter or multiline chunk/paste: keep only the unfinished last line.
-      if (data.includes("\r") || data.includes("\n")) {
-        const full = lineBufferRef.current + data;
-        const parts = full.split(/\r\n|\r|\n/);
-        lineBufferRef.current = (parts[parts.length - 1] || "").slice(-4096);
-        return;
-      }
-      // Ctrl+C / Ctrl+U cancel the line.
-      if (data === "\x03" || data === "\x15") {
-        lineBufferRef.current = "";
-        return;
-      }
-      // Ctrl+W deletes the last word.
-      if (data === "\x17") {
-        lineBufferRef.current = lineBufferRef.current.replace(/[^ \t\n]+\s*$/, "");
-        return;
-      }
-      // Backspace / DEL.
-      if (data === "\x7f" || data === "\b") {
-        lineBufferRef.current = lineBufferRef.current.slice(0, -1);
-        return;
-      }
-      // Escape sequences (arrows, alt combos): don't corrupt the buffer.
-      if (data.startsWith("\x1b")) return;
-      // Other control chars: ignore for buffer tracking.
-      // eslint-disable-next-line no-control-regex -- control characters are matched on purpose, to strip or reject them
-      if (/[\x00-\x1f]/.test(data)) return;
-      lineBufferRef.current = (lineBufferRef.current + data).slice(-4096);
-    };
-    // ----------------------------------------------------------------------
+    // ---- Typed input before it reaches the shell (see `terminalInput`) ------
+    // Native shell autocompletion (ZSH autosuggestions, compinit, bash-completion) is owned by
+    // the shell over the PTY: no popup is drawn over the buffer, so Tab, arrows and ghost text
+    // behave as in a native terminal. The line buffer exists only so an Enter can be checked for
+    // "this line probably changes the directory"; it is never persisted (SEC-06). The guard
+    // strips the mouse / focus reports and query replies a dead TUI leaves behind.
+    const lineBufferRef = useRef<CommandLineBuffer | null>(null);
+    lineBufferRef.current ??= createCommandLineBuffer();
+    const lineBuffer = lineBufferRef.current;
+    const ghostGuardRef = useRef<GhostInputGuard | null>(null);
+    ghostGuardRef.current ??= createGhostInputGuard();
+    const ghostGuard = ghostGuardRef.current;
 
     // The pty-output/pty-exit listeners are registered once per pane
     // (effect deps `[sessionId]`), so they must go through refs to always
@@ -302,32 +301,15 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     cwdRef.current = cwd;
     const visibleRef = useRef(visible);
     visibleRef.current = visible;
-    // Winning the WebGL renderer back after a context loss while this pane is on screen.
-    const gpuRetryRef = useRef<{ attempt: number; timer: ReturnType<typeof setTimeout> | null }>({
-      attempt: 0,
-      timer: null,
-    });
-    const attachGpu = (term: Terminal) => {
-      attachGpuRenderer(term, webglAddonRef, () => {
-        // Lost: the pane runs on the DOM renderer now. A hidden pane waits until it is shown
-        // (the visibility effect attaches again); a visible one retries on a short backoff.
-        if (!visibleRef.current) return;
-        const retry = gpuRetryRef.current;
-        const delay = GPU_REATTACH_DELAYS_MS[retry.attempt];
-        if (delay === undefined) return;
-        retry.attempt += 1;
-        if (retry.timer !== null) clearTimeout(retry.timer);
-        retry.timer = setTimeout(() => {
-          retry.timer = null;
-          if (visibleRef.current && xtermRef.current === term) attachGpu(term);
-        }, delay);
-      });
-    };
-    const cancelGpuRetry = () => {
-      const retry = gpuRetryRef.current;
-      if (retry.timer !== null) clearTimeout(retry.timer);
-      retry.timer = null;
-    };
+    // The WebGL renderer, won back after a context loss while this pane is on screen (retries
+    // and their timer: `createPaneGpuRenderer`).
+    const gpuRef = useRef<ReturnType<typeof createPaneGpuRenderer> | null>(null);
+    gpuRef.current ??= createPaneGpuRenderer(
+      webglAddonRef,
+      () => visibleRef.current,
+      () => xtermRef.current
+    );
+    const gpu = gpuRef.current;
     // Remembers the grid the PTY has, so no-op resizes are skipped (a tab flip
     // re-fits to the same grid, and a ConPTY resize forces a reflow).
     const ptySizeSyncRef = useRef<PtySizeSync | null>(null);
@@ -366,18 +348,6 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     // tab was hidden BEFORE the browser paints it — otherwise the first paint
     // shows the tab without those lines and they pop in a beat later.
     const flushPendingRef = useRef<() => void>(() => {});
-    // Cross-chunk tail for AGENT_FINISHED_MARKER detection (the marker can
-    // straddle two PTY output events). Bounded to the marker length.
-    const agentFinishedTailRef = useRef("");
-    // Ghost-typing auto-reset policy state: consecutive stripped input
-    // reports on the normal buffer, plus whether the agent-finished marker
-    // proved the TUI is gone (immediate reset). Both reset on every PTY
-    // (re)spawn and whenever the alternate screen takes over (fresh TUI).
-    const stuckReportCountRef = useRef(0);
-    const agentFinishedSeenRef = useRef(false);
-    // Epoch ms until which leftover terminal query replies (DA/CPR/OSC colour)
-    // are dropped; opened when the agent-finished marker is seen.
-    const staleReplyUntilRef = useRef(0);
 
     // Single writer for every paste route (key combo, toolbar button, native
     // paste event from the context menu / middle-click). Keeps history
@@ -394,7 +364,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       if (!text || !backendId || !term) return;
 
       // Pasted text updates the in-memory line buffer (cd detection only).
-      trackInputData(text.replace(/[\r\n]+$/, ""));
+      lineBuffer.track(text.replace(/[\r\n]+$/, ""));
       PtyService.writeToPty(backendId, preparePasteText(text, term.modes.bracketedPasteMode)).catch(
         (e: unknown) => {
           const msg = e instanceof Error ? e.message : String(e);
@@ -428,7 +398,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         xtermRef.current?.focus();
       },
       toggleSearch: () => terminalSearch.toggle(),
-      handoffSessionId: () => backendPtyIdRef.current,
+      // A shell this pane is still attaching to counts: it is running, and closing or switching
+      // the pane ends it (R2). Callers ask the backend what it is doing.
+      handoffSessionId: () => backendPtyIdRef.current ?? pendingAdoptIdRef.current,
+      handoffAttaching: () => !backendPtyIdRef.current && !!pendingAdoptIdRef.current,
       handoffCapture: async (): Promise<PaneCapture | null> => {
         const id = backendPtyIdRef.current;
         const term = xtermRef.current;
@@ -459,6 +432,31 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         onTeamsUnreadChangeRef.current?.(0);
       },
       handoffResume: (released: HandoffRelease) => resumeHeldRef.current(released),
+      reloadCapture: (maxChars: number): PaneCapture | null => {
+        const term = xtermRef.current;
+        const id = backendPtyIdRef.current;
+        if (!term || !id) return null;
+        let snapshot = "";
+        try {
+          // Hand what is buffered to xterm; what xterm has not parsed yet cannot be serialized.
+          flushPendingRef.current();
+          const serializer = serializeSlot.current();
+          if (serializer) {
+            snapshot = boundedSnapshot(
+              (rows) => serializer.serialize({ scrollback: rows }),
+              term.options.scrollback ?? 1000,
+              maxChars
+            );
+            // Even the visible screen alone is over budget: save none rather than a cut
+            // (half an escape sequence would draw garbage). The session still reattaches.
+            if (snapshot.length > maxChars) snapshot = "";
+          }
+        } catch {
+          snapshot = "";
+        }
+        return { ptyId: id, snapshot, cols: term.cols, rows: term.rows };
+      },
+      reloadSpawnToken: () => (backendPtyIdRef.current ? null : spawnTokenRef.current),
     }));
 
     /** Types the pane's one-shot command into session `id` once its prompt is up. */
@@ -495,6 +493,14 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       }
       setLaunchError(null);
       onStatusRef.current?.("connected");
+      // A reload can save this screen only synchronously (REL2-04), so the serializer is
+      // loaded soon after the shell starts instead of on first use.
+      if (!serializeSlot.current() && serializerPreloadRef.current === null) {
+        serializerPreloadRef.current = setTimeout(() => {
+          serializerPreloadRef.current = null;
+          void serializeSlot.ensure();
+        }, SERIALIZER_PRELOAD_MS);
+      }
     };
     /**
      * The session's events that arrived before the pane knew its id (its first prompt, or its
@@ -564,12 +570,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // respawns (Retry banner, crash recovery), so a previous TUI's stuck
       // mouse/focus/bracketed-paste modes would otherwise survive into the
       // new shell and ghost-type from the first mouse move. Screen-safe
-      // (modes only) and idempotent — also clears the stuck-report policy
-      // state so the new session starts unpenalized.
-      stuckReportCountRef.current = 0;
-      agentFinishedSeenRef.current = false;
-      staleReplyUntilRef.current = 0;
-      agentFinishedTailRef.current = "";
+      // (modes only) and idempotent — also clears the ghost-typing guard
+      // so the new session starts unpenalized.
+      ghostGuard.reset();
       try {
         term.write(TERMINAL_MODE_RESET_SEQ);
       } catch {
@@ -598,6 +601,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
 
       earlyEventsRef.current?.clear();
       spawningRef.current = true;
+      // The token lets a page that reloads before `create_pty` returns find the shell it
+      // started, instead of keeping it in an extra "Recovered" tab (P3-N1).
+      const spawnToken = newSpawnToken();
+      spawnTokenRef.current = spawnToken;
       try {
         const effShell = overrideShell ?? shellRef.current ?? selectedShell;
         if (overrideShell) {
@@ -606,7 +613,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         // Folder fallback, the parent-folder notice and reaping an overtaken spawn: see
         // `spawnPaneShell`.
         const sessionInfo = await spawnPaneShell({
-          createPty: (req) => PtyService.createPty(req),
+          createPty: ({ spawnToken: token, ...req }) => PtyService.createPty(req, token),
           closePty: (id) => PtyService.closePty(id),
           shellPath: effShell?.path ?? selectedShell?.path,
           args: effShell?.args ?? selectedShell?.args,
@@ -615,6 +622,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           rows,
           isCurrent: () => mySeq === initSeqRef.current,
           notice: (text) => term.writeln(`\x1b[33m${text}\x1b[0m\r\n`),
+          spawnToken,
         });
         if (!sessionInfo) return;
         spawnedShellPathRef.current = effShell?.path ?? selectedShell?.path;
@@ -625,6 +633,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       } catch (err: unknown) {
         launchFailed(mySeq, err, "[Shell failed to start]");
       } finally {
+        if (spawnTokenRef.current === spawnToken) spawnTokenRef.current = null;
         endLaunch(mySeq);
       }
     };
@@ -774,23 +783,13 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // pictures people send. Guarded: if the add-on cannot start here, the
       // terminal works exactly as before and the chat falls back to links.
       // Fetched after the pane is up (see `xtermLazyAddons`): the terminal paints without it.
-      // Kai's own OSC 1337 signals, carried on this pane's output stream:
-      // - Code Mode: the `kai <agent>` CLI announces start/end on its stdout.
-      // - `kai teams` reports its unread count, for the tab badge.
-      // Each handler returns true only for its own payload, so anything else
-      // (an iTerm2 `File=` image) falls through to the next handler.
-      const registerKaiSignals = () => {
-        term.parser.registerOscHandler(CODE_MODE_OSC, (data) => {
-          const signal = parseCodeModeSignal(data);
-          if (signal) onCodeModeChangeRef.current?.(signal.active ? signal.path : null);
-          return signal !== null;
+      // Kai's own OSC 1337 signals (Code Mode, `kai teams` unread count): see
+      // `registerKaiSignalHandlers`.
+      const registerKaiSignals = () =>
+        registerKaiSignalHandlers(term.parser, {
+          codeMode: (path) => onCodeModeChangeRef.current?.(path),
+          teamsUnread: (count) => onTeamsUnreadChangeRef.current?.(count),
         });
-        term.parser.registerOscHandler(TEAMS_OSC, (data) => {
-          const count = parseTeamsSignal(data);
-          if (count !== null) onTeamsUnreadChangeRef.current?.(count);
-          return count !== null;
-        });
-      };
       const addonEpoch = lazyAddonEpochRef.current;
       void loadImageAddon()
         .then((ImageAddon) => {
@@ -814,7 +813,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         // ignore initial layout errors
       }
       // GPU renderer must load AFTER open() (it needs the screen element).
-      if (visibleRef.current) attachGpu(term);
+      if (visibleRef.current) gpu.attach(term);
 
       const onTextareaFocus = () => {
         onFocusRef.current?.();
@@ -870,22 +869,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
 
       // OSC 7 (bash, zsh, fish) and OSC 9;9 (Windows Terminal) folder reports:
       try {
-        // The shell reporting its folder (OSC 7 / OSC 9;9) is only a SIGNAL here: the folder
-        // itself is read from the backend, which has checked it (the host in an OSC 7 URL is
-        // this machine, and the folder exists). Anything that can print to the terminal can
-        // write these sequences (a `cat`ed file, a remote `ssh` shell), and taking their path
-        // at face value would let it choose the folder the git panel and new tabs use (SEC-12).
-        // The backend report also reaches us as a `pty-cwd` event when it changes.
-        term.parser.registerOscHandler(7, () => {
-          cwdTracker.check();
-          return false;
-        });
-
-        // OSC 9;9 (Windows Terminal / ConEmu convention): same treatment as OSC 7.
-        term.parser.registerOscHandler(9, (data) => {
-          if (data.startsWith("9;")) cwdTracker.check();
-          return false;
-        });
+        // Only a SIGNAL to read the folder from the backend, which has checked it (SEC-12): see
+        // `registerFolderReportHandlers`. The backend report also reaches us as a `pty-cwd`
+        // event when it changes.
+        registerFolderReportHandlers(term.parser, () => cwdTracker.check());
 
         registerKaiSignals();
       } catch {
@@ -900,51 +887,19 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         noteTerminalInput(data);
         const backendId = backendPtyIdRef.current;
         if (backendId) {
-          // Ghost-typing filter: when a fullscreen TUI dies without
-          // restoring its DECSET modes, the emulator keeps translating
-          // every mouse move / focus change into SGR/X10/focus reports
-          // (the "[<35;..." garbage in the screenshot). A shell prompt on
-          // the NORMAL buffer never consumes those, so strip them before
-          // they reach the PTY. Fullscreen TUIs run on the ALTERNATE
-          // screen, where reports pass through untouched and mouse keeps
-          // working — entering it also clears the stuck-report tracking,
-          // so a fresh TUI start is never penalized for old leaks.
-          // The emulator-side reset is gentle (see shouldAutoResetModes):
-          // the first stray report is only dropped, so a TUI that enables
-          // mouse a beat before switching screens never loses its mouse
-          // from one unlucky pointer move during launch.
-          let forward = data;
-          try {
-            const onAlternate = term.buffer.active.type === "alternate";
-            if (onAlternate) {
-              stuckReportCountRef.current = 0;
-              agentFinishedSeenRef.current = false;
-              staleReplyUntilRef.current = 0;
-            } else {
-              // Replies to terminal queries the (now exited) agent made
-              // would be typed into the shell as garbage and leave a lone
-              // ESC pending; only dropped inside the short post-agent window.
-              if (Date.now() < staleReplyUntilRef.current) {
-                const noReplies = stripStaleTerminalReplies(data);
-                if (noReplies.length !== data.length) data = noReplies;
-              }
-              const stripped = stripStuckInputReports(data, false);
-              if (stripped.length !== data.length) {
-                forward = stripped;
-                stuckReportCountRef.current += 1;
-                if (
-                  shouldAutoResetModes(stuckReportCountRef.current, agentFinishedSeenRef.current)
-                ) {
-                  try {
-                    term.write(TERMINAL_MODE_RESET_SEQ);
-                  } catch {
-                    // Emulator gone; dropping the reports is enough.
-                  }
-                }
-              }
+          // Ghost-typing filter (see `createGhostInputGuard`): stray mouse / focus reports from a
+          // dead TUI never reach a shell prompt on the normal buffer; fullscreen TUIs on the
+          // alternate screen get every report.
+          const { forward, resetModes } = ghostGuard.filterInput(
+            data,
+            () => term.buffer.active.type === "alternate"
+          );
+          if (resetModes) {
+            try {
+              term.write(TERMINAL_MODE_RESET_SEQ);
+            } catch {
+              // Emulator gone; dropping the reports is enough.
             }
-          } catch {
-            forward = data;
           }
           if (!forward) return;
           // Peek the pending line BEFORE Enter commits/clears it: the
@@ -953,11 +908,8 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           // probes plus 3 git spawns and full re-render cascades — the felt
           // input lag on Windows. Other lines rely on the OSC/focus/interval
           // backstops, which stay untouched.
-          const submitted =
-            forward.includes("\r") || forward.includes("\n")
-              ? `${lineBufferRef.current} ${forward}`
-              : "";
-          trackInputData(forward);
+          const submitted = lineBuffer.submitted(forward);
+          lineBuffer.track(forward);
           ptyService.writeToPty(backendId, forward).catch(() => {
             // Backend already reaped the session; status update arrives via pty-exit.
           });
@@ -971,30 +923,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // 4. Output streaming (batched per animation frame to avoid UI freeze
       // on high-volume output) & process exit event listeners. Filtering uses
       // the backend PTY id so concurrent tabs stay isolated.
-      let unlistenOutput: (() => void) | undefined;
-      let unlistenExit: (() => void) | undefined;
-      let unlistenCwd: (() => void) | undefined;
-      // Set on cleanup BEFORE the async listener promises below resolve:
-      // without this, unmounting a pane quickly leaks all three global
-      // Tauri listeners (cleanup sees `undefined` and never unlistens),
-      // so tab churn grows memory and duplicates output handling.
-      let listenersCancelled = false;
-      const trackUnlisten = (
-        promise: Promise<() => void>,
-        assign: (unlisten: () => void) => void
-      ) => {
-        return promise.then((unlisten) => {
-          if (listenersCancelled) {
-            try {
-              unlisten();
-            } catch {
-              // Already removed; safe to ignore.
-            }
-          } else {
-            assign(unlisten);
-          }
-        });
-      };
+      // (The listeners themselves are created below, by `subscribePtyStreams`.)
       // Buffering, per-frame chunked writes to xterm and flow-control acknowledgements
       // (only once xterm has parsed the bytes): see `terminalOutputPipeline`.
       const output = createTerminalOutputPipeline({
@@ -1024,17 +953,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         // shell echoes as stray typed text. Re-feed the same DECSET
         // resets via term.write (output path: parsed as mode changes,
         // screen-safe) so the pane self-heals without user action.
+        // The guard also latches that the agent is gone, so the next stray mouse / focus report
+        // (if the CLI-side reset was lost) resets the emulator at once.
         try {
-          const scan = scanAgentFinishedTail(agentFinishedTailRef.current, payload.data);
-          agentFinishedTailRef.current = scan.tail;
-          if (scan.hit) {
-            // Latch proof the agent is gone: the next stray mouse /
-            // focus report (if the CLI-side reset was lost) resets the
-            // emulator immediately instead of waiting for a repeat.
-            agentFinishedSeenRef.current = true;
-            staleReplyUntilRef.current = Date.now() + STALE_REPLY_WINDOW_MS;
-            term.write(TERMINAL_MODE_RESET_SEQ);
-          }
+          if (ghostGuard.observeOutput(payload.data)) term.write(TERMINAL_MODE_RESET_SEQ);
         } catch {
           // Best-effort hardening; output rendering above already ran.
         }
@@ -1073,95 +995,61 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }
       };
 
-      const listenerPromises: Promise<unknown>[] = [];
-      listenerPromises.push(
-        trackUnlisten(
-          ptyService.onPtyOutput((payload) => {
-            if (payload.id === backendPtyIdRef.current) handleOutput(payload);
-            else if (spawningRef.current) {
-              earlyEventsRef.current?.hold({ kind: "output", id: payload.id, data: payload.data });
-            }
-          }),
-          (unlisten) => {
-            unlistenOutput = unlisten;
+      // The three global listeners. Disposed on cleanup even if that comes before they exist.
+      const ptyStreams = subscribePtyStreams(ptyService, {
+        output: (payload) => {
+          if (payload.id === backendPtyIdRef.current) handleOutput(payload);
+          else if (spawningRef.current) {
+            earlyEventsRef.current?.hold({ kind: "output", id: payload.id, data: payload.data });
           }
-        )
-      );
-
-      listenerPromises.push(
-        trackUnlisten(
-          ptyService.onPtyExit((payload) => {
-            if (payload.id === backendPtyIdRef.current) handleExit(payload);
-            else if (spawningRef.current) {
-              earlyEventsRef.current?.hold({
-                kind: "exit",
-                id: payload.id,
-                exit_code: payload.exit_code,
-              });
-            }
-          }),
-          (unlisten) => {
-            unlistenExit = unlisten;
+        },
+        exit: (payload) => {
+          if (payload.id === backendPtyIdRef.current) handleExit(payload);
+          else if (spawningRef.current) {
+            earlyEventsRef.current?.hold({
+              kind: "exit",
+              id: payload.id,
+              exit_code: payload.exit_code,
+            });
           }
-        )
-      );
-
-      listenerPromises.push(
-        trackUnlisten(
-          ptyService.onPtyCwd((payload) => {
-            if (payload.id === backendPtyIdRef.current && payload.cwd) {
-              cwdTracker.report(payload.cwd);
-            }
-          }),
-          (unlisten) => {
-            unlistenCwd = unlisten;
+        },
+        cwd: (payload) => {
+          if (payload.id === backendPtyIdRef.current && payload.cwd) {
+            cwdTracker.report(payload.cwd);
           }
-        )
-      );
+        },
+      });
       // Resolves once every Tauri-side listener exists. A shell must not start before that:
       // its first prompt would be emitted to nobody (REL-09).
-      listenersReadyRef.current = Promise.all(listenerPromises);
+      listenersReadyRef.current = ptyStreams.ready;
 
-      // 5. Container resize handling (debounced 150 ms so drag-resize and
-      // rapid layout changes send at most one IPC resize each).
-      let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-      const resizeObserver = new ResizeObserver(() => {
-        if (resizeTimer) return;
-        resizeTimer = setTimeout(() => {
-          resizeTimer = null;
+      // 5. Container resize (at most one IPC resize per 150 ms burst) and web fonts landing after
+      // the first fit (same size, different cells): see `watchPaneLayout`. The trailing timer
+      // can fire after the tab was hidden, so the PTY is never sized from a hidden pane
+      // (`fitWhenShown`).
+      const stopLayoutWatch = watchPaneLayout(containerRef.current, {
+        resized: () => {
           try {
-            // The trailing timer can fire after the tab was hidden: never size
-            // the PTY from a hidden pane (see `fitWhenShown`).
             if (fitWhenShown()) pushPtySize(term);
           } catch {
             // Ignore layout errors during component unmount
           }
-        }, 150);
+        },
+        fontsLoaded: () => {
+          try {
+            term.clearTextureAtlas?.();
+            if (fitWhenShown()) pushPtySize(term);
+          } catch {
+            // Ignore layout errors during component unmount
+          }
+        },
       });
-
-      resizeObserver.observe(containerRef.current);
-
-      // Web fonts (bundled / installed) can finish loading after the first
-      // fit(), which measured fallback-font cells. The container size does not
-      // change when that happens, so the ResizeObserver stays silent and the
-      // grid (and PTY) would keep the wrong rows/cols until the next resize.
-      let fontsDisposed = false;
-      const refitAfterFonts = () => {
-        if (fontsDisposed) return;
-        try {
-          term.clearTextureAtlas?.();
-          if (fitWhenShown()) pushPtySize(term);
-        } catch {
-          // Ignore layout errors during component unmount
-        }
-      };
-      const fontSet = typeof document !== "undefined" ? document.fonts : undefined;
-      void fontSet?.ready?.then(refitAfterFonts);
-      fontSet?.addEventListener?.("loadingdone", refitAfterFonts);
 
       // Output a moved shell printed while no window was showing it (the backend
       // held it) goes back into this terminal when the move is cancelled.
       resumeHeldRef.current = (released) => {
+        const notice = heldOutputNotice(released);
+        if (notice) handleOutput({ id: "", data: notice }, false);
         for (const chunk of released.data) handleOutput({ id: "", data: chunk }, false);
         flushOutput();
         const id = backendPtyIdRef.current;
@@ -1210,6 +1098,8 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       let initialTimer: ReturnType<typeof setTimeout> | null = null;
       const adoption = adoptRef.current;
       if (adoption) {
+        // Known from now on, before the attach starts (R2): see `pendingAdoptIdRef`.
+        pendingAdoptIdRef.current = adoption.ptyId;
         initialLaunchScheduledRef.current = true;
         initialTimer = setTimeout(() => {
           initialTimer = null;
@@ -1227,22 +1117,20 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // id (not the tab id) so no orphan child process survives.
       return () => {
         initSeqRef.current += 1;
-        listenersCancelled = true;
         flushPendingRef.current = () => {};
         if (initialTimer) clearTimeout(initialTimer);
+        if (serializerPreloadRef.current) {
+          clearTimeout(serializerPreloadRef.current);
+          serializerPreloadRef.current = null;
+        }
         output.dispose();
         term.textarea?.removeEventListener("focus", onTextareaFocus);
         container.removeEventListener("paste", onNativePaste, true);
         keyHandler?.cancelPendingPaste();
         detachGpuRenderer(webglAddonRef);
         inputDisposable.dispose();
-        resizeObserver.disconnect();
-        fontsDisposed = true;
-        fontSet?.removeEventListener?.("loadingdone", refitAfterFonts);
-        if (resizeTimer) clearTimeout(resizeTimer);
-        if (unlistenOutput) unlistenOutput();
-        if (unlistenExit) unlistenExit();
-        if (unlistenCwd) unlistenCwd();
+        stopLayoutWatch();
+        ptyStreams.dispose();
         // A pane closed while it was still attaching to a moved shell ends it too.
         const backendId = backendPtyIdRef.current ?? pendingAdoptIdRef.current;
         backendPtyIdRef.current = null;
@@ -1259,7 +1147,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             // Already reaped; safe to ignore.
           });
         }
-        cancelGpuRetry();
+        gpu.cancelRetry();
         cwdTracker.dispose();
         onCodeModeChangeRef.current?.(null);
         onTeamsUnreadChangeRef.current?.(0);
@@ -1293,18 +1181,18 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       const release = releaseGpuRef.current;
       if (visible) {
         hiddenGpuBudget.show(release);
-        gpuRetryRef.current.attempt = 0; // a fresh start every time the pane is shown
-        attachGpu(term);
+        gpu.resetRetries(); // a fresh start every time the pane is shown
+        gpu.attach(term);
         return;
       }
-      cancelGpuRetry();
+      gpu.cancelRetry();
       hiddenAtRef.current = Date.now();
       // Only a pane that actually holds a context counts against the budget
       // (panes that mounted hidden never attached one).
       if (webglAddonRef.current) hiddenGpuBudget.hide(release);
       return () => hiddenGpuBudget.show(release);
-      // Runs on visibility changes only: `attachGpu` is recreated every render, and re-running this
-      // on each render would re-attach the renderer and churn the hidden-pane budget.
+      // Runs on visibility changes only: re-running it on other renders would re-attach the
+      // renderer and churn the hidden-pane budget (`gpu` is created once per pane).
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [visible]);
 

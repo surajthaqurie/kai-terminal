@@ -22,7 +22,10 @@ export function measureAssets(dir) {
   return fs
     .readdirSync(dir)
     .filter((f) => /\.(js|css)$/.test(f))
-    .map((name) => ({ name, kb: zlib.gzipSync(fs.readFileSync(path.join(dir, name))).length / 1024 }));
+    .map((name) => ({
+      name,
+      kb: zlib.gzipSync(fs.readFileSync(path.join(dir, name))).length / 1024,
+    }));
 }
 
 /**
@@ -38,7 +41,8 @@ export function checkBudget(assets, budget) {
   };
   for (const [key, limit] of Object.entries(budget.entries ?? {})) {
     const match = assets.find((a) => a.name.startsWith(`${key}-`) && a.name.endsWith(".js"));
-    if (!match) failures.push(`${key}: no built chunk named ${key}-*.js (renamed? update the budget)`);
+    if (!match)
+      failures.push(`${key}: no built chunk named ${key}-*.js (renamed? update the budget)`);
     else add(match.name, match.kb, limit);
   }
   const sum = (ext) => assets.filter((a) => a.name.endsWith(ext)).reduce((n, a) => n + a.kb, 0);
@@ -56,7 +60,9 @@ function main() {
   const budget = JSON.parse(fs.readFileSync(path.join(HERE, "bundle-budget.json"), "utf8"));
   const { rows, failures } = checkBudget(measureAssets(dir), budget);
   for (const r of rows) {
-    console.log(`${r.label.padEnd(36)} ${r.kb.toFixed(1).padStart(7)} kB gzip   (budget ${r.limit})`);
+    console.log(
+      `${r.label.padEnd(36)} ${r.kb.toFixed(1).padStart(7)} kB gzip   (budget ${r.limit})`
+    );
   }
   if (failures.length) {
     console.error(`\nBundle budget exceeded:\n  ${failures.join("\n  ")}`);

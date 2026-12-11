@@ -42,6 +42,7 @@ import { parsePublicUrl } from "../core/sharedAgent/invite";
 import { formatCompact, formatCountdown, requestCount } from "./sharedAgentViewModel";
 import { SharedAgentDevices } from "./SharedAgentDevices";
 import { observeShareDevices, totalUnread, useUnreadByDevice } from "../services/sharedAgentUnread";
+import { createListenerGroup } from "../services/listenerGroup";
 import { SharedAgentProviders } from "./SharedAgentProviders";
 
 type ShareTab = "invite" | "agents" | "pcs" | "network";
@@ -123,22 +124,19 @@ export const SharedAgentShare: FC<ShareProps> = ({ active }) => {
 
   // Refetch when the service says something changed; coalesced so a burst is one request.
   useEffect(() => {
-    let off = () => {};
-    let cancelled = false;
-    void onSharedAgentEvent((e) => {
-      if (e.event !== "share") return;
-      if (refreshTimer.current) return;
-      refreshTimer.current = setTimeout(() => {
-        refreshTimer.current = null;
-        void refresh();
-      }, 150);
-    }).then((unlisten) => {
-      if (cancelled) unlisten();
-      else off = unlisten;
-    });
+    const listeners = createListenerGroup();
+    void listeners.add(
+      onSharedAgentEvent((e) => {
+        if (e.event !== "share") return;
+        if (refreshTimer.current) return;
+        refreshTimer.current = setTimeout(() => {
+          refreshTimer.current = null;
+          void refresh();
+        }, 150);
+      })
+    );
     return () => {
-      cancelled = true;
-      off();
+      listeners.dispose();
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
     };
   }, [refresh]);

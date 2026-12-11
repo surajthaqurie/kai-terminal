@@ -1,0 +1,15 @@
+# Primary-key fingerprints of the Node.js releasers whose signature on SHASUMS256.txt
+# scripts/fetch-node.mjs accepts (verify-node-signature.mjs). One per line: FINGERPRINT  Name.
+# The key files beside this list must be exactly these keys (checked on every verification).
+#
+# Source: the "Release keys" section of https://github.com/nodejs/node#release-keys (current
+# releasers only, not "Other keys used to sign some previous releases"), each key file taken from
+# https://github.com/nodejs/release-keys (keys/<FINGERPRINT>.asc) and cross-checked against that
+# repository's keys.list. Retrieved 2026-12-11. See README.md here for how to update.
+5BE8A3F6C8A5C01D106C0AD820B1A390B168D356  Antoine du Hamel
+DD792F5973C6DE52C432CBDAC77ABFA00DDBF2B7  Juan José Arboleda
+890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4  Rafael Gonzaga
+C82FA3AE1CBEDC6BE46B9360C43CEC45C17AB93C  Richard Lau
+108F52B48DB57BB0CC439B2997B01419BD92F80A  Ruy Adorno
+655F3B5C1FB3FA8D1A0CA6BDE4A7D232B936D2FD  Stewart X Addison
+A363A499291CBBC940DD62E41F10027AF002F8B0  Ulises Gascón

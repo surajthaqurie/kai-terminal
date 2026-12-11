@@ -74,52 +74,67 @@ export interface LspCrossFileReferenceResult {
 }
 
 /**
- * Check whether a binary command exists in the system PATH
+ * Where a command could live: every PATH directory, with each PATHEXT extension on
+ * Windows. Null when the name is not a plain command name. The PATH walk is the whole
+ * lookup on every platform: a shell `which` reads the same PATH, and on Windows
+ * `where.exe` would also list a same-named file in the current (project) directory.
  */
-export function isCommandAvailable(command: string): boolean {
-  if (!/^[a-zA-Z0-9_-]+$/.test(command)) {
-    return false;
-  }
-  if (command === "node") {
-    return true;
-  }
-
-  const isWindows = process.platform === "win32";
+function commandCandidates(command: string, platform: string = process.platform): string[] | null {
+  if (!/^[a-zA-Z0-9_-]+$/.test(command)) return null;
+  const isWindows = platform === "win32";
   const envPath = process.env.PATH || process.env.Path || "";
   const exts = isWindows
     ? (process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM").split(";").map((e) => e.toLowerCase())
     : [""];
-
+  const out: string[] = [];
   for (const dir of envPath.split(path.delimiter)) {
     if (!dir) continue;
     for (const ext of exts) {
-      const candidate = path.join(
-        dir,
-        isWindows && command.toLowerCase().endsWith(ext) ? command : command + ext
+      out.push(
+        path.join(dir, isWindows && command.toLowerCase().endsWith(ext) ? command : command + ext)
       );
-      try {
-        if (fs.existsSync(candidate)) {
-          const stat = fs.statSync(candidate);
-          if (stat.isFile()) {
-            return true;
-          }
-        }
-      } catch {
-        // ignore access errors
-      }
     }
   }
+  return out;
+}
 
-  // The PATH walk above is complete on Windows (PATHEXT included). `where.exe`
-  // would also list a same-named file in the current (project) directory, so it
-  // is not used there as a fallback.
-  if (isWindows) return false;
-  try {
-    execSync(`which "${command}"`, { stdio: "ignore", timeout: 2000 });
-    return true;
-  } catch {
-    return false;
+/** A regular file that may be run: any file on Windows (PATHEXT decides), an executable one elsewhere. */
+function isRunnableFile(stat: fs.Stats, platform: string = process.platform): boolean {
+  return stat.isFile() && (platform === "win32" || (stat.mode & 0o111) !== 0);
+}
+
+/**
+ * Check whether a binary command exists in the system PATH. Only filesystem checks, no
+ * child process (a synchronous `which` per server used to run on macOS and Linux).
+ */
+export function isCommandAvailable(command: string): boolean {
+  if (command === "node" && /^[a-zA-Z0-9_-]+$/.test(command)) return true;
+  const candidates = commandCandidates(command);
+  if (!candidates) return false;
+  for (const candidate of candidates) {
+    try {
+      if (isRunnableFile(fs.statSync(candidate))) return true;
+    } catch {
+      // missing, or no access
+    }
   }
+  return false;
+}
+
+/** `isCommandAvailable`, with every candidate checked concurrently off the event loop. */
+export async function isCommandAvailableAsync(command: string): Promise<boolean> {
+  if (command === "node" && /^[a-zA-Z0-9_-]+$/.test(command)) return true;
+  const candidates = commandCandidates(command);
+  if (!candidates) return false;
+  const found = await Promise.all(
+    candidates.map((c) =>
+      fs.promises.stat(c).then(
+        (st) => isRunnableFile(st),
+        () => false
+      )
+    )
+  );
+  return found.includes(true);
 }
 
 /** `<command> --version`, asynchronously (never blocks the event loop). */
@@ -147,7 +162,7 @@ function probeLspVersion(command: string): Promise<string> {
 export async function detectInstalledLspServersAsync(): Promise<DetectedLspServer[]> {
   return Promise.all(
     KNOWN_LSP_SERVERS.map(async (entry): Promise<DetectedLspServer> => {
-      const available = isCommandAvailable(entry.command);
+      const available = await isCommandAvailableAsync(entry.command);
       return {
         language: entry.language,
         command: entry.command,

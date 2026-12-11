@@ -197,7 +197,7 @@
     },
     write_to_pty: null, close_pty: null, pty_ack: null,
     resize_pty: (a) => { window.__sizes[a.id] = { cols: a.cols, rows: a.rows }; return null; },
-    pty_busy_sessions: () => [],
+    pty_work_report: () => ({ sessions: 0, running: [], unknown: [] }),
     get_pty_cwd: () => 'C:\\dev\\web-app',
     get_app_version: () => '0.2.3',
     get_system_terminal_config: null,

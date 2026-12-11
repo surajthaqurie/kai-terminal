@@ -15,6 +15,8 @@ import {
   clearUpdatePending,
   consumeUpdateOutcome,
   downloadAndInstallUpdate,
+  isDeferredInstall,
+  launchUpdateInstaller,
   markUpdatePending,
 } from "../services/updateService";
 
@@ -82,6 +84,17 @@ describe("applyInstallHint", () => {
   it("falls back to the default pick when the matching installer is missing", () => {
     expect(applyInstallHint(deb, [deb], "appimage")).toBe(deb);
     expect(applyInstallHint(exe, [exe], "msi")).toBe(exe);
+    expect(applyInstallHint(deb, [deb], "rpm")).toBe(deb);
+  });
+
+  it("D9: an rpm-based system updates through the .rpm of the same architecture", () => {
+    const rpm = asset("kai-9.9.9-1.x86_64.rpm");
+    const rpmArm = asset("kai-9.9.9-1.aarch64.rpm");
+    const withRpm = [...all, debArm, rpm, rpmArm];
+    expect(applyInstallHint(deb, withRpm, "rpm")).toBe(rpm);
+    expect(applyInstallHint(debArm, withRpm, "rpm")).toBe(rpmArm);
+    // An unknown hint changes nothing.
+    expect(applyInstallHint(deb, withRpm, "something")).toBe(deb);
   });
 });
 
@@ -121,8 +134,60 @@ describe("downloadAndInstallUpdate (desktop)", () => {
       "download_update_asset_cmd",
       "launch_update_installer_cmd",
     ]);
+    // Nothing acknowledged: the backend refuses if the install would end running work.
     expect(invoke).toHaveBeenCalledWith("launch_update_installer_cmd", {
       path: "/tmp/kai-update-x.exe",
+      acknowledged: [],
+    });
+  });
+
+  it("hands the launch to the app's running-work guard when one is given (REL2-02)", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "download_update_asset_cmd") return { path: "p", filename: "f", bytes: 1 };
+      if (cmd === "launch_update_installer_cmd") throw new Error("must not launch by itself");
+      return null;
+    });
+    const launch = vi.fn(async () => ({ message: "guarded", unattended: true }));
+    await expect(downloadAndInstallUpdate(exe, null, { launch }, all)).resolves.toEqual({
+      message: "guarded",
+      unattended: true,
+    });
+    expect(launch).toHaveBeenCalledWith("p");
+  });
+
+  it("keeps the verified download, starting nothing, when the user keeps their work", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "download_update_asset_cmd")
+        return { path: "/dl/kai.exe", filename: "f", bytes: 1 };
+      throw new Error(`unexpected ${cmd}`);
+    });
+    const result = await downloadAndInstallUpdate(exe, null, { launch: async () => null }, all);
+    expect(result).toEqual({ deferred: true, path: "/dl/kai.exe" });
+    expect(isDeferredInstall(result)).toBe(true);
+    expect(invoke.mock.calls.map((c) => c[0])).not.toContain("launch_update_installer_cmd");
+  });
+
+  it("installs a deferred download later without downloading it again", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "download_update_asset_cmd") throw new Error("must not download again");
+      return null;
+    });
+    const launch = vi.fn(async () => ({ message: "ok", unattended: true }));
+    await downloadAndInstallUpdate(exe, null, { launch }, all, "/dl/kai.exe");
+    expect(launch).toHaveBeenCalledWith("/dl/kai.exe");
+  });
+
+  it("passes the acknowledged sessions to the backend, and its refusal back up", async () => {
+    const refusal = `work-at-risk:${JSON.stringify({ sessions: 1, running: ["s1"], unknown: [] })}`;
+    invoke.mockImplementation(async (cmd: string, args: { acknowledged: string[] }) => {
+      if (cmd !== "launch_update_installer_cmd") return null;
+      if (args.acknowledged.length === 0) throw refusal;
+      return { message: "ok", unattended: true };
+    });
+    await expect(launchUpdateInstaller("/dl/kai.exe")).rejects.toBe(refusal);
+    await expect(launchUpdateInstaller("/dl/kai.exe", ["s1"])).resolves.toEqual({
+      message: "ok",
+      unattended: true,
     });
   });
 

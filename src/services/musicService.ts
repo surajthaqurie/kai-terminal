@@ -21,6 +21,22 @@ export interface MusicTrack {
   thumbnail?: string | null;
 }
 
+/** YouTube's medium thumbnail for a video; null without one. */
+export function videoThumbnail(videoId: string | null | undefined): string | null {
+  return videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg` : null;
+}
+
+/** A search, suggestion or playlist result as a playable track. */
+export function trackFromVideo(result: { videoId: string; title: string }): MusicTrack {
+  return {
+    title: result.title,
+    videoId: result.videoId,
+    playlistId: null,
+    query: result.title,
+    thumbnail: videoThumbnail(result.videoId),
+  };
+}
+
 /** Key of the queue older versions persisted; removed on first run. */
 const LEGACY_QUEUE_KEY = "kai_music_queue_v1";
 
@@ -81,7 +97,7 @@ function getRandomPreset(): MusicTrack {
     videoId: item.videoId,
     playlistId: null,
     query: item.videoId,
-    thumbnail: `https://i.ytimg.com/vi/${encodeURIComponent(item.videoId)}/mqdefault.jpg`,
+    thumbnail: videoThumbnail(item.videoId),
   };
 }
 
@@ -106,9 +122,7 @@ export function resolveInputToTrack(input: string): MusicTrack | null {
       videoId,
       playlistId,
       query: raw,
-      thumbnail: videoId
-        ? `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg`
-        : null,
+      thumbnail: videoThumbnail(videoId),
     };
   }
   if (isYouTubeUrl(raw)) return null; // unparseable link
@@ -199,6 +213,34 @@ export function adoptMusicRelayFrom(src: string | null): void {
 export const MUSIC_RELAY_READY = "kai-relay-ready";
 
 /**
+ * This page's origin as the relay page is told it (its `parent` parameter): the relay posts
+ * to that origin alone, and only if it is one of the app's own (`PARENT_ORIGINS` in
+ * `src-tauri/src/music_relay.rs`). Spelled from the scheme and host because a URL parser
+ * may call a custom scheme's origin opaque (`"null"`) where the webview reports
+ * `tauri://localhost`.
+ */
+function relayParentOrigin(): string {
+  const loc = typeof window === "undefined" ? undefined : window.location;
+  if (!loc) return "";
+  return loc.protocol === "tauri:" ? `${loc.protocol}//${loc.host}` : loc.origin;
+}
+
+/** The relay page's address with this page as its parent, hosting `embed` if given. */
+export function relayPageUrl(relay: string, embed?: string): string {
+  const params = new URLSearchParams({ parent: relayParentOrigin() });
+  if (embed) params.set("src", embed);
+  return `${relay}?${params.toString()}`;
+}
+
+/**
+ * What every frame holding the YouTube player (or the relay page that hosts it) may do: run
+ * its scripts in its own origin and present (cast). Not navigate the app's window
+ * (`allow-top-navigation*`), open windows or submit forms; the player's own links are
+ * replaced by the app's "Open in browser".
+ */
+export const PLAYER_FRAME_SANDBOX = "allow-scripts allow-same-origin allow-presentation";
+
+/**
  * True when the relay page loads inside this page and says so. A webview that
  * refuses to frame it (e.g. a mixed-content rule for `http://localhost` inside
  * `tauri://localhost`) never answers, and the relay is then not used.
@@ -211,6 +253,7 @@ export function relayAnswers(url: string, timeoutMs = 4000): Promise<boolean> {
     }
     const origin = new URL(url).origin;
     const frame = document.createElement("iframe");
+    frame.setAttribute("sandbox", PLAYER_FRAME_SANDBOX);
     frame.style.display = "none";
     frame.setAttribute("aria-hidden", "true");
     frame.tabIndex = -1;
@@ -230,7 +273,7 @@ export function relayAnswers(url: string, timeoutMs = 4000): Promise<boolean> {
     };
     window.addEventListener("message", onMessage);
     const timer = window.setTimeout(() => finish(false), timeoutMs);
-    frame.src = url;
+    frame.src = relayPageUrl(url);
     document.body.appendChild(frame);
   });
 }
@@ -326,8 +369,7 @@ export function embedSrcForTrack(
   // YouTube's own controls instead of leaving the video with no way to operate it.
   const controls = origin ? 0 : 1;
   const tail = `autoplay=${autoplay ? 1 : 0}&rel=0&controls=${controls}&enablejsapi=1${originParam}${muted ? "&mute=1" : ""}${loopParam}${startParam}`;
-  const viaRelay = (embed: string) =>
-    relay && relayUrl ? `${relayUrl}?src=${encodeURIComponent(embed)}` : embed;
+  const viaRelay = (embed: string) => (relay && relayUrl ? relayPageUrl(relayUrl, embed) : embed);
   if (track.videoId) {
     // Loop-one wins over the mix: a YouTube Music link carries `list=RDAMVM…`,
     // and `loop=1` next to `list=` repeats the whole list, not this song.

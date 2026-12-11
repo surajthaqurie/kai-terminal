@@ -36,8 +36,16 @@ export interface PaneCapture {
 
 /** What the old window needs from a terminal to move it (`TerminalViewRef` has all of it). */
 export interface HandoffTerminal {
-  /** Backend session id of the running shell, or null when there is none. */
+  /**
+   * Backend session id of the running shell, or null when there is none. Includes a shell the
+   * terminal is still attaching to (a moved tab, a reloaded page): it is running all the same.
+   */
   handoffSessionId(): string | null;
+  /**
+   * True while the terminal is still attaching to its shell: the screen is not drawn yet and
+   * the backend is handing its held output to this terminal, so it cannot be moved on yet.
+   */
+  handoffAttaching?(): boolean;
   /** Flushes pending output and serializes the screen; null if it cannot. */
   handoffCapture(): Promise<PaneCapture | null>;
   /** Lets go of the session without closing it. */
@@ -171,6 +179,15 @@ async function handOver(
   deliver: (seed: TabSeed, adopt: string[]) => Promise<string>,
   failure: string
 ): Promise<DetachResult> {
+  // A pane still attaching to its shell cannot be moved now: it has no screen to capture, and
+  // moving it without its shell would end that shell (R2). Nothing has been touched yet.
+  if (tab.panes.some((pane) => terminals[pane.id]?.handoffAttaching?.() === true)) {
+    return {
+      ok: false,
+      reason: "A terminal in this tab is still connecting to its shell. Try again in a moment.",
+    };
+  }
+
   // Panes whose shell is running right now; the others simply start fresh over there.
   const live = tab.panes.flatMap((pane) => {
     const term = terminals[pane.id];

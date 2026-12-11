@@ -6,8 +6,10 @@
  * Usage (release builds only; see .github/workflows/release.yml):
  *   node scripts/fetch-node.mjs
  *
- * The archive is checked against the SHASUMS256.txt published beside it before
- * anything is unpacked, and only the `node` executable is kept. The version is pinned
+ * Before anything is unpacked: SHASUMS256.txt must carry a valid OpenPGP signature by a
+ * Node.js releaser whose key is committed in scripts/node-release-keys/ (CI2-08, see
+ * verify-node-signature.mjs; needs gpg, fails closed), and the archive must match the
+ * checksum that signed file lists. Only the `node` executable is kept. The version is pinned
  * in scripts/bundled-node-version.txt; set KAI_NODE_VERSION to try another release
  * (the CLI targets Node 20 and newer).
  *
@@ -21,6 +23,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyDetachedSignature } from "./verify-node-signature.mjs";
 
 // The pinned runtime lives in scripts/bundled-node-version.txt (kept current by
 // scripts/update-bundled-node.mjs and the weekly bundled-node workflow).
@@ -47,7 +50,13 @@ const isWin = platform === "win";
 const base = `node-v${VERSION}-${platform}-${arch}`;
 const archive = `${base}.${isWin ? "zip" : "tar.gz"}`;
 const root = `https://nodejs.org/dist/v${VERSION}`;
-const outDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src-tauri", "resources", "node");
+const outDir = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "src-tauri",
+  "resources",
+  "node"
+);
 const exeName = isWin ? "node.exe" : "node";
 
 async function download(url) {
@@ -56,7 +65,12 @@ async function download(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-const sums = (await download(`${root}/SHASUMS256.txt`)).toString("utf8");
+const sumsBytes = await download(`${root}/SHASUMS256.txt`);
+const signature = await download(`${root}/SHASUMS256.txt.sig`);
+// Throws unless a trusted Node.js release key signed exactly these bytes.
+const { signer, name } = verifyDetachedSignature({ data: sumsBytes, signature });
+console.log(`SHASUMS256.txt for v${VERSION} is signed by ${name} (${signer}).`);
+const sums = sumsBytes.toString("utf8");
 const line = sums.split("\n").find((l) => l.trim().endsWith(`  ${archive}`));
 if (!line) throw new Error(`${archive} is not listed in SHASUMS256.txt`);
 const expected = line.trim().split(/\s+/)[0].toLowerCase();
@@ -85,7 +99,9 @@ try {
         execFileSync(sysTar, ["-xf", file, "-C", work], { stdio: "inherit" });
         extracted = true;
       } catch (err) {
-        console.warn(`System32 tar could not unpack the zip (${err.message}); falling back to .NET`);
+        console.warn(
+          `System32 tar could not unpack the zip (${err.message}); falling back to .NET`
+        );
       }
     }
     if (!extracted) {

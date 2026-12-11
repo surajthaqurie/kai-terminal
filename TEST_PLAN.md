@@ -2,6 +2,10 @@
 
 This document outlines the testing strategy, test plan execution matrix, and verification commands for Kai Terminal.
 
+> **Current test organisation (Phase 3):** `docs/TESTING.md` is the maintained guide: test tiers
+> (functional, perf, environment-gated, end-to-end), prerequisites, and what CI runs. The test
+> counts quoted below are historical.
+
 ---
 
 ## 1. Testing Methodology

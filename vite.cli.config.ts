@@ -46,8 +46,9 @@ export default defineConfig({
     __KAI_BUILD_AZURE_CLIENT_ID__: JSON.stringify(azureClientId),
     __KAI_BUILD_TEAMS_CLIENT_ID__: JSON.stringify(teamsClientId),
   },
-  // Bundle the tokenizer: the desktop app ships `dist/cli` without node_modules.
-  ssr: { noExternal: ["gpt-tokenizer"] },
+  // Bundle the tokenizer and the gitignore matcher: the desktop app ships `dist/cli`
+  // without node_modules.
+  ssr: { noExternal: ["gpt-tokenizer", "ignore"] },
   build: {
     target: "node20",
     outDir: "dist/cli",

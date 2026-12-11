@@ -20,6 +20,7 @@ import {
 } from "./teamsViewModel";
 import { formatError, initialsOf } from "./integrationsViewModel";
 import { SECRET_FILE_NOTE } from "./secretFileNote";
+import { createListenerGroup } from "../services/listenerGroup";
 
 type Busy = "load" | "connect" | "channels" | "verify" | "logout" | "client-id" | null;
 
@@ -64,21 +65,13 @@ export const TeamsIntegrationCard: FC = () => {
   }, [refresh]);
 
   useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    void Promise.resolve(
+    const listeners = createListenerGroup();
+    void listeners.add(
       onSignInUrl((url) => {
         if (busyNow.current === "connect" || busyNow.current === "channels") setSignInUrl(url);
       })
-    ).then((u) => {
-      if (typeof u !== "function") return;
-      if (cancelled) u();
-      else unlisten = u;
-    });
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
+    );
+    return listeners.dispose;
   }, []);
 
   // No refresh button: the card re-reads itself whenever the window regains focus.

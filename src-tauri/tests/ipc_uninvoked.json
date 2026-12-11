@@ -1,0 +1,10 @@
+{
+  "$comment": "Commands registered in generate_handler! (so callable by a terminal window) that no frontend code invokes. scripts/ipc-contract.mjs fails on any OTHER uninvoked command and on a stale entry here. Each one is attack surface without a caller: the review question for each is 'remove it'. Listed at Phase 3 (2026-12-11) for a maintainer decision; see docs/audit/PHASE-3-TEST-AND-CI-RELIABILITY.md.",
+  "commands": {
+    "search_youtube_video_cmd": "Single-result YouTube search kept beside search_youtube_videos_cmd (which the music panel uses); no caller since the panel moved to the list search. Candidate for removal.",
+    "get_session_info": "PTY session metadata read; the frontend tracks sessions itself. PtyManager::get_session_info is exercised by pty_integration_tests, not through IPC. Candidate for removal from the handler.",
+    "list_sessions": "Lists PTY sessions; reload reattach uses pty_reattach_take instead. PtyManager::list_sessions is exercised by pty_integration_tests. Candidate for removal from the handler.",
+    "get_kai_cli_status_cmd": "Kai CLI install status; the app installs the CLI at startup in Rust (kai_cli::ensure_kai_cli) and no settings screen shows it yet.",
+    "ensure_kai_cli_cmd": "Re-runs the Kai CLI install on demand; startup does it in Rust and no UI offers a retry yet."
+  }
+}

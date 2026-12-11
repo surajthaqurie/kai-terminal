@@ -1,6 +1,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { skipTestWithout } from "./testTiers";
 
 /**
  * Create a symlink, or mark the running test as skipped (visible in the
@@ -21,10 +22,12 @@ import path from "path";
  * fail. That is a property of the machine, not of the code under test, so it
  * skips too, with the reason.
  *
- * Only these environment failures skip; any other error still fails the test.
+ * Only these environment failures skip; any other error still fails the test. Where CI can make
+ * links (Linux, macOS), it sets `KAI_TEST_REQUIRE=symlinks` and a refusal FAILS instead of
+ * skipping (see `testTiers.ts`), so these tests can never quietly stop running there.
  */
 export function symlinkOrSkip(
-  ctx: { skip: () => void },
+  ctx: { skip: (note?: string) => void },
   target: string,
   linkPath: string,
   type?: "file" | "dir" | "junction"
@@ -34,10 +37,12 @@ export function symlinkOrSkip(
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "EPERM" || code === "EACCES" || code === "ENOSYS" || code === "ENOTSUP") {
-      console.warn(
-        `[symlink skip] symlinks not permitted (${code}); enable Windows Developer Mode or run elevated to run this test`
+      skipTestWithout(
+        ctx,
+        "symlinks",
+        false,
+        `symlinks not permitted (${code}); enable Windows Developer Mode or run elevated to run this test`
       );
-      ctx.skip();
     }
     throw err;
   }
@@ -47,10 +52,12 @@ export function symlinkOrSkip(
     } catch {
       /* best effort: the test's own temp-dir cleanup removes it */
     }
-    console.warn(
-      "[symlink skip] this OS created the link but will not follow it (untrusted mount point policy)"
+    skipTestWithout(
+      ctx,
+      "symlinks",
+      false,
+      "this OS created the link but will not follow it (untrusted mount point policy)"
     );
-    ctx.skip();
   }
 }
 

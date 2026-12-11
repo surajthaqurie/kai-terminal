@@ -106,7 +106,6 @@ type AiCliDetailsCache = std::sync::Mutex<Option<AiCliDetailsCacheEntry>>;
 enum McpKeyStyle {
     McpServers,
     McpOpencode,
-    #[allow(dead_code)]
     VscodeServers,
     TomlCodex,
 }

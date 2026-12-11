@@ -44,5 +44,9 @@ export function describeUpdateStep(
   if (state.status === "installing") {
     return `Step 2 of 2 · ${state.message ?? "Installing in the background"}`;
   }
+  if (state.status === "ready") {
+    // Held back so running terminal work was not ended (REL2-02).
+    return state.message ?? "Downloaded and verified, ready to install.";
+  }
   return null;
 }

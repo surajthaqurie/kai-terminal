@@ -12,7 +12,9 @@ import {
   loadFavorites,
   musicRelayOrigin,
   MUSIC_RELAY_READY,
+  PLAYER_FRAME_SANDBOX,
   relayAnswers,
+  relayPageUrl,
   adoptMusicRelayFrom,
   parseYouTubePlayerMessage,
   resolveInputToTrack,
@@ -141,9 +143,11 @@ describe("music input resolution", () => {
       it("hosts the embed in the relay, with the relay's origin, and is controllable", () => {
         withLocation("tauri://localhost", () => {
           setMusicRelay(RELAY);
-          const src = embedSrcForTrack(t)!;
-          expect(src.startsWith(`${RELAY}?src=`)).toBe(true);
-          const embed = new URL(decodeURIComponent(src.slice(`${RELAY}?src=`.length)));
+          const relayed = new URL(embedSrcForTrack(t)!);
+          expect(`${relayed.origin}${relayed.pathname}`).toBe(RELAY);
+          // The relay posts to this page's origin only (never "*").
+          expect(relayed.searchParams.get("parent")).toBe("tauri://localhost");
+          const embed = new URL(relayed.searchParams.get("src")!);
           expect(embed.origin).toBe("https://www.youtube-nocookie.com");
           expect(embed.pathname).toBe("/embed/dQw4w9WgXcQ");
           expect(embed.searchParams.get("origin")).toBe("http://localhost:43123");
@@ -175,6 +179,9 @@ describe("music input resolution", () => {
 
           const answered = relayAnswers(RELAY, 1000);
           const frame = document.querySelector("iframe") as HTMLIFrameElement;
+          // Loaded as this page's child, sandboxed like the player.
+          expect(new URL(frame.src).searchParams.get("parent")).toBe(window.location.origin);
+          expect(frame.getAttribute("sandbox")).toBe(PLAYER_FRAME_SANDBOX);
           // Only the ready line, from the relay frame and its origin, counts.
           window.dispatchEvent(
             new MessageEvent("message", {
@@ -195,6 +202,23 @@ describe("music input resolution", () => {
         } finally {
           vi.useRealTimers();
         }
+      });
+
+      it("tells the relay page which app page frames it", () => {
+        withLocation("tauri://localhost/index.html?pip=music", () => {
+          const url = new URL(
+            relayPageUrl(RELAY, "https://www.youtube-nocookie.com/embed/x?a=1&b=2")
+          );
+          expect(url.searchParams.get("parent")).toBe("tauri://localhost");
+          expect(url.searchParams.get("src")).toBe(
+            "https://www.youtube-nocookie.com/embed/x?a=1&b=2"
+          );
+        });
+        withLocation("http://tauri.localhost/", () => {
+          expect(new URL(relayPageUrl(RELAY)).searchParams.get("parent")).toBe(
+            "http://tauri.localhost"
+          );
+        });
       });
 
       it("the mini window takes the relay from the src it is sent", () => {

@@ -1,0 +1,304 @@
+{
+  "$comment": "Reviewed window policy (SEC2-08). Every command in generate_handler! (src-tauri/src/lib.rs) must be listed with the window classes allowed to call it; tests/window_acl.rs and src/__tests__/tauriCapabilities.test.ts fail on any drift between this file, lib.rs, build.rs and capabilities/*.json. A new command is unreachable from every window until it is reviewed here and granted in a capability. Samples show what the ACL does today: \"term-1x\" is listed under terminal because the capability glob term-[0-9]* matches it, although the backend's is_terminal_label (all digits) does not; only the backend creates windows and it never creates such a label (src/terminal_windows.rs tests; SECURITY.md section 2).",
+  "windowClasses": {
+    "terminal": {
+      "capability": "default.json",
+      "labels": [
+        "main",
+        "term-[0-9]*"
+      ],
+      "samples": [
+        "main",
+        "term-1",
+        "term-27",
+        "term-1x"
+      ]
+    },
+    "music-pip": {
+      "capability": "music-pip.json",
+      "labels": [
+        "music-pip"
+      ],
+      "samples": [
+        "music-pip"
+      ]
+    },
+    "shared-chat": {
+      "capability": "shared-chat.json",
+      "labels": [
+        "shared-chat"
+      ],
+      "samples": [
+        "shared-chat"
+      ]
+    },
+    "none": {
+      "capability": null,
+      "labels": [],
+      "samples": [
+        "some-other-window",
+        "term-",
+        "term-x",
+        "music-pip-2",
+        "shared-chat-x",
+        "Main"
+      ]
+    }
+  },
+  "core": {
+    "terminal": [
+      "core:app:allow-version",
+      "core:event:allow-listen",
+      "core:event:allow-unlisten",
+      "core:window:allow-close",
+      "core:window:allow-get-all-windows",
+      "core:window:allow-internal-toggle-maximize",
+      "core:window:allow-is-maximized",
+      "core:window:allow-minimize",
+      "core:window:allow-start-dragging",
+      "core:window:allow-toggle-maximize"
+    ],
+    "music-pip": [
+      "core:event:allow-listen",
+      "core:event:allow-unlisten",
+      "core:window:allow-scale-factor",
+      "core:window:allow-start-dragging"
+    ],
+    "shared-chat": [
+      "core:event:allow-listen",
+      "core:event:allow-unlisten"
+    ]
+  },
+  "commands": {
+    "close_app_window": [
+      "terminal"
+    ],
+    "close_request_ack": [
+      "terminal"
+    ],
+    "set_maximize_button_rect": [
+      "terminal"
+    ],
+    "open_music_pip": [
+      "terminal"
+    ],
+    "close_music_pip": [
+      "terminal",
+      "music-pip"
+    ],
+    "open_shared_chat_window": [
+      "terminal"
+    ],
+    "close_shared_chat_window": [
+      "terminal",
+      "shared-chat"
+    ],
+    "music_relay_url": [
+      "terminal",
+      "music-pip"
+    ],
+    "music_pip_event": [
+      "terminal",
+      "music-pip"
+    ],
+    "get_available_shells": [
+      "terminal"
+    ],
+    "get_ai_cli_status": [
+      "terminal"
+    ],
+    "get_ai_cli_details": [
+      "terminal"
+    ],
+    "check_ai_cli_path": [
+      "terminal"
+    ],
+    "get_kai_cli_launch_cmd": [
+      "terminal"
+    ],
+    "setup_agent_mcp_cmd": [
+      "terminal"
+    ],
+    "get_agent_setup_snippet_cmd": [
+      "terminal"
+    ],
+    "run_integration_rpc_cmd": [
+      "terminal"
+    ],
+    "cancel_integration_sign_in_cmd": [
+      "terminal"
+    ],
+    "shared_agent_request_cmd": [
+      "terminal",
+      "shared-chat"
+    ],
+    "shared_agent_stop_cmd": [
+      "terminal"
+    ],
+    "get_git_info_cmd": [
+      "terminal"
+    ],
+    "run_git_action_cmd": [
+      "terminal"
+    ],
+    "get_git_changes_cmd": [
+      "terminal"
+    ],
+    "get_git_diff_cmd": [
+      "terminal"
+    ],
+    "stage_git_file_cmd": [
+      "terminal"
+    ],
+    "unstage_git_file_cmd": [
+      "terminal"
+    ],
+    "discard_git_file_cmd": [
+      "terminal"
+    ],
+    "open_project_in_editor": [
+      "terminal"
+    ],
+    "detect_installed_editors_cmd": [
+      "terminal"
+    ],
+    "is_call_active_cmd": [
+      "terminal"
+    ],
+    "clipboard_text_begin_cmd": [
+      "terminal"
+    ],
+    "clipboard_text_chunk_cmd": [
+      "terminal"
+    ],
+    "clipboard_text_end_cmd": [
+      "terminal"
+    ],
+    "read_clipboard_attachments_cmd": [
+      "terminal"
+    ],
+    "open_terminal_link_cmd": [
+      "terminal"
+    ],
+    "list_system_fonts_cmd": [
+      "terminal"
+    ],
+    "open_external_url_cmd": [
+      "terminal"
+    ],
+    "search_youtube_video_cmd": [
+      "terminal"
+    ],
+    "search_youtube_videos_cmd": [
+      "terminal"
+    ],
+    "fetch_youtube_playlist_cmd": [
+      "terminal"
+    ],
+    "get_diagnostics": [
+      "terminal"
+    ],
+    "check_dependencies_cmd": [
+      "terminal"
+    ],
+    "open_terminal_window": [
+      "terminal"
+    ],
+    "take_window_seed": [
+      "terminal"
+    ],
+    "terminal_window_at": [
+      "terminal"
+    ],
+    "send_tab_to_window": [
+      "terminal"
+    ],
+    "take_incoming_tabs": [
+      "terminal"
+    ],
+    "merge_terminal_windows": [
+      "terminal"
+    ],
+    "pty_handoff_begin": [
+      "terminal"
+    ],
+    "pty_handoff_finish": [
+      "terminal"
+    ],
+    "create_pty": [
+      "terminal"
+    ],
+    "write_to_pty": [
+      "terminal"
+    ],
+    "resize_pty": [
+      "terminal"
+    ],
+    "close_pty": [
+      "terminal"
+    ],
+    "get_pty_cwd": [
+      "terminal"
+    ],
+    "pty_work_report": [
+      "terminal"
+    ],
+    "pty_reattach_take": [
+      "terminal"
+    ],
+    "quit_app": [
+      "terminal"
+    ],
+    "pty_ack": [
+      "terminal"
+    ],
+    "call_watch_set_enabled": [
+      "terminal"
+    ],
+    "get_system_terminal_config": [
+      "terminal"
+    ],
+    "get_app_version": [
+      "terminal"
+    ],
+    "get_autostart_enabled": [
+      "terminal"
+    ],
+    "set_autostart_enabled": [
+      "terminal"
+    ],
+    "get_session_info": [
+      "terminal"
+    ],
+    "list_sessions": [
+      "terminal"
+    ],
+    "get_project_intelligence_cmd": [
+      "terminal"
+    ],
+    "get_active_project_cmd": [
+      "terminal"
+    ],
+    "clear_active_project_cmd": [
+      "terminal"
+    ],
+    "get_kai_cli_status_cmd": [
+      "terminal"
+    ],
+    "ensure_kai_cli_cmd": [
+      "terminal"
+    ],
+    "download_update_asset_cmd": [
+      "terminal"
+    ],
+    "launch_update_installer_cmd": [
+      "terminal"
+    ],
+    "get_update_install_hint_cmd": [
+      "terminal"
+    ],
+    "get_update_arch_cmd": [
+      "terminal"
+    ]
+  }
+}

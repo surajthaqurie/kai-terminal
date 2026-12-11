@@ -115,13 +115,20 @@ describe("content-rejected files are skipped, not perpetually 'new'", () => {
   it("records binary-looking and unreadable files with their own reasons", async () => {
     write("src/blob.ts", Buffer.from([0x61, 0x00, 0x62, 0x00]));
     write("src/locked.ts", "export const LOCKED = 1;\n");
+    // Permission denied on whichever call opens the file: the indexer reads through
+    // an open descriptor (the shared policy's `readVerifiedFile`), other code may still
+    // use readFileSync.
+    const denied = () => Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
     const realRead = fs.readFileSync.bind(fs);
     vi.spyOn(fs, "readFileSync").mockImplementation(((p: unknown, ...rest: unknown[]) => {
-      if (typeof p === "string" && p.endsWith("locked.ts")) {
-        throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-      }
+      if (typeof p === "string" && p.endsWith("locked.ts")) throw denied();
       return (realRead as (...a: unknown[]) => unknown)(p, ...rest);
     }) as typeof fs.readFileSync);
+    const realOpen = fs.openSync.bind(fs);
+    vi.spyOn(fs, "openSync").mockImplementation(((p: unknown, ...rest: unknown[]) => {
+      if (typeof p === "string" && p.endsWith("locked.ts")) throw denied();
+      return (realOpen as (...a: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.openSync);
 
     const index = await indexProject(registerProject(tmpRoot));
     expect(index.skipped?.["src/blob.ts"]?.reason).toBe("binary_content");

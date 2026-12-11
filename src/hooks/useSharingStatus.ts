@@ -6,6 +6,7 @@ import {
   peekShareStatus,
 } from "../services/sharedAgentService";
 import { observeShareDevices, totalUnread, useUnreadByDevice } from "../services/sharedAgentUnread";
+import { createListenerGroup } from "../services/listenerGroup";
 
 export interface SharingSummary {
   on: boolean;
@@ -49,9 +50,8 @@ export function useSharingStatus(): SharingSummary {
   const [using, setUsing] = useState(lastUsing);
 
   useEffect(() => {
-    let off = () => {};
-    let cancelled = false;
-    void onSharedAgentEvent((e) => {
+    const listeners = createListenerGroup();
+    const listener = onSharedAgentEvent((e) => {
       if (e.event === "service_exit") {
         setShare(null);
         lastUsing = false;
@@ -64,18 +64,13 @@ export function useSharingStatus(): SharingSummary {
       }
       if (e.event !== "share") return;
       void getShareStatus().then((r) => {
-        if (cancelled || !r.ok) return;
+        if (listeners.disposed || !r.ok) return;
         setShare(r.value);
         observeShareDevices(r.value.devices);
       });
-    }).then((unlisten) => {
-      if (cancelled) unlisten();
-      else off = unlisten;
     });
-    return () => {
-      cancelled = true;
-      off();
-    };
+    void listeners.add(listener);
+    return listeners.dispose;
   }, []);
 
   const unread = totalUnread(useUnreadByDevice());

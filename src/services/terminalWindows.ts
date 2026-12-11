@@ -8,6 +8,7 @@
 import { isTauriAvailable } from "./ptyService";
 import type { PaneAdoption, PaneLayoutNode, SplitDirection } from "../types/terminal";
 import type { WindowRestoreSeed } from "./windowLayouts";
+import type { WindowReattachSeed } from "./reloadReattach";
 
 /** True in a terminal window that was opened from another one (not the first). */
 export function isSecondaryTerminalWindow(): boolean {
@@ -25,6 +26,11 @@ export interface PaneSeed {
   cwd?: string;
   /** Present when the pane's shell is still running and moves with the tab. */
   adopt?: PaneAdoption;
+  /**
+   * The pane was still waiting for its new shell's id when the page reloaded: the token it gave
+   * `create_pty`, so the reloaded page can find that shell among the kept ones (P3-N1).
+   */
+  spawnToken?: string;
 }
 
 /** A tab handed to a new window, enough to rebuild it exactly (layout included). */
@@ -39,14 +45,19 @@ export interface TabSeed {
   panes: PaneSeed[];
 }
 
-/** What a new window starts with: a tab moved from another window, or a saved window's tabs. */
-export type WindowSeed = TabSeed | WindowRestoreSeed;
+/**
+ * What a window starts with: a tab moved from another window, a saved window's tabs, or (after
+ * its page reloaded) its previous tabs attached to the shells that kept running.
+ */
+export type WindowSeed = TabSeed | WindowRestoreSeed | WindowReattachSeed;
 
 /** What a session printed, and whether it ended, while it was being moved. */
 export interface HandoffRelease {
   data: string[];
   exited: boolean;
   exit_code: number | null;
+  /** More than the backend keeps (8 MB) was printed meanwhile: the oldest of it was dropped. */
+  truncated?: boolean;
 }
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {

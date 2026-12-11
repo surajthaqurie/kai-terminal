@@ -9,19 +9,28 @@
 # Usage: UPDATE_SIGNING_KEY="<PKCS#8 PEM private key>" \
 #        scripts/sign-release-checksums.sh <artifacts-dir> <output-dir> [public-key-hex-file]
 #
-# Without UPDATE_SIGNING_KEY it prints a warning and exits 0, writing nothing:
-# the release is then published without signed checksums and the app refuses to
-# auto-install it (users install from the release page). With a key it fails
-# loudly on any problem, including a private key that does not match the public
-# key compiled into the app (which would produce a release no app accepts).
+# Signing is REQUIRED when KAI_REQUIRE_SIGNING is 1/true or GITHUB_REF is a release
+# tag (refs/tags/v...): then a missing UPDATE_SIGNING_KEY fails, and the release is
+# not published (CI2-03). When it is not required (a development build) a missing key
+# prints a warning and exits 0, writing nothing. With a key it fails loudly on any
+# problem, including a private key that does not match the public key compiled into
+# the app (which would produce a release no app accepts).
 set -euo pipefail
 
 artifacts="${1:?artifacts directory}"
 out="${2:?output directory}"
 public_key_file="${3:-}"
 
+required=0
+case "${KAI_REQUIRE_SIGNING:-}" in 1 | true | TRUE | yes) required=1 ;; esac
+case "${GITHUB_REF:-}" in refs/tags/v*) required=1 ;; esac
+
 if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then
-  echo "::warning::UPDATE_SIGNING_KEY is not set: this release is published WITHOUT signed checksums, so the in-app updater will refuse to install it (users must install from the release page)."
+  if [ "$required" -eq 1 ]; then
+    echo "::error::UPDATE_SIGNING_KEY is not set, and signing is required for this build: refusing to publish a release the in-app updater cannot verify (RELEASE_GUIDE.md, section 1.3)." >&2
+    exit 1
+  fi
+  echo "::warning::UPDATE_SIGNING_KEY is not set: these installers get NO signed checksums, so the in-app updater would refuse them (development build; signing not required)."
   exit 0
 fi
 
@@ -48,10 +57,13 @@ mkdir -p "$out"
 sums="$out/SHA256SUMS"
 : > "$sums"
 
-# One "<sha256>  <file name>" line per installer, sorted by name; names are bare
-# (no directories), exactly what the app looks up.
+# One "<sha256>  <file name>" line per installer (two spaces, the text-mode form), sorted
+# by name; names are bare (no directories), exactly what the app looks up. The line is
+# written here rather than taken from sha256sum, whose form varies: Git Bash's writes
+# "<sha256> *<name>" (binary mode), and GNU's escapes unusual names with a leading "\".
 while IFS= read -r -d '' file; do
-  (cd "$(dirname "$file")" && sha256sum "$(basename "$file")") >> "$sums"
+  digest="$(sha256sum < "$file" | cut -c1-64)"
+  printf '%s  %s\n' "$digest" "$(basename "$file")" >> "$sums"
 done < <(find "$artifacts" -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.appimage' \
   -o -name '*.rpm' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -print0 | sort -z)
 
