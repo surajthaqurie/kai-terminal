@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useMemo, useRef, useState } from "react";
 import { HeaderActions } from "./components/HeaderActions";
 import { TabBar } from "./components/TabBar";
 import { StatusBar } from "./components/StatusBar";
@@ -30,7 +30,6 @@ import { useAppUpdates } from "./hooks/useAppUpdates";
 import { useCodeMode } from "./hooks/useCodeMode";
 import { useGitStatus } from "./hooks/useGitStatus";
 import { useLatest } from "./hooks/useLatest";
-import { watchAppQuitRequests, watchWindowCloseRequests } from "./services/appWindow";
 import { readPasteContent } from "./services/clipboardService";
 import { useMusicPlayer } from "./hooks/useMusicPlayer";
 import { useNotices } from "./hooks/useNotices";
@@ -46,16 +45,14 @@ import { useWindowMerge } from "./hooks/useWindowMerge";
 import { useTabs } from "./hooks/useTabs";
 import { useTeamsUnread } from "./hooks/useTeamsUnread";
 import { useTerminalConfig } from "./hooks/useTerminalConfig";
-import { shouldRestoreTerminalFocus, useWindowRefit } from "./hooks/useWindowRefit";
-import { resolvePaneShell, shellLabel, shellSwitchPlan } from "./services/paneShell";
-import { checkWork, workState } from "./services/runningWork";
+import { useWindowRefit } from "./hooks/useWindowRefit";
+import { useTerminalFocus } from "./hooks/useTerminalFocus";
+import { useShellSwitch } from "./hooks/useShellSwitch";
+import { useSystemCloseRequests } from "./hooks/useSystemCloseRequests";
+import { useStartupDependencyCheck } from "./hooks/useStartupDependencyCheck";
+import { resolvePaneShell } from "./services/paneShell";
 import { PtyService } from "./services/ptyService";
-import {
-  checkDependencies,
-  pickInstallShell,
-  shouldRemindAtStartup,
-  type DependencyReport,
-} from "./services/dependencyService";
+import { pickInstallShell, type DependencyReport } from "./services/dependencyService";
 import { SettingsService } from "./services/settingsService";
 import { resolveEffectiveProjectDir } from "./services/projectService";
 import { isMacPlatform, musicShortcutHints, platformLabel } from "./services/shortcuts";
@@ -116,7 +113,19 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
   });
   const { setSelectedShellId: configSetSelectedShellId } = config;
   const { userSettings } = config;
-  const music = useMusicPlayer({ showMusicPlayer: !secondary && userSettings.showMusicPlayer });
+  // Switching the player on from a user action persists it too: `config.saveSettings` only
+  // applies settings to this session, so the footer player would vanish after a restart.
+  const enableMusicPlayer = () => {
+    if (userSettings.showMusicPlayer) return;
+    const next = { ...userSettings, showMusicPlayer: true };
+    SettingsService.saveSettings(next);
+    config.saveSettings(next);
+  };
+  const music = useMusicPlayer({
+    showMusicPlayer: !secondary && userSettings.showMusicPlayer,
+    available: !secondary,
+    enablePlayer: enableMusicPlayer,
+  });
 
   const tabsState = useTabs({
     effectiveShellPath: config.effectiveShellPath,
@@ -151,54 +160,8 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     [activePaneIdRef]
   );
 
-  /**
-   * Focus the active terminal as soon as it exists (bounded retry: a newly
-   * created pane mounts on the next commit, so its ref is not registered
-   * yet). Nothing in the app moves keyboard focus into a terminal by
-   * itself — without this, the TabBar's + button kept focus after opening
-   * a tab and every Space/Enter the user typed while "typing a command"
-   * re-activated it, opening yet another tab. Same for session exits
-   * (Ctrl+C / `exit`): focus used to be dropped to the document, so typed
-   * keys went nowhere (or re-triggered whatever toolbar control had focus).
-   */
-  const focusRafRef = useRef<number | null>(null);
-  const focusTimerRef = useRef<number | null>(null);
-  const cancelPendingFocus = useCallback(() => {
-    if (focusRafRef.current !== null) cancelAnimationFrame(focusRafRef.current);
-    if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
-    focusRafRef.current = null;
-    focusTimerRef.current = null;
-  }, []);
-  // Drop any pending retry on unmount so it can't fire after teardown
-  // (e.g. a test environment that has already removed `window`).
-  useEffect(() => cancelPendingFocus, [cancelPendingFocus]);
-
-  const focusActiveTerminalSoon = useCallback(() => {
-    cancelPendingFocus();
-    const attempt = (tries: number) => {
-      focusRafRef.current = null;
-      focusTimerRef.current = null;
-      const term = getActiveTerminal();
-      if (term) {
-        term.focus();
-      } else if (tries > 0) {
-        focusTimerRef.current = window.setTimeout(() => attempt(tries - 1), 50);
-      }
-    };
-    focusRafRef.current = requestAnimationFrame(() => attempt(3));
-  }, [getActiveTerminal, cancelPendingFocus]);
-
-  // Whatever switched the tab (Ctrl+Tab, Ctrl+1-9, palette, closing a tab,
-  // a restored session) the terminal that comes to the front takes the
-  // keyboard, so the user can type straight away. Skipped when focus sits on
-  // a real control (tab-bar arrow keys, an open dialog's field): only an
-  // empty focus or the previous terminal's own input is handed over.
-  const lastActiveTabIdRef = useRef(activeTabId);
-  useEffect(() => {
-    if (lastActiveTabIdRef.current === activeTabId) return;
-    lastActiveTabIdRef.current = activeTabId;
-    if (shouldRestoreTerminalFocus(document.activeElement)) focusActiveTerminalSoon();
-  }, [activeTabId, focusActiveTerminalSoon]);
+  // The keyboard follows the active terminal (tab switches, new panes, exits): see the hook.
+  const focusActiveTerminalSoon = useTerminalFocus({ activeTabId, getActiveTerminal });
 
   const newTabAndFocus = useCallback(
     (opts?: { cwd?: string }) => {
@@ -222,28 +185,8 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     [config.shells, config.selectedShell, tabsNewTab, focusActiveTerminalSoon]
   );
 
-  // First launches on a clean machine: once, a few seconds after start-up (never competing
-  // with the first shell), offer the setup if Git or Node.js is missing. Closing it keeps
-  // it from coming back until something else goes missing. The main window only.
-  useEffect(() => {
-    if (secondary) return;
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      checkDependencies(false)
-        .then((report) => {
-          if (!cancelled && report && shouldRemindAtStartup(report)) {
-            setIsDependenciesOpen(true);
-          }
-        })
-        .catch(() => {
-          // The check is a convenience; the palette command still opens the setup.
-        });
-    }, 4000);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [secondary]);
+  // First launches on a clean machine: offer the setup once if Git or Node.js is missing.
+  useStartupDependencyCheck(!secondary, () => setIsDependenciesOpen(true));
 
   /** A split makes the new pane active, so type-ahead must land in it, not the pane it came from. */
   const splitPaneAndFocus = useCallback(
@@ -352,35 +295,11 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
   });
   usePrefetchPanels();
 
-  // The system asking this window to close (Alt+F4, taskbar): ask first, like the close button.
-  const requestCloseWindowRef = useLatest(closeGuard.requestCloseWindow);
-  useEffect(() => {
-    let unwatch: (() => void) | undefined;
-    let cancelled = false;
-    void watchWindowCloseRequests(() => requestCloseWindowRef.current()).then((off) => {
-      if (cancelled) off();
-      else unwatch = off;
-    });
-    return () => {
-      cancelled = true;
-      unwatch?.();
-    };
-  }, [requestCloseWindowRef]);
-
-  // Quitting Kai as a whole (macOS Cmd+Q / the app menu's Quit): ask first, for every window.
-  const requestQuitAppRef = useLatest(closeGuard.requestQuitApp);
-  useEffect(() => {
-    let unwatch: (() => void) | undefined;
-    let cancelled = false;
-    void watchAppQuitRequests(() => requestQuitAppRef.current()).then((off) => {
-      if (cancelled) off();
-      else unwatch = off;
-    });
-    return () => {
-      cancelled = true;
-      unwatch?.();
-    };
-  }, [requestQuitAppRef]);
+  // Alt+F4 / the taskbar / Cmd+Q ask first too, like the close button.
+  useSystemCloseRequests({
+    requestCloseWindow: closeGuard.requestCloseWindow,
+    requestQuitApp: closeGuard.requestQuitApp,
+  });
 
   /** Another terminal window, like opening a second editor window. */
   const openNewWindow = useCallback(() => {
@@ -402,9 +321,6 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     notify,
   });
 
-  /** Session exited (Ctrl+C / `exit` / kill): close the pane, then hand
-   * keyboard focus to whatever terminal is active now so typing continues
-   * without a click. */
   /** Shell of the focused terminal (footer picker); each pane keeps its own. */
   const activePaneShell = useMemo(
     () =>
@@ -417,69 +333,37 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     [activePane?.shellPath, config.shells, config.selectedShell, userSettings.skipShellProfile]
   );
 
-  /**
-   * Footer picker: from now on, commands in this terminal run in the chosen shell,
-   * and nothing that is running gets stopped (REL2-01, `shellSwitchPlan`).
-   * - Idle at its prompt: the terminal switches shell in place (same pane, same
-   *   folder, its output stays on screen).
-   * - A command is running (a build, a dev server, ssh, an agent), Kai could not
-   *   tell, or the terminal changed while it was checked: that terminal is left
-   *   alone and the chosen shell opens beside it, in the same folder.
-   * While one switch is being checked (a single backend query), further picks are
-   * ignored, so rapid clicks cannot restart a terminal twice.
-   */
-  const shellSwitchPendingRef = useRef(false);
-  const changeActiveShell = useCallback(
-    (shell: ShellProfile) => {
-      const tabId = activeTabId;
-      const paneId = activePaneId;
-      if (!tabId || !paneId || shellSwitchPendingRef.current) return;
-      const switchInPlace = () => {
-        exitMarkRestarted(tabId);
-        tabsSetPaneShell(tabId, paneId, shell.path);
-        focusActiveTerminalSoon();
-      };
-      const sessionId = terminalRefs.current[paneId]?.handoffSessionId() ?? null;
-      if (!sessionId) {
-        switchInPlace(); // no live shell yet (still starting, or failed): nothing to keep
-        return;
-      }
-      shellSwitchPendingRef.current = true;
-      void checkWork((ids) => PtyService.workReport(ids), [sessionId])
-        .then((report) => {
-          const stillSame = terminalRefs.current[paneId]?.handoffSessionId() === sessionId;
-          if (shellSwitchPlan(report, stillSame) === "in-place") {
-            switchInPlace();
-            return;
-          }
-          const opened = tabsOpenShellBeside(tabId, paneId, shell.path);
-          if (!opened) return;
-          focusActiveTerminalSoon();
-          const why =
-            stillSame && workState(report) === "running"
-              ? "A command is still running in this terminal"
-              : "Kai could not confirm this terminal is idle";
-          notify(
-            "info",
-            `${why}, so ${shellLabel(shell)} opened in a ${
-              opened === "split" ? "new pane beside it" : "new tab"
-            }. Nothing was stopped.`
-          );
-        })
-        .finally(() => {
-          shellSwitchPendingRef.current = false;
-        });
-    },
-    [
-      activeTabId,
-      activePaneId,
-      exitMarkRestarted,
-      tabsSetPaneShell,
-      tabsOpenShellBeside,
-      focusActiveTerminalSoon,
-      notify,
-    ]
+  const paneSession = useCallback(
+    (paneId: string) => terminalRefs.current[paneId]?.handoffSessionId() ?? null,
+    []
   );
+  const switchShellInPlace = useCallback(
+    (tabId: string, paneId: string, shell: ShellProfile) => {
+      exitMarkRestarted(tabId);
+      tabsSetPaneShell(tabId, paneId, shell.path);
+      focusActiveTerminalSoon();
+    },
+    [exitMarkRestarted, tabsSetPaneShell, focusActiveTerminalSoon]
+  );
+  const openShellBesideAndFocus = useCallback(
+    (tabId: string, paneId: string, shell: ShellProfile) => {
+      const opened = tabsOpenShellBeside(tabId, paneId, shell.path);
+      if (opened) focusActiveTerminalSoon();
+      return opened;
+    },
+    [tabsOpenShellBeside, focusActiveTerminalSoon]
+  );
+  const queryWorkReport = useCallback((ids?: string[]) => PtyService.workReport(ids), []);
+  // Footer picker: switches in place only when nothing is running (REL2-01, see the hook).
+  const changeActiveShell = useShellSwitch({
+    activeTabId,
+    activePaneId,
+    sessionOf: paneSession,
+    queryWork: queryWorkReport,
+    switchInPlace: switchShellInPlace,
+    openBeside: openShellBesideAndFocus,
+    notify,
+  });
 
   const handleSessionExit = useCallback(
     (tabId: string, paneId: string, exitCode?: number) => {
@@ -520,41 +404,12 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     setSettingsTab("shortcuts");
     setIsSettingsOpen(true);
   }, []);
-  // Opening the player for the first time also enables it in Settings so the
-  // footer mini-player and shortcuts stay available after the panel closes.
-  const enableMusicPlayer = () => {
-    if (userSettings.showMusicPlayer) return;
-    // Persist too: `config.saveSettings` only applies settings to this session,
-    // so without this the footer player vanishes again after a restart.
-    const next = { ...userSettings, showMusicPlayer: true };
-    SettingsService.saveSettings(next);
-    config.saveSettings(next);
-  };
-  const toggleMusicPanel = () => {
-    if (secondary) return; // the player lives in the first window
-    const opening = !music.isOpen;
-    music.togglePanel();
-    if (opening) enableMusicPlayer();
-  };
+  const toggleMusicPanel = music.togglePanelFromUser;
   // What the music buttons' tooltips show: the CURRENT keys, so a remap in Settings
   // is reflected right away.
   const musicHints = musicShortcutHints(userSettings.keybindings, isMacPlatform());
   // The current key of every action, for the tooltips of the buttons that have one.
   const shortcutHints = buildShortcutHints(userSettings.keybindings, isMacPlatform());
-  // Play / pause / next / previous / mute chosen in the command palette. That is
-  // a deliberate pick, so with the player switched off it does what the user is
-  // after: turn the player on and open it to choose a song, rather than doing
-  // nothing.
-  const musicCommand = (name: string) => {
-    if (secondary) return;
-    if (!userSettings.showMusicPlayer) {
-      enableMusicPlayer();
-      music.openPanel();
-      return;
-    }
-    music.transport(name);
-  };
-
   useAppShortcuts({
     keybindings: userSettings.keybindings,
     fixedKeybindings: userSettings.fixedKeybindings,
@@ -599,7 +454,7 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
     splitPane: splitPaneAndFocus,
     closeActivePane: closeGuard.requestCloseActivePane,
     toggleMusic: toggleMusicPanel,
-    musicCommand,
+    musicCommand: music.command,
     renameActiveTab: () => setRenameTarget(activeTab),
     newWindow: openNewWindow,
     moveTabToNewWindow: () => void tabMoves.detach(activeTabId),

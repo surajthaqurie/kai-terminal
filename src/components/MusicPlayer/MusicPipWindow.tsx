@@ -36,6 +36,7 @@ import {
   progressPercent,
   youtubeCommand,
 } from "../../services/musicService";
+import { createListenerGroup } from "../../services/listenerGroup";
 
 /** How long the controls stay after the pointer stops moving over the video. */
 const CHROME_IDLE_MS = 2500;
@@ -75,18 +76,14 @@ export const MusicPipWindow: FC = () => {
 
   // Remember the window's position and size for next time.
   useEffect(() => {
-    const unlisteners: Array<() => void> = [];
-    let cancelled = false;
+    const listeners = createListenerGroup();
     let moveTimer = 0;
     let sizeTimer = 0;
     void (async () => {
       try {
         const { getCurrentWindow } = await import("@tauri-apps/api/window");
         const win = getCurrentWindow();
-        const keep = (u: () => void) => {
-          if (cancelled) u();
-          else unlisteners.push(u);
-        };
+        const keep = (u: () => void) => void listeners.add(u);
         keep(
           await win.onMoved(({ payload }) => {
             // A drag fires many moves; store only where it settles.
@@ -114,10 +111,9 @@ export const MusicPipWindow: FC = () => {
       }
     })();
     return () => {
-      cancelled = true;
       window.clearTimeout(moveTimer);
       window.clearTimeout(sizeTimer);
-      unlisteners.forEach((u) => u());
+      listeners.dispose();
     };
   }, []);
 
@@ -200,13 +196,8 @@ export const MusicPipWindow: FC = () => {
 
   // Wire up the main window, then announce we are ready for its first state.
   useEffect(() => {
-    let cancelled = false;
-    const unlisteners: Array<() => void> = [];
-    const keep = (p: Promise<() => void>) =>
-      p.then((u) => {
-        if (cancelled) u();
-        else unlisteners.push(u);
-      });
+    const listeners = createListenerGroup();
+    const keep = (p: Promise<() => void>) => listeners.add(p);
     const stateReady = keep(
       listenPip<PipState>(PIP_EVENTS.state, (s) => {
         // A src through the main window's music relay: its reports come from there.
@@ -219,13 +210,14 @@ export const MusicPipWindow: FC = () => {
         if (typeof msg === "string") frameRef.current?.contentWindow?.postMessage(msg, "*");
       })
     );
-    void stateReady.then(() => {
-      if (!cancelled) void emitPip(PIP_EVENTS.ready);
-    });
-    return () => {
-      cancelled = true;
-      unlisteners.forEach((u) => u());
-    };
+    stateReady
+      .then(() => {
+        if (!listeners.disposed) void emitPip(PIP_EVENTS.ready);
+      })
+      .catch(() => {
+        // No state listener (outside the desktop app): nothing to announce.
+      });
+    return listeners.dispose;
   }, []);
 
   // The embed posts its telemetry (time, state, title) to THIS window; hand it

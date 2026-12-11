@@ -22,14 +22,15 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import type { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
-import { canFitPane, createPtySizeSync, serializeLatest, type PtySizeSync } from "./terminalFit";
-import { commandKeystrokes, waitForShellQuiet } from "../services/initialCommand";
 import {
-  GPU_REATTACH_DELAYS_MS,
-  attachGpuRenderer,
-  detachGpuRenderer,
-  hiddenGpuBudget,
-} from "./gpuRenderer";
+  canFitPane,
+  createPtySizeSync,
+  serializeLatest,
+  watchPaneLayout,
+  type PtySizeSync,
+} from "./terminalFit";
+import { commandKeystrokes, waitForShellQuiet } from "../services/initialCommand";
+import { createPaneGpuRenderer, detachGpuRenderer, hiddenGpuBudget } from "./gpuRenderer";
 import { ptyService, PtyService } from "../services/ptyService";
 import { boundedSnapshot } from "../services/handoffSnapshot";
 import { replayHandoff, spawnPaneShell } from "../services/paneSpawn";
@@ -72,15 +73,17 @@ import {
 import { subscribePtyStreams } from "../services/ptyStreamSubscription";
 import { createPaneCwdTracker, type PaneCwdTracker } from "../services/paneCwdTracker";
 import { noteTerminalInput } from "../services/userActivity";
-import { TERMINAL_MODE_RESET_SEQ, scanAgentFinishedTail } from "../services/terminalModes";
 import {
-  STALE_REPLY_WINDOW_MS,
+  TERMINAL_MODE_RESET_SEQ,
   preparePasteText,
   stripCopiedPromptChrome,
-  shouldAutoResetModes,
-  stripStaleTerminalReplies,
-  stripStuckInputReports,
 } from "../services/terminalModes";
+import {
+  createCommandLineBuffer,
+  createGhostInputGuard,
+  type CommandLineBuffer,
+  type GhostInputGuard,
+} from "../services/terminalInput";
 // Search UI only mounts on first toggle (Ctrl+Shift+F), so it stays out of
 // the per-pane startup path.
 const SearchBar = lazy(() => import("./SearchBar").then((m) => ({ default: m.SearchBar })));
@@ -231,50 +234,18 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     // user staring at a dead pane with "use the + button" as the only fix.
     const [launchError, setLaunchError] = useState<string | null>(null);
 
-    // ---- Command line tracking (in memory only) --------------------------
-    // Native shell autocompletion (ZSH autosuggestions, compinit,
-    // bash-completion) is owned by the shell over the PTY. We do not inject
-    // popup overlays over the buffer so Tab, arrow keys, and ghost text
-    // behave identically to native terminals.
-    //
-    // The line buffer exists only so an Enter can be checked for "this line
-    // probably changes the directory" (see `lineLikelyChangesCwd`). It is never
-    // persisted: it cannot tell a password typed at a no-echo prompt, or text
-    // typed into a TUI, from a command, so recording it (as an earlier version
-    // did, in localStorage) stored secrets at rest.
-    const lineBufferRef = useRef("");
-
-    const trackInputData = (data: string) => {
-      // Enter or multiline chunk/paste: keep only the unfinished last line.
-      if (data.includes("\r") || data.includes("\n")) {
-        const full = lineBufferRef.current + data;
-        const parts = full.split(/\r\n|\r|\n/);
-        lineBufferRef.current = (parts[parts.length - 1] || "").slice(-4096);
-        return;
-      }
-      // Ctrl+C / Ctrl+U cancel the line.
-      if (data === "\x03" || data === "\x15") {
-        lineBufferRef.current = "";
-        return;
-      }
-      // Ctrl+W deletes the last word.
-      if (data === "\x17") {
-        lineBufferRef.current = lineBufferRef.current.replace(/[^ \t\n]+\s*$/, "");
-        return;
-      }
-      // Backspace / DEL.
-      if (data === "\x7f" || data === "\b") {
-        lineBufferRef.current = lineBufferRef.current.slice(0, -1);
-        return;
-      }
-      // Escape sequences (arrows, alt combos): don't corrupt the buffer.
-      if (data.startsWith("\x1b")) return;
-      // Other control chars: ignore for buffer tracking.
-      // eslint-disable-next-line no-control-regex -- control characters are matched on purpose, to strip or reject them
-      if (/[\x00-\x1f]/.test(data)) return;
-      lineBufferRef.current = (lineBufferRef.current + data).slice(-4096);
-    };
-    // ----------------------------------------------------------------------
+    // ---- Typed input before it reaches the shell (see `terminalInput`) ------
+    // Native shell autocompletion (ZSH autosuggestions, compinit, bash-completion) is owned by
+    // the shell over the PTY: no popup is drawn over the buffer, so Tab, arrows and ghost text
+    // behave as in a native terminal. The line buffer exists only so an Enter can be checked for
+    // "this line probably changes the directory"; it is never persisted (SEC-06). The guard
+    // strips the mouse / focus reports and query replies a dead TUI leaves behind.
+    const lineBufferRef = useRef<CommandLineBuffer | null>(null);
+    lineBufferRef.current ??= createCommandLineBuffer();
+    const lineBuffer = lineBufferRef.current;
+    const ghostGuardRef = useRef<GhostInputGuard | null>(null);
+    ghostGuardRef.current ??= createGhostInputGuard();
+    const ghostGuard = ghostGuardRef.current;
 
     // The pty-output/pty-exit listeners are registered once per pane
     // (effect deps `[sessionId]`), so they must go through refs to always
@@ -315,32 +286,15 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     cwdRef.current = cwd;
     const visibleRef = useRef(visible);
     visibleRef.current = visible;
-    // Winning the WebGL renderer back after a context loss while this pane is on screen.
-    const gpuRetryRef = useRef<{ attempt: number; timer: ReturnType<typeof setTimeout> | null }>({
-      attempt: 0,
-      timer: null,
-    });
-    const attachGpu = (term: Terminal) => {
-      attachGpuRenderer(term, webglAddonRef, () => {
-        // Lost: the pane runs on the DOM renderer now. A hidden pane waits until it is shown
-        // (the visibility effect attaches again); a visible one retries on a short backoff.
-        if (!visibleRef.current) return;
-        const retry = gpuRetryRef.current;
-        const delay = GPU_REATTACH_DELAYS_MS[retry.attempt];
-        if (delay === undefined) return;
-        retry.attempt += 1;
-        if (retry.timer !== null) clearTimeout(retry.timer);
-        retry.timer = setTimeout(() => {
-          retry.timer = null;
-          if (visibleRef.current && xtermRef.current === term) attachGpu(term);
-        }, delay);
-      });
-    };
-    const cancelGpuRetry = () => {
-      const retry = gpuRetryRef.current;
-      if (retry.timer !== null) clearTimeout(retry.timer);
-      retry.timer = null;
-    };
+    // The WebGL renderer, won back after a context loss while this pane is on screen (retries
+    // and their timer: `createPaneGpuRenderer`).
+    const gpuRef = useRef<ReturnType<typeof createPaneGpuRenderer> | null>(null);
+    gpuRef.current ??= createPaneGpuRenderer(
+      webglAddonRef,
+      () => visibleRef.current,
+      () => xtermRef.current
+    );
+    const gpu = gpuRef.current;
     // Remembers the grid the PTY has, so no-op resizes are skipped (a tab flip
     // re-fits to the same grid, and a ConPTY resize forces a reflow).
     const ptySizeSyncRef = useRef<PtySizeSync | null>(null);
@@ -379,18 +333,6 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
     // tab was hidden BEFORE the browser paints it — otherwise the first paint
     // shows the tab without those lines and they pop in a beat later.
     const flushPendingRef = useRef<() => void>(() => {});
-    // Cross-chunk tail for AGENT_FINISHED_MARKER detection (the marker can
-    // straddle two PTY output events). Bounded to the marker length.
-    const agentFinishedTailRef = useRef("");
-    // Ghost-typing auto-reset policy state: consecutive stripped input
-    // reports on the normal buffer, plus whether the agent-finished marker
-    // proved the TUI is gone (immediate reset). Both reset on every PTY
-    // (re)spawn and whenever the alternate screen takes over (fresh TUI).
-    const stuckReportCountRef = useRef(0);
-    const agentFinishedSeenRef = useRef(false);
-    // Epoch ms until which leftover terminal query replies (DA/CPR/OSC colour)
-    // are dropped; opened when the agent-finished marker is seen.
-    const staleReplyUntilRef = useRef(0);
 
     // Single writer for every paste route (key combo, toolbar button, native
     // paste event from the context menu / middle-click). Keeps history
@@ -407,7 +349,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       if (!text || !backendId || !term) return;
 
       // Pasted text updates the in-memory line buffer (cd detection only).
-      trackInputData(text.replace(/[\r\n]+$/, ""));
+      lineBuffer.track(text.replace(/[\r\n]+$/, ""));
       PtyService.writeToPty(backendId, preparePasteText(text, term.modes.bracketedPasteMode)).catch(
         (e: unknown) => {
           const msg = e instanceof Error ? e.message : String(e);
@@ -609,12 +551,9 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // respawns (Retry banner, crash recovery), so a previous TUI's stuck
       // mouse/focus/bracketed-paste modes would otherwise survive into the
       // new shell and ghost-type from the first mouse move. Screen-safe
-      // (modes only) and idempotent — also clears the stuck-report policy
-      // state so the new session starts unpenalized.
-      stuckReportCountRef.current = 0;
-      agentFinishedSeenRef.current = false;
-      staleReplyUntilRef.current = 0;
-      agentFinishedTailRef.current = "";
+      // (modes only) and idempotent — also clears the ghost-typing guard
+      // so the new session starts unpenalized.
+      ghostGuard.reset();
       try {
         term.write(TERMINAL_MODE_RESET_SEQ);
       } catch {
@@ -849,7 +788,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         // ignore initial layout errors
       }
       // GPU renderer must load AFTER open() (it needs the screen element).
-      if (visibleRef.current) attachGpu(term);
+      if (visibleRef.current) gpu.attach(term);
 
       const onTextareaFocus = () => {
         onFocusRef.current?.();
@@ -923,51 +862,19 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         noteTerminalInput(data);
         const backendId = backendPtyIdRef.current;
         if (backendId) {
-          // Ghost-typing filter: when a fullscreen TUI dies without
-          // restoring its DECSET modes, the emulator keeps translating
-          // every mouse move / focus change into SGR/X10/focus reports
-          // (the "[<35;..." garbage in the screenshot). A shell prompt on
-          // the NORMAL buffer never consumes those, so strip them before
-          // they reach the PTY. Fullscreen TUIs run on the ALTERNATE
-          // screen, where reports pass through untouched and mouse keeps
-          // working — entering it also clears the stuck-report tracking,
-          // so a fresh TUI start is never penalized for old leaks.
-          // The emulator-side reset is gentle (see shouldAutoResetModes):
-          // the first stray report is only dropped, so a TUI that enables
-          // mouse a beat before switching screens never loses its mouse
-          // from one unlucky pointer move during launch.
-          let forward = data;
-          try {
-            const onAlternate = term.buffer.active.type === "alternate";
-            if (onAlternate) {
-              stuckReportCountRef.current = 0;
-              agentFinishedSeenRef.current = false;
-              staleReplyUntilRef.current = 0;
-            } else {
-              // Replies to terminal queries the (now exited) agent made
-              // would be typed into the shell as garbage and leave a lone
-              // ESC pending; only dropped inside the short post-agent window.
-              if (Date.now() < staleReplyUntilRef.current) {
-                const noReplies = stripStaleTerminalReplies(data);
-                if (noReplies.length !== data.length) data = noReplies;
-              }
-              const stripped = stripStuckInputReports(data, false);
-              if (stripped.length !== data.length) {
-                forward = stripped;
-                stuckReportCountRef.current += 1;
-                if (
-                  shouldAutoResetModes(stuckReportCountRef.current, agentFinishedSeenRef.current)
-                ) {
-                  try {
-                    term.write(TERMINAL_MODE_RESET_SEQ);
-                  } catch {
-                    // Emulator gone; dropping the reports is enough.
-                  }
-                }
-              }
+          // Ghost-typing filter (see `createGhostInputGuard`): stray mouse / focus reports from a
+          // dead TUI never reach a shell prompt on the normal buffer; fullscreen TUIs on the
+          // alternate screen get every report.
+          const { forward, resetModes } = ghostGuard.filterInput(
+            data,
+            () => term.buffer.active.type === "alternate"
+          );
+          if (resetModes) {
+            try {
+              term.write(TERMINAL_MODE_RESET_SEQ);
+            } catch {
+              // Emulator gone; dropping the reports is enough.
             }
-          } catch {
-            forward = data;
           }
           if (!forward) return;
           // Peek the pending line BEFORE Enter commits/clears it: the
@@ -976,11 +883,8 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           // probes plus 3 git spawns and full re-render cascades — the felt
           // input lag on Windows. Other lines rely on the OSC/focus/interval
           // backstops, which stay untouched.
-          const submitted =
-            forward.includes("\r") || forward.includes("\n")
-              ? `${lineBufferRef.current} ${forward}`
-              : "";
-          trackInputData(forward);
+          const submitted = lineBuffer.submitted(forward);
+          lineBuffer.track(forward);
           ptyService.writeToPty(backendId, forward).catch(() => {
             // Backend already reaped the session; status update arrives via pty-exit.
           });
@@ -1024,17 +928,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         // shell echoes as stray typed text. Re-feed the same DECSET
         // resets via term.write (output path: parsed as mode changes,
         // screen-safe) so the pane self-heals without user action.
+        // The guard also latches that the agent is gone, so the next stray mouse / focus report
+        // (if the CLI-side reset was lost) resets the emulator at once.
         try {
-          const scan = scanAgentFinishedTail(agentFinishedTailRef.current, payload.data);
-          agentFinishedTailRef.current = scan.tail;
-          if (scan.hit) {
-            // Latch proof the agent is gone: the next stray mouse /
-            // focus report (if the CLI-side reset was lost) resets the
-            // emulator immediately instead of waiting for a repeat.
-            agentFinishedSeenRef.current = true;
-            staleReplyUntilRef.current = Date.now() + STALE_REPLY_WINDOW_MS;
-            term.write(TERMINAL_MODE_RESET_SEQ);
-          }
+          if (ghostGuard.observeOutput(payload.data)) term.write(TERMINAL_MODE_RESET_SEQ);
         } catch {
           // Best-effort hardening; output rendering above already ran.
         }
@@ -1101,42 +998,27 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // its first prompt would be emitted to nobody (REL-09).
       listenersReadyRef.current = ptyStreams.ready;
 
-      // 5. Container resize handling (debounced 150 ms so drag-resize and
-      // rapid layout changes send at most one IPC resize each).
-      let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-      const resizeObserver = new ResizeObserver(() => {
-        if (resizeTimer) return;
-        resizeTimer = setTimeout(() => {
-          resizeTimer = null;
+      // 5. Container resize (at most one IPC resize per 150 ms burst) and web fonts landing after
+      // the first fit (same size, different cells): see `watchPaneLayout`. The trailing timer
+      // can fire after the tab was hidden, so the PTY is never sized from a hidden pane
+      // (`fitWhenShown`).
+      const stopLayoutWatch = watchPaneLayout(containerRef.current, {
+        resized: () => {
           try {
-            // The trailing timer can fire after the tab was hidden: never size
-            // the PTY from a hidden pane (see `fitWhenShown`).
             if (fitWhenShown()) pushPtySize(term);
           } catch {
             // Ignore layout errors during component unmount
           }
-        }, 150);
+        },
+        fontsLoaded: () => {
+          try {
+            term.clearTextureAtlas?.();
+            if (fitWhenShown()) pushPtySize(term);
+          } catch {
+            // Ignore layout errors during component unmount
+          }
+        },
       });
-
-      resizeObserver.observe(containerRef.current);
-
-      // Web fonts (bundled / installed) can finish loading after the first
-      // fit(), which measured fallback-font cells. The container size does not
-      // change when that happens, so the ResizeObserver stays silent and the
-      // grid (and PTY) would keep the wrong rows/cols until the next resize.
-      let fontsDisposed = false;
-      const refitAfterFonts = () => {
-        if (fontsDisposed) return;
-        try {
-          term.clearTextureAtlas?.();
-          if (fitWhenShown()) pushPtySize(term);
-        } catch {
-          // Ignore layout errors during component unmount
-        }
-      };
-      const fontSet = typeof document !== "undefined" ? document.fonts : undefined;
-      void fontSet?.ready?.then(refitAfterFonts);
-      fontSet?.addEventListener?.("loadingdone", refitAfterFonts);
 
       // Output a moved shell printed while no window was showing it (the backend
       // held it) goes back into this terminal when the move is cancelled.
@@ -1218,10 +1100,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         keyHandler?.cancelPendingPaste();
         detachGpuRenderer(webglAddonRef);
         inputDisposable.dispose();
-        resizeObserver.disconnect();
-        fontsDisposed = true;
-        fontSet?.removeEventListener?.("loadingdone", refitAfterFonts);
-        if (resizeTimer) clearTimeout(resizeTimer);
+        stopLayoutWatch();
         ptyStreams.dispose();
         // A pane closed while it was still attaching to a moved shell ends it too.
         const backendId = backendPtyIdRef.current ?? pendingAdoptIdRef.current;
@@ -1239,7 +1118,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
             // Already reaped; safe to ignore.
           });
         }
-        cancelGpuRetry();
+        gpu.cancelRetry();
         cwdTracker.dispose();
         onCodeModeChangeRef.current?.(null);
         onTeamsUnreadChangeRef.current?.(0);
@@ -1273,18 +1152,18 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       const release = releaseGpuRef.current;
       if (visible) {
         hiddenGpuBudget.show(release);
-        gpuRetryRef.current.attempt = 0; // a fresh start every time the pane is shown
-        attachGpu(term);
+        gpu.resetRetries(); // a fresh start every time the pane is shown
+        gpu.attach(term);
         return;
       }
-      cancelGpuRetry();
+      gpu.cancelRetry();
       hiddenAtRef.current = Date.now();
       // Only a pane that actually holds a context counts against the budget
       // (panes that mounted hidden never attached one).
       if (webglAddonRef.current) hiddenGpuBudget.hide(release);
       return () => hiddenGpuBudget.show(release);
-      // Runs on visibility changes only: `attachGpu` is recreated every render, and re-running this
-      // on each render would re-attach the renderer and churn the hidden-pane budget.
+      // Runs on visibility changes only: re-running it on other renders would re-attach the
+      // renderer and churn the hidden-pane budget (`gpu` is created once per pane).
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [visible]);
 

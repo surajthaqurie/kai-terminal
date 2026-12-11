@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauriAvailable } from "../services/ptyService";
+import { createListenerGroup } from "../services/listenerGroup";
 
 /** Event the Rust call watcher emits when a call starts or ends. */
 export const CALL_STATE_EVENT = "kai-call-state";
@@ -68,8 +69,7 @@ export function useCallPause({
 
   useEffect(() => {
     if (!isTauriAvailable()) return;
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
+    const listeners = createListenerGroup();
 
     const onCallState = (active: boolean) => {
       if (active) {
@@ -84,29 +84,22 @@ export function useCallPause({
       }
     };
 
-    void import("@tauri-apps/api/event")
-      .then(({ listen }) =>
+    void listeners.add(
+      import("@tauri-apps/api/event").then(({ listen }) =>
         listen<{ active?: boolean }>(CALL_STATE_EVENT, (event) =>
           onCallState(Boolean(event.payload?.active))
         )
       )
-      .then((u) => {
-        if (cancelled) u();
-        else unlisten = u;
-      })
-      .catch(() => {});
+    );
 
     // A call already running when the player mounts would never fire an event.
     void loadCore()
       .then(({ invoke }) => invoke<boolean>("is_call_active_cmd"))
       .then((active) => {
-        if (!cancelled && active) onCallState(true);
+        if (!listeners.disposed && active) onCallState(true);
       })
       .catch(() => {});
 
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
+    return listeners.dispose;
   }, []);
 }

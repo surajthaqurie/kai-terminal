@@ -11,8 +11,7 @@
  *   and handled output twice.
  */
 import type { PtyExitPayload, PtyOutputPayload } from "../types/terminal";
-
-type Unlisten = () => void;
+import { createListenerGroup, type Unlisten } from "./listenerGroup";
 
 /** Where the events come from: `ptyService` in the app. */
 export interface PtyStreamSource {
@@ -39,32 +38,16 @@ export function subscribePtyStreams(
   source: PtyStreamSource,
   handlers: PtyStreamHandlers
 ): PtyStreamSubscription {
-  let disposed = false;
-  const active: Unlisten[] = [];
-  const removeQuietly = (unlisten: Unlisten) => {
-    try {
-      unlisten();
-    } catch {
-      // Already removed; safe to ignore.
-    }
-  };
-  const track = (promise: Promise<Unlisten>) =>
-    promise.then((unlisten) => {
-      if (disposed) removeQuietly(unlisten);
-      else active.push(unlisten);
-    });
-
+  // Late listeners are removed on arrival and removal never throws: see `listenerGroup`.
+  const listeners = createListenerGroup();
   const ready = Promise.all([
-    track(source.onPtyOutput((payload) => handlers.output(payload))),
-    track(source.onPtyExit((payload) => handlers.exit(payload))),
-    track(source.onPtyCwd((payload) => handlers.cwd(payload))),
+    listeners.add(source.onPtyOutput((payload) => handlers.output(payload))),
+    listeners.add(source.onPtyExit((payload) => handlers.exit(payload))),
+    listeners.add(source.onPtyCwd((payload) => handlers.cwd(payload))),
   ]);
 
   return {
     ready,
-    dispose() {
-      disposed = true;
-      for (const unlisten of active.splice(0)) removeQuietly(unlisten);
-    },
+    dispose: () => listeners.dispose(),
   };
 }

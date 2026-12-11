@@ -37,6 +37,10 @@ kai remove -m cursor    # Or: kai remove --mcp cursor, kai mcp remove cursor
 
 Option: `--dry-run` to preview changes without modifying files.
 
+### 4. Keep the map fresh without tool calls (optional)
+
+The read tools refresh the map themselves when it is out of date. An agent that edits files but never calls them (nor `kai_sync_graph`) leaves the map stale until the next read. `kai mcp --watch` (or `KAI_MCP_WATCH=1` in the agent's MCP server environment) watches the project and runs one bounded refresh shortly after changes stop. Off by default; if the platform cannot watch the tree (for example the Linux inotify limit), it says so once on stderr and the read tools keep refreshing as before.
+
 ## Tools
 
 | Tool | Does |

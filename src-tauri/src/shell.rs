@@ -326,12 +326,6 @@ pub fn check_windows_build_supported(build: u32) -> Result<(), TerminalError> {
     }
 }
 
-/// Verifies host PTY support before attempting `openpty`/ConPTY creation.
-/// On Windows, queries the current build number ONCE per process (cached in
-/// a `OnceLock`) and rejects unsupported hosts with an actionable error
-/// instead of a cryptic ConPTY failure. Caching matters: every PTY spawn
-/// previously ran `cmd /c ver` synchronously, adding seconds to session open.
-/// On Unix/macOS this is a no-op (native `openpty` is always present).
 /// Applies `CREATE_NO_WINDOW` on Windows so helper spawns (`reg`,
 /// `cmd`, editors) never flash a `conhost.exe` window behind the main
 /// window and never steal focus. No-op on other OSes.
@@ -378,6 +372,12 @@ pub fn warm_host_pty_cache() {
 #[cfg(target_os = "windows")]
 static BUILD_CACHE: OnceLock<u32> = OnceLock::new();
 
+/// Verifies host PTY support before attempting `openpty`/ConPTY creation.
+/// On Windows, queries the current build number ONCE per process (cached in
+/// a `OnceLock`) and rejects unsupported hosts with an actionable error
+/// instead of a cryptic ConPTY failure. Caching matters: every PTY spawn
+/// previously ran `cmd /c ver` synchronously, adding seconds to session open.
+/// On Unix/macOS this is a no-op (native `openpty` is always present).
 pub fn check_host_pty_support() -> Result<(), TerminalError> {
     #[cfg(target_os = "windows")]
     {

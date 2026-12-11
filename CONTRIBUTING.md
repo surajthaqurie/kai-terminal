@@ -21,7 +21,7 @@ Everything about tests is in **`docs/TESTING.md`**. The essentials:
 ```bash
 npm run check                 # typecheck + Prettier + Vitest
 npm run lint:eslint           # ESLint (src, e2e, scripts/*.mjs)
-npm run prepush               # also cargo fmt, clippy and the Rust unit tests
+npm run prepush               # typecheck, Prettier, cargo fmt, clippy, Rust unit tests (no Vitest)
 cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test pty_integration_tests
 ```
 

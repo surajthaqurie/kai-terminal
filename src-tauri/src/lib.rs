@@ -761,16 +761,22 @@ async fn run_integration_rpc_cmd(
         let sink: integrations::SignInUrlSink = Box::new(move |url| {
             let _ = emitter.emit_to(asker.as_str(), "kai-integration:signin-url", url);
         });
-        let bundled = app_handle
-            .path()
-            .resource_dir()
-            .ok()
-            .and_then(|dir| kai_cli::find_bundled_cli(&dir))
-            .zip(kai_cli::find_node_exe())
-            .map(|(script, node)| integrations::BundledCli { node, script });
+        let bundled = bundled_cli(&app_handle);
         integrations::run_integration_rpc_with(&request_json, bundled.as_ref(), Some(sink))
     })
     .await
+}
+
+/// The Kai CLI shipped in the app's resources, with the Node runtime to run it; `None` in a dev
+/// build without it (callers then use the `kai` found on PATH).
+#[cfg(feature = "tauri")]
+fn bundled_cli(app: &AppHandle) -> Option<integrations::BundledCli> {
+    app.path()
+        .resource_dir()
+        .ok()
+        .and_then(|dir| kai_cli::find_bundled_cli(&dir))
+        .zip(kai_cli::find_node_exe())
+        .map(|(script, node)| integrations::BundledCli { node, script })
 }
 
 /// Stops a browser sign-in that is waiting in the Integrations tab.
@@ -809,13 +815,7 @@ async fn shared_agent_request_cmd(
                 let _ = emitter.emit_to(SHARED_CHAT_LABEL, "kai-shared-agent:event", line);
             }
         });
-        let bundled = app_handle
-            .path()
-            .resource_dir()
-            .ok()
-            .and_then(|dir| kai_cli::find_bundled_cli(&dir))
-            .zip(kai_cli::find_node_exe())
-            .map(|(script, node)| integrations::BundledCli { node, script });
+        let bundled = bundled_cli(&app_handle);
         service.request(&request_json, bundled.as_ref(), sink)
     })
     .await

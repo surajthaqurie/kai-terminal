@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { JoinedHost } from "../core/sharedAgent/types";
 import { listHosts, onSharedAgentEvent } from "../services/sharedAgentService";
+import { createListenerGroup } from "../services/listenerGroup";
 
 /** The last list seen, so reopening the panel shows it at once instead of "Loading…". */
 let cache: JoinedHost[] | null = null;
@@ -42,18 +43,13 @@ export function useJoinedHosts(active: boolean) {
   }, [active, refresh]);
 
   useEffect(() => {
-    let off = () => {};
-    let cancelled = false;
-    void onSharedAgentEvent((e) => {
-      if (e.event === "hosts") setHosts(e.hosts);
-    }).then((unlisten) => {
-      if (cancelled) unlisten();
-      else off = unlisten;
-    });
-    return () => {
-      cancelled = true;
-      off();
-    };
+    const listeners = createListenerGroup();
+    void listeners.add(
+      onSharedAgentEvent((e) => {
+        if (e.event === "hosts") setHosts(e.hosts);
+      })
+    );
+    return listeners.dispose;
   }, [setHosts]);
 
   return { hosts, setHosts, loaded, error, refresh };

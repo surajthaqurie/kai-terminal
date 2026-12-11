@@ -96,3 +96,55 @@ export function detachGpuRenderer(slot: { current: WebglAddon | null }): void {
     // Already disposed; safe to ignore.
   }
 }
+
+/** A pane's WebGL renderer, with the retries that win it back after a context loss. */
+export interface PaneGpuRenderer {
+  /** Attach the renderer (no-op while one is attached or GPU rendering is disabled). */
+  attach(term: Terminal): void;
+  /** Stop a pending retry. */
+  cancelRetry(): void;
+  /** Start the retry budget afresh (each time the pane is shown). */
+  resetRetries(): void;
+}
+
+/**
+ * A pane's GPU renderer lifecycle. A context lost while the pane is on screen is retried after
+ * each of `delays` (one try each, so a GPU that cannot keep a context does not loop); a hidden
+ * pane waits until it is shown again (the visibility effect attaches then). A retry is dropped if
+ * the pane went hidden or its terminal was replaced meanwhile.
+ */
+export function createPaneGpuRenderer(
+  slot: { current: WebglAddon | null },
+  isVisible: () => boolean,
+  currentTerminal: () => Terminal | null,
+  delays: readonly number[] = GPU_REATTACH_DELAYS_MS,
+  attachRenderer: typeof attachGpuRenderer = attachGpuRenderer
+): PaneGpuRenderer {
+  let attempt = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const cancelRetry = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  };
+  const attach = (term: Terminal) => {
+    attachRenderer(term, slot, () => {
+      // Lost: the pane runs on the DOM renderer now.
+      if (!isVisible()) return;
+      const delay = delays[attempt];
+      if (delay === undefined) return;
+      attempt += 1;
+      cancelRetry();
+      timer = setTimeout(() => {
+        timer = null;
+        if (isVisible() && currentTerminal() === term) attach(term);
+      }, delay);
+    });
+  };
+  return {
+    attach,
+    cancelRetry,
+    resetRetries() {
+      attempt = 0;
+    },
+  };
+}

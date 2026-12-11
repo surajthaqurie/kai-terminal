@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { SettingsService } from "../services/settingsService";
+import { videoThumbnail } from "../services/musicService";
 
 const PINNED_KEY = "kai_music_pinned";
 
@@ -22,7 +23,17 @@ interface MusicTrackInfo {
  * panel listens to, so playback survives panel close and the footer works
  * while the drawer is hidden.
  */
-export function useMusicPlayer({ showMusicPlayer }: { showMusicPlayer: boolean | undefined }) {
+export function useMusicPlayer({
+  showMusicPlayer,
+  available = true,
+  enablePlayer,
+}: {
+  showMusicPlayer: boolean | undefined;
+  /** False in extra terminal windows: the player lives in the first window only. */
+  available?: boolean;
+  /** Switches the player on in Settings (persisted), for the user actions below. */
+  enablePlayer?: () => void;
+}) {
   const [isOpen, setIsOpen] = useState<boolean>(() => {
     try {
       return localStorage.getItem(PINNED_KEY) === "true";
@@ -69,15 +80,41 @@ export function useMusicPlayer({ showMusicPlayer }: { showMusicPlayer: boolean |
 
   const playPause = useCallback(() => transport("kai-music-toggle-play"), [transport]);
 
+  /**
+   * The footer button or the Show / hide shortcut. Opening the player for the first time also
+   * switches it on in Settings, so the footer mini-player and its shortcuts stay available after
+   * the panel closes.
+   */
+  const togglePanelFromUser = useCallback(() => {
+    if (!available) return;
+    const opening = !isOpen;
+    setIsOpen((prev) => !prev);
+    if (opening && !showMusicPlayer) enablePlayer?.();
+  }, [available, isOpen, showMusicPlayer, enablePlayer]);
+
+  /**
+   * Play / pause / next / previous / mute chosen in the command palette. That is a deliberate
+   * pick, so with the player switched off it does what the user is after: switch the player on
+   * and open it to choose a song, rather than doing nothing. (The global shortcuts use
+   * `transport`, which stays a no-op while the player is off, so a stray key never pops it up.)
+   */
+  const command = useCallback(
+    (name: string) => {
+      if (!available) return;
+      if (!showMusicPlayer) {
+        enablePlayer?.();
+        setIsOpen(true);
+        return;
+      }
+      transport(name);
+    },
+    [available, showMusicPlayer, enablePlayer, transport]
+  );
+
   const handleTrackChange = useCallback((track: MusicTrackInfo | null, isPlaying: boolean) => {
     setTitle(track?.title ?? null);
     setVideoId(track?.videoId ?? null);
-    setThumbnail(
-      track?.thumbnail ??
-        (track?.videoId
-          ? `https://i.ytimg.com/vi/${encodeURIComponent(track.videoId)}/mqdefault.jpg`
-          : null)
-    );
+    setThumbnail(track?.thumbnail ?? videoThumbnail(track?.videoId));
     setPlaying(isPlaying);
   }, []);
 
@@ -96,6 +133,8 @@ export function useMusicPlayer({ showMusicPlayer }: { showMusicPlayer: boolean |
     closePanel,
     openPanel,
     transport,
+    togglePanelFromUser,
+    command,
     playPause,
     handleTrackChange,
     setProgress,

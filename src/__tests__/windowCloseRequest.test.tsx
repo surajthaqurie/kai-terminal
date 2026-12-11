@@ -301,16 +301,24 @@ describe("requestQuitApp (macOS Cmd+Q: every window)", () => {
 describe("wiring that a unit test of each piece would not notice", () => {
   const read = (rel: string) => fs.readFileSync(path.resolve(__dirname, "../..", rel), "utf8");
 
-  it("the app listens for the request and the close button uses the same guard", () => {
+  // App hands the guard to useSystemCloseRequests, which subscribes to both system requests.
+  const routesSystemRequestsToGuard = () => {
     const app = read("src/App.tsx");
-    expect(app).toContain("watchWindowCloseRequests(");
-    expect(app).toContain("onCloseWindow={closeGuard.requestCloseWindow}");
+    expect(app).toMatch(
+      /useSystemCloseRequests\(\{\s*requestCloseWindow: closeGuard\.requestCloseWindow,\s*requestQuitApp: closeGuard\.requestQuitApp,?\s*\}\)/
+    );
+    return read("src/hooks/useSystemCloseRequests.ts");
+  };
+
+  it("the app listens for the request and the close button uses the same guard", () => {
+    const hook = routesSystemRequestsToGuard();
+    expect(hook).toContain("watchWindowCloseRequests(");
+    expect(read("src/App.tsx")).toContain("onCloseWindow={closeGuard.requestCloseWindow}");
   });
 
   it("the app listens for quit requests, and updates go through the same guard", () => {
-    const app = read("src/App.tsx");
-    expect(app).toContain("watchAppQuitRequests(");
-    expect(app).toContain("protectInstall: closeGuard.protectUpdate");
+    expect(routesSystemRequestsToGuard()).toContain("watchAppQuitRequests(");
+    expect(read("src/App.tsx")).toContain("protectInstall: closeGuard.protectUpdate");
     const lib = read("src-tauri/src/lib.rs");
     expect(lib).toContain('"kai-quit-requested"');
     expect(read("src/services/appWindow.ts")).toContain('"kai-quit-requested"');

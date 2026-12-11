@@ -1,38 +1,25 @@
 import { windowTransparencySupported } from "../services/windowOpacity";
-import { FC, Fragment, useEffect, useId, useState, type ReactNode } from "react";
+import { FC, Fragment, useEffect, useId, useState } from "react";
 import { ESCAPE_OWNER_ATTR, useModalBehavior } from "../hooks/useModalBehavior";
 import { useBackdropDismiss } from "../hooks/useBackdropDismiss";
 import { useDraggableDialog } from "../hooks/useDraggableDialog";
-import {
-  UserSettings,
-  ShellProfile,
-  ThemeName,
-  CursorStyle,
-  KeybindingsConfig,
-} from "../types/terminal";
+import { UserSettings, ShellProfile, CursorStyle, KeybindingsConfig } from "../types/terminal";
 import {
   DEFAULT_SETTINGS,
   SettingsService,
   TERMINAL_LAYOUT_DEFAULTS,
   TERMINAL_LAYOUT_LIMITS,
 } from "../services/settingsService";
-import { DEFAULT_THEME_ID, THEMES, themePreview } from "../theme/registry";
 import { applyThemeToDocument } from "../theme/applyTheme";
 import { Badge, Kbd } from "./ui";
 import {
-  SHORTCUT_ACTION_LABELS,
-  FIXED_ACTION_LABELS,
   DEFAULT_FIXED_SHORTCUTS,
   AnyShortcutId,
-  FixedActionId,
-  ShortcutActionId,
   findConflicts,
   findReservedConflicts,
   validateBinding,
   validateFixedBinding,
   isMacPlatform,
-  platformLabel,
-  FIXED_SHORTCUT_HELP,
   eventToBindingString,
 } from "../services/shortcuts";
 import {
@@ -55,109 +42,43 @@ import { APP_VERSION_FALLBACK } from "../services/updateService";
 import type { UpdateCheckResult, UpdateDownloadState } from "../services/updateService";
 import { UpdateProgressBar, describeUpdateStep } from "./UpdateProgressBar";
 import { PopupMenu, type MenuEntry } from "./PopupMenu";
+import { SettingRow, Switch } from "./settings/SettingControls";
+import { ShortcutsSection } from "./settings/ShortcutsSection";
+import {
+  BUNDLED_FONT_INDEX,
+  EDITOR_PRESETS,
+  FONT_PRESETS,
+  SETTING_ROWS,
+  SYSTEM_FONT_INDEX,
+  THEME_OPTIONS,
+  defaultBindingFor,
+  editorPresetFor,
+  fontPresetFor,
+  isFixedAction,
+  matchingSettingRows,
+  sectionLabel,
+  settingsFieldErrors,
+  countChangedSettings,
+  shortcutsMatching,
+  words,
+  type RowId,
+  type SettingsTab,
+} from "./settings/settingsModel";
 import {
   installedFontStack,
   listInstalledMonospaceFonts,
   primaryFamily,
 } from "../services/systemFonts";
 
-const BINDING_LABELS: Record<AnyShortcutId, string> = {
-  ...SHORTCUT_ACTION_LABELS,
-  ...FIXED_ACTION_LABELS,
-};
-
-export type SettingsTab = "appearance" | "terminal" | "shell" | "shortcuts" | "updates";
-
-export const FONT_PRESETS = [
-  {
-    label: "JetBrains Mono — bundled (Default)",
-    value: DEFAULT_SETTINGS.fontFamily,
-  },
-  {
-    label: "Fira Code (Kali Linux)",
-    value: '"Fira Code", monospace',
-  },
-  {
-    label: "System Monospace (OS Default)",
-    value:
-      'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
-  },
-  {
-    label: "DejaVu Sans Mono (Linux)",
-    value: '"DejaVu Sans Mono", monospace',
-  },
-  {
-    label: "Ubuntu Mono (Linux)",
-    value: '"Ubuntu Mono", monospace',
-  },
-  {
-    label: "Liberation Mono (Linux)",
-    value: '"Liberation Mono", monospace',
-  },
-  {
-    label: "Menlo, Monaco (macOS)",
-    value: 'Menlo, Monaco, "Courier New", monospace',
-  },
-  {
-    label: "Consolas (Windows)",
-    value: 'Consolas, "Lucida Console", monospace',
-  },
-  {
-    label: "JetBrains Mono (installed copy)",
-    value: '"JetBrains Mono", monospace',
-  },
-  {
-    label: "Cascadia Code",
-    value: '"Cascadia Code", "Cascadia Mono", monospace',
-  },
-  {
-    label: "Source Code Pro",
-    value: '"Source Code Pro", monospace',
-  },
-  {
-    label: "Inconsolata",
-    value: "Inconsolata, monospace",
-  },
-];
-
-/** Positions in FONT_PRESETS of the bundled default and the OS-default stack. */
-const BUNDLED_FONT_INDEX = 0;
-const SYSTEM_FONT_INDEX = 2;
-
-/** Appearance swatches, derived from the theme registry (they cannot drift from the theme). */
-export const THEME_OPTIONS: Array<{
-  id: ThemeName;
-  name: string;
-  bg: string;
-  fg: string;
-  accent: string;
-  colorScheme: "dark" | "light";
-}> = THEMES.map((t) => ({
-  id: t.id,
-  colorScheme: t.colorScheme,
-  name: t.id === DEFAULT_THEME_ID ? `${t.name} (Default)` : t.name,
-  ...themePreview(t),
-}));
-
-export const EDITOR_PRESETS = [
-  { label: "Auto-Detect (VS Code, Cursor, VSCodium, Sublime, Zed)", value: "" },
-  { label: "Visual Studio Code (code)", value: "code" },
-  { label: "Cursor (cursor)", value: "cursor" },
-  { label: "Windsurf (windsurf)", value: "windsurf" },
-  { label: "VSCodium (codium)", value: "codium" },
-  { label: "Sublime Text (subl)", value: "subl" },
-  { label: "Zed (zed)", value: "zed" },
-  { label: "Neovim (nvim)", value: "nvim" },
-  { label: "Vim (vim)", value: "vim" },
-  { label: "Custom Command / Path...", value: "custom" },
-];
-
-/** The editor list entry for a saved editor path ("custom" for anything else). */
-function editorPresetFor(s: UserSettings): string {
-  const currentEditor = (s.editorPath || "").trim();
-  const matchedEditor = EDITOR_PRESETS.find((e) => e.value === currentEditor);
-  return matchedEditor ? matchedEditor.value : currentEditor ? "custom" : "";
-}
+// The dialog's model lives in settings/settingsModel; these names stay importable from here.
+export {
+  EDITOR_PRESETS,
+  FONT_PRESETS,
+  THEME_OPTIONS,
+  countChangedSettings,
+  settingsFieldErrors,
+} from "./settings/settingsModel";
+export type { SettingsTab } from "./settings/settingsModel";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -177,298 +98,13 @@ interface SettingsModalProps {
 }
 
 /** The sections in the side navigation, in order. */
-const SECTIONS: Array<{ id: SettingsTab; label: string; icon: typeof Palette }> = [
-  { id: "appearance", label: "Appearance", icon: Palette },
-  { id: "terminal", label: "Font & display", icon: Type },
-  { id: "shell", label: "Shell & tools", icon: Terminal },
-  { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
-  { id: "updates", label: "Updates & about", icon: ArrowUpCircle },
+const SECTIONS: Array<{ id: SettingsTab; icon: typeof Palette }> = [
+  { id: "appearance", icon: Palette },
+  { id: "terminal", icon: Type },
+  { id: "shell", icon: Terminal },
+  { id: "shortcuts", icon: Keyboard },
+  { id: "updates", icon: ArrowUpCircle },
 ];
-const sectionLabel = (id: SettingsTab) => SECTIONS.find((s) => s.id === id)?.label ?? id;
-
-/**
- * Every searchable setting: where it lives and the words that find it. The
- * settings search shows the rows whose words contain every word typed.
- */
-const SETTING_ROWS = [
-  {
-    id: "theme",
-    section: "appearance",
-    group: "Color theme",
-    text: `color colour theme dark light ${THEMES.map((t) => t.name).join(" ")}`,
-  },
-  {
-    id: "opacity",
-    section: "appearance",
-    group: "Window",
-    text: "background opacity transparency transparent window",
-  },
-  {
-    id: "cursorStyle",
-    section: "appearance",
-    group: "Window",
-    text: "cursor style block bar underline",
-  },
-  { id: "cursorBlink", section: "appearance", group: "Window", text: "cursor blink blinking" },
-  {
-    id: "music",
-    section: "appearance",
-    group: "Music",
-    text: "youtube music player song status bar",
-  },
-  {
-    id: "font",
-    section: "terminal",
-    group: "Typeface",
-    text: "font family typeface custom preview",
-  },
-  { id: "fontSize", section: "terminal", group: "Metrics", text: "font size text zoom" },
-  { id: "lineHeight", section: "terminal", group: "Metrics", text: "line height spacing" },
-  {
-    id: "padding",
-    section: "terminal",
-    group: "Metrics",
-    text: "padding margin horizontal vertical",
-  },
-  {
-    id: "scrollback",
-    section: "terminal",
-    group: "Metrics",
-    text: "scrollback buffer lines history memory",
-  },
-  {
-    id: "defaultShell",
-    section: "shell",
-    group: "Shell",
-    text: "default shell profile powershell bash zsh fish wsl cmd command prompt",
-  },
-  {
-    id: "customShell",
-    section: "shell",
-    group: "Shell",
-    text: "custom shell executable path binary",
-  },
-  {
-    id: "skipProfile",
-    section: "shell",
-    group: "Shell",
-    text: "skip shell profile scripts faster launch noprofile",
-  },
-  {
-    id: "editor",
-    section: "shell",
-    group: "Code editor",
-    text: "default code editor vs code cursor windsurf zed sublime vim neovim open project",
-  },
-  {
-    id: "startup",
-    section: "shell",
-    group: "Startup",
-    text: "open kai terminal at sign in startup login launch boot",
-  },
-  {
-    id: "restore",
-    section: "shell",
-    group: "Startup",
-    text: "restore previous session automatically tabs",
-  },
-  {
-    id: "shortcuts",
-    section: "shortcuts",
-    group: "",
-    text: "keyboard shortcuts keys bindings hotkeys",
-  },
-  {
-    id: "about",
-    section: "updates",
-    group: "",
-    text: "about version author published release kai",
-  },
-  {
-    id: "autoUpdate",
-    section: "updates",
-    group: "Updates",
-    text: "check for updates automatically auto update",
-  },
-  {
-    id: "checkNow",
-    section: "updates",
-    group: "Updates",
-    text: "check now updates download install upgrade",
-  },
-] as const satisfies ReadonlyArray<{
-  id: string;
-  section: SettingsTab;
-  group: string;
-  text: string;
-}>;
-type RowId = (typeof SETTING_ROWS)[number]["id"];
-
-const words = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean);
-
-/** How many settings differ between two (normalized) settings objects; each shortcut counts once. */
-export function countChangedSettings(a: UserSettings, b: UserSettings): number {
-  const same = (x: unknown, y: unknown) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
-  let n = 0;
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof UserSettings>;
-  for (const key of keys) {
-    const x = a[key];
-    const y = b[key];
-    if (key === "keybindings" || key === "fixedKeybindings") {
-      const xo = (x ?? {}) as unknown as Record<string, unknown>;
-      const yo = (y ?? {}) as unknown as Record<string, unknown>;
-      for (const k of new Set([...Object.keys(xo), ...Object.keys(yo)])) {
-        if (!same(xo[k], yo[k])) n++;
-      }
-    } else if (!same(x, y)) {
-      n++;
-    }
-  }
-  return n;
-}
-
-/** A value outside what the setting accepts; Save waits until every one is fixed. */
-interface FieldError {
-  section: SettingsTab;
-  /** The input to focus from "Go to setting". */
-  inputId: string;
-  label: string;
-  message: string;
-}
-
-const inRange = (v: number | undefined, min: number, max: number) =>
-  typeof v === "number" && Number.isFinite(v) && v >= min && v <= max;
-
-/** Values the form holds that Save would otherwise silently clamp or replace. */
-export function settingsFieldErrors(form: UserSettings, customFont: boolean): FieldError[] {
-  const errors: FieldError[] = [];
-  const { padding, lineHeight } = TERMINAL_LAYOUT_LIMITS;
-  if (customFont && !form.fontFamily.trim()) {
-    errors.push({
-      section: "terminal",
-      inputId: "custom-font-input",
-      label: "Custom font family",
-      message: "Enter a font name, e.g. Hack, monospace.",
-    });
-  }
-  if (!inRange(form.fontSize, 8, 36)) {
-    errors.push({
-      section: "terminal",
-      inputId: "font-size-input",
-      label: "Font size",
-      message: "Font size must be between 8 and 36 px.",
-    });
-  }
-  if (
-    !inRange(form.lineHeight ?? TERMINAL_LAYOUT_DEFAULTS.lineHeight, lineHeight.min, lineHeight.max)
-  ) {
-    errors.push({
-      section: "terminal",
-      inputId: "line-height-input",
-      label: "Line height",
-      message: `Line height must be between ${lineHeight.min} and ${lineHeight.max}.`,
-    });
-  }
-  for (const [axis, id, value] of [
-    ["Horizontal", "padding-x-input", form.terminalPaddingX ?? TERMINAL_LAYOUT_DEFAULTS.paddingX],
-    ["Vertical", "padding-y-input", form.terminalPaddingY ?? TERMINAL_LAYOUT_DEFAULTS.paddingY],
-  ] as const) {
-    if (!inRange(value, padding.min, padding.max) || !Number.isInteger(value)) {
-      errors.push({
-        section: "terminal",
-        inputId: id,
-        label: `${axis} padding`,
-        message: `${axis} padding must be a whole number from ${padding.min} to ${padding.max} px.`,
-      });
-    }
-  }
-  if (!inRange(form.scrollback, 1000, 100000)) {
-    errors.push({
-      section: "terminal",
-      inputId: "scrollback-input",
-      label: "Scrollback",
-      message: "Scrollback must be between 1,000 and 100,000 lines.",
-    });
-  }
-  return errors;
-}
-
-/** On / off control drawn as a switch (a real `role="switch"` button). */
-function Switch({
-  checked,
-  onChange,
-  label,
-  describedBy,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-  describedBy?: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      className="switch"
-      aria-checked={checked}
-      aria-label={label}
-      aria-describedby={describedBy}
-      onClick={() => onChange(!checked)}
-    >
-      <span className="switch-thumb" aria-hidden="true" />
-    </button>
-  );
-}
-
-/** One setting: its name and help on the left, its control on the right. */
-function SettingRow({
-  title,
-  help,
-  htmlFor,
-  helpId,
-  error,
-  errorId,
-  stacked,
-  children,
-}: {
-  title: string;
-  help?: ReactNode;
-  /** The control's id, so the title is its label. */
-  htmlFor?: string;
-  helpId?: string;
-  error?: string;
-  errorId?: string;
-  /** The control takes the full width under the label (font family, theme…). */
-  stacked?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <div className={`set-row${stacked ? " is-stacked" : ""}${error ? " is-invalid" : ""}`}>
-      <div className="set-row-label">
-        {htmlFor ? (
-          <label htmlFor={htmlFor} className="set-row-title">
-            {title}
-          </label>
-        ) : (
-          <span className="set-row-title">{title}</span>
-        )}
-        {help && (
-          <span id={helpId} className="set-row-help">
-            {help}
-          </span>
-        )}
-      </div>
-      <div className="set-row-control">
-        {children}
-        {error && (
-          <p id={errorId} className="error-text set-row-error" role="alert">
-            {error}
-          </p>
-        )}
-      </div>
-    </div>
-  );
-}
 
 export const SettingsModal: FC<SettingsModalProps> = ({
   isOpen,
@@ -537,14 +173,8 @@ export const SettingsModal: FC<SettingsModalProps> = ({
   }, [isOpen]);
 
   // Which font-list entry the saved font family corresponds to (else "custom").
-  // An installed font matches by its first family, so `Consolas, monospace`
-  // and `"Consolas", monospace` both select "Consolas".
   useEffect(() => {
-    const primary = primaryFamily(settings.fontFamily).toLowerCase();
-    const known =
-      FONT_PRESETS.some((p) => p.value === settings.fontFamily) ||
-      installedFonts.some((n) => n.toLowerCase() === primary);
-    setSelectedFontPreset(known ? settings.fontFamily : "custom");
+    setSelectedFontPreset(fontPresetFor(settings.fontFamily, installedFonts));
   }, [settings.fontFamily, installedFonts, isOpen]);
 
   // Live theme preview while choosing a theme in Settings. The cleanup puts the
@@ -563,109 +193,9 @@ export const SettingsModal: FC<SettingsModalProps> = ({
 
   if (!isOpen) return null;
 
+  // The keys problems Save waits on (ShortcutsSection shows them next to each shortcut).
   const conflicts = findConflicts(formData.keybindings, formData.fixedKeybindings);
-  const conflictedActions = new Set<AnyShortcutId>(conflicts.flatMap((c) => c.actions));
-  // Combos the app handles itself would never reach a user binding.
   const reservedConflicts = findReservedConflicts(formData.keybindings);
-  const reservedFor = new Map<AnyShortcutId, string>(
-    reservedConflicts.map((c) => [c.action, c.reservedFor])
-  );
-
-  const isFixedAction = (action: AnyShortcutId): action is FixedActionId =>
-    action in DEFAULT_FIXED_SHORTCUTS;
-  const bindingFor = (action: AnyShortcutId): string =>
-    isFixedAction(action)
-      ? (formData.fixedKeybindings?.[action] ?? DEFAULT_FIXED_SHORTCUTS[action])
-      : formData.keybindings[action];
-
-  // Grouped by what the key works on, so people find a shortcut by task.
-  const bindingGroups: Array<{ heading: string; actions: AnyShortcutId[] }> = [
-    {
-      heading: "Tabs",
-      actions: ["newTab", "closeTab", "nextTab", "prevTab"] satisfies ShortcutActionId[],
-    },
-    {
-      heading: "Panes",
-      actions: [
-        "splitVertical",
-        "splitHorizontal",
-        "closePane",
-        "nextPane",
-        "prevPane",
-      ] satisfies ShortcutActionId[],
-    },
-    {
-      heading: "App",
-      actions: ["commandPalette", "search", "settings"] satisfies ShortcutActionId[],
-    },
-    {
-      heading: "Music",
-      actions: [
-        "toggleMusic",
-        "musicPlayPause",
-        "musicPrevious",
-        "musicNext",
-        "musicMute",
-      ] satisfies ShortcutActionId[],
-    },
-    {
-      heading: "Terminal keys",
-      actions: Object.keys(FIXED_ACTION_LABELS) as FixedActionId[],
-    },
-  ];
-  // Typing a name ("music", "split pane") matches the START of words in a row's
-  // name, keys or group, so "w" does not match "ne(w) tab". Typing a chord with
-  // "+" ("Ctrl+Shift+W") matches rows whose keys are exactly that chord.
-  const splitWords = (text: string) =>
-    text
-      .toLowerCase()
-      .split(/[\s+/]+/)
-      .filter(Boolean);
-  const shortcutsMatching = (query: string) => {
-    const filterWords = splitWords(query);
-    const filterIsChord = query.includes("+");
-    const rowMatches = (label: string, keys: string, group: string) => {
-      if (filterWords.length === 0) return true;
-      if (filterIsChord) {
-        const keyWords = splitWords(keys);
-        return filterWords.every((w) => keyWords.includes(w));
-      }
-      const all = splitWords(`${label} ${keys} ${group}`);
-      return filterWords.every((w) => all.some((t) => t.startsWith(w)));
-    };
-    const groups = bindingGroups
-      .map((g) => ({
-        ...g,
-        actions: g.actions.filter((a) =>
-          rowMatches(
-            BINDING_LABELS[a],
-            // Both spellings, so "alt" finds a row that shows "Option" on macOS.
-            `${platformLabel(bindingFor(a) || "", isMac)} ${bindingFor(a) || ""}`,
-            g.heading
-          )
-        ),
-      }))
-      .filter((g) => g.actions.length > 0);
-    const help = FIXED_SHORTCUT_HELP.filter((row) =>
-      rowMatches(row.label, isMac ? row.keys.replace(/Ctrl/g, "Cmd") : row.keys, "other built-in")
-    );
-    return { groups, help, filtering: filterWords.length > 0 };
-  };
-  const {
-    groups: visibleGroups,
-    help: visibleHelp,
-    filtering: shortcutFiltering,
-  } = shortcutsMatching(shortcutFilter);
-  const defaultFor = (action: AnyShortcutId): string =>
-    isFixedAction(action) ? DEFAULT_FIXED_SHORTCUTS[action] : DEFAULT_SETTINGS.keybindings[action];
-  const isCustomised = (action: AnyShortcutId) => bindingFor(action) !== defaultFor(action);
-  // Name the other action so a conflict says what to change, not just that one exists.
-  const conflictPartners = (action: AnyShortcutId): string =>
-    conflicts
-      .filter((c) => c.actions.includes(action))
-      .flatMap((c) => c.actions.filter((a) => a !== action))
-      .map((a) => `"${BINDING_LABELS[a]}"`)
-      .join(", ");
 
   const update = (patch: Partial<UserSettings>) => {
     setJustSaved(false);
@@ -701,7 +231,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
 
   /** Puts one shortcut back to its default and clears any error it showed. */
   const handleResetOne = (action: AnyShortcutId) => {
-    handleBindingChange(action, defaultFor(action));
+    handleBindingChange(action, defaultBindingFor(action));
     setRecordingAction(null);
   };
 
@@ -826,11 +356,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
     setBindingErrors({});
     setRecordingAction(null);
     setSelectedEditorPreset(editorPresetFor(baseline));
-    const primary = primaryFamily(baseline.fontFamily).toLowerCase();
-    const known =
-      FONT_PRESETS.some((p) => p.value === baseline.fontFamily) ||
-      installedFonts.some((n) => n.toLowerCase() === primary);
-    setSelectedFontPreset(known ? baseline.fontFamily : "custom");
+    setSelectedFontPreset(fontPresetFor(baseline.fontFamily, installedFonts));
   };
 
   /** Every setting back to its default in the form; nothing changes until Save. */
@@ -838,8 +364,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
     setJustSaved(false);
     setFormData(DEFAULT_SETTINGS);
     setBindingErrors({});
-    const matchedFont = FONT_PRESETS.find((p) => p.value === DEFAULT_SETTINGS.fontFamily);
-    setSelectedFontPreset(matchedFont ? matchedFont.value : "custom");
+    setSelectedFontPreset(fontPresetFor(DEFAULT_SETTINGS.fontFamily, installedFonts));
     setSelectedEditorPreset("");
     setRecordingAction(null);
     setConfirmReset(false);
@@ -855,21 +380,11 @@ export const SettingsModal: FC<SettingsModalProps> = ({
   // ——— Settings search ———
   const queryWords = words(settingsQuery);
   const searching = queryWords.length > 0;
-  const shortcutHits = searching ? shortcutsMatching(settingsQuery) : null;
+  const shortcutHits = searching ? shortcutsMatching(settingsQuery, formData, isMac) : null;
   const shortcutHitCount = shortcutHits
     ? shortcutHits.groups.reduce((n, g) => n + g.actions.length, 0) + shortcutHits.help.length
     : 0;
-  const rowMatches = (text: string) => {
-    const hay = text.toLowerCase();
-    return queryWords.every((w) => hay.includes(w));
-  };
-  const matchedRows = new Set<RowId>(
-    SETTING_ROWS.filter(
-      (r) =>
-        rowMatches(`${r.text} ${r.group} ${sectionLabel(r.section)}`) ||
-        (r.id === "shortcuts" && shortcutHitCount > 0)
-    ).map((r) => r.id)
-  );
+  const matchedRows = matchingSettingRows(settingsQuery, shortcutHitCount);
   /** Whether a row is on screen: every row of the open section, or the search matches. */
   const on = (id: RowId) =>
     searching
@@ -1015,7 +530,7 @@ export const SettingsModal: FC<SettingsModalProps> = ({
                     onKeyDown={(e) => onNavKeyDown(e, i)}
                   >
                     <Icon size={15} aria-hidden="true" />
-                    <span>{s.label}</span>
+                    <span>{sectionLabel(s.id)}</span>
                     {s.id === "updates" && updateInfo?.updateAvailable && (
                       <span className="settings-nav-dot" role="img" aria-label="Update available" />
                     )}
@@ -1546,132 +1061,18 @@ export const SettingsModal: FC<SettingsModalProps> = ({
             )}
 
             {!searching && activeTab === "shortcuts" && (
-              <section className="settings-tab-panel" aria-label="Shortcuts">
-                <div className="settings-shortcuts-head">
-                  <div className="settings-search settings-search-wide">
-                    <Search size={14} className="settings-search-icon" aria-hidden="true" />
-                    <input
-                      type="search"
-                      className="text-input modal-input shortcut-filter"
-                      value={shortcutFilter}
-                      onChange={(e) => setShortcutFilter(e.target.value)}
-                      placeholder="Find a shortcut, e.g. music, split, Ctrl+T"
-                      aria-label="Find a shortcut"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-small"
-                    onClick={handleResetBindings}
-                  >
-                    <RotateCcw size={12} aria-hidden="true" />
-                    <span>Reset shortcuts</span>
-                  </button>
-                </div>
-                <p className="settings-help-line">
-                  Click a shortcut and press the new keys. Esc cancels, Backspace clears. Use{" "}
-                  {isMac ? "Cmd" : "Ctrl"} or {isMac ? "Option" : "Alt"} with a key, or F1–F12 on
-                  its own.
-                </p>
-                {shortcutFiltering && visibleGroups.length === 0 && visibleHelp.length === 0 && (
-                  <p className="settings-empty" role="status">
-                    No shortcut matches “{shortcutFilter.trim()}”.
-                  </p>
-                )}
-
-                {(conflicts.length > 0 || reservedConflicts.length > 0) && (
-                  <p className="error-text" role="alert">
-                    Conflicting shortcuts must be resolved before saving.
-                  </p>
-                )}
-
-                {visibleGroups.map(({ heading, actions }) => (
-                  <div key={heading}>
-                    <div className="settings-group-title">{heading}</div>
-                    <div className="settings-group shortcuts-table">
-                      {actions.map((action) => {
-                        const isRecording = recordingAction === action;
-                        const placeholder = platformLabel(defaultFor(action), isMac);
-                        return (
-                          <div key={action} className="shortcut-row-item">
-                            <span className="shortcut-label">{BINDING_LABELS[action]}</span>
-                            <div className="shortcut-input-group">
-                              <input
-                                type="text"
-                                className={`text-input modal-input shortcut-input ${
-                                  isRecording ? "recording" : ""
-                                }`}
-                                value={
-                                  isRecording
-                                    ? "Press shortcut..."
-                                    : platformLabel(bindingFor(action) || "", isMac)
-                                }
-                                // A recorder, not a text box: typing here used to write
-                                // "Press shortcut...x" into the binding.
-                                readOnly
-                                {...{ [ESCAPE_OWNER_ATTR]: isRecording ? "true" : undefined }}
-                                onKeyDown={(e) => handleShortcutKeyDown(action, e)}
-                                onFocus={() => setRecordingAction(action)}
-                                onBlur={() => {
-                                  if (recordingAction === action) setRecordingAction(null);
-                                }}
-                                placeholder={placeholder}
-                                aria-label={`${BINDING_LABELS[action]} shortcut`}
-                              />
-                              {(bindingErrors[action] ||
-                                conflictedActions.has(action) ||
-                                reservedFor.has(action)) && (
-                                <p className="error-text" role="alert">
-                                  {bindingErrors[action] ??
-                                    (reservedFor.has(action)
-                                      ? `${platformLabel(bindingFor(action), isMac)} is reserved for "${reservedFor.get(action)}".`
-                                      : `${platformLabel(
-                                          bindingFor(action),
-                                          isMac
-                                        )} is also used by ${conflictPartners(action)}. Change one of them.`)}
-                                </p>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-small shortcut-reset"
-                              onClick={() => handleResetOne(action)}
-                              // Always in the layout so rows stay aligned; only usable
-                              // (and visible) once the shortcut differs from its default.
-                              style={{ visibility: isCustomised(action) ? "visible" : "hidden" }}
-                              disabled={!isCustomised(action)}
-                              tabIndex={isCustomised(action) ? 0 : -1}
-                              aria-label={`Reset ${BINDING_LABELS[action]} to ${platformLabel(
-                                defaultFor(action),
-                                isMac
-                              )}`}
-                              title={`Reset to ${platformLabel(defaultFor(action), isMac)}`}
-                            >
-                              <RotateCcw size={12} aria-hidden="true" />
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-
-                {visibleHelp.length > 0 && (
-                  <div>
-                    <div className="settings-group-title">
-                      Other built-in shortcuts <Badge>fixed</Badge>
-                    </div>
-                    <div className="settings-group shortcuts-table">
-                      {visibleHelp.map((row) => (
-                        <div key={row.keys} className="shortcut-row-item">
-                          <span className="shortcut-label">{row.label}</span>
-                          <kbd>{isMac ? row.keys.replace(/Ctrl/g, "Cmd") : row.keys}</kbd>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </section>
+              <ShortcutsSection
+                form={formData}
+                isMac={isMac}
+                filter={shortcutFilter}
+                onFilterChange={setShortcutFilter}
+                recordingAction={recordingAction}
+                onRecordingChange={setRecordingAction}
+                onRecordKeyDown={handleShortcutKeyDown}
+                bindingErrors={bindingErrors}
+                onResetOne={handleResetOne}
+                onResetAll={handleResetBindings}
+              />
             )}
 
             {/* 5. UPDATES & ABOUT */}

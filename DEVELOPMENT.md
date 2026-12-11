@@ -7,9 +7,9 @@ This guide details how to set up your environment, run the codebase locally, ver
 ## 1. System Requirements
 
 ### Runtimes & Tools
-- **Node.js**: v20 LTS or higher
+- **Node.js**: 24.15 or newer to develop (`devEngines` in `package.json`; npm refuses older versions). The published `kai` CLI itself runs on Node 20 or newer (`engines`).
 - **npm**: v10 or higher
-- **Rust**: 1.75.0 or higher (`rustc`, `cargo`)
+- **Rust**: the version pinned in `scripts/rust-toolchain-version.txt` (CI and the release builds use exactly that one; `rustup toolchain install $(cat scripts/rust-toolchain-version.txt)`)
 
 ### OS Build Dependencies
 
@@ -26,7 +26,7 @@ This guide details how to set up your environment, run the codebase locally, ver
 ### Step 1: Install Dependencies
 ```bash
 cd kai-terminal
-npm install
+npm ci        # exact versions from package-lock.json, as CI installs them
 ```
 
 ### Step 2: Launch Desktop App (Development Mode)
@@ -138,10 +138,10 @@ npm run check
 
 # Verify CLI commands directly
 ./bin/kai.js --help
-./bin/kai.js code .
+./bin/kai.js graph init .
 ./bin/kai.js run -- node -e "console.log('agent done')"
 ./bin/kai.js graph rebuild .
-./bin/kai.js status
+./bin/kai.js health
 ./bin/kai.js bench .
 ```
 

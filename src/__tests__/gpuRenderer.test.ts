@@ -152,3 +152,74 @@ describe("re-attach schedule", () => {
     expect([...GPU_REATTACH_DELAYS_MS].sort((a, b) => a - b)).toEqual([...GPU_REATTACH_DELAYS_MS]);
   });
 });
+
+describe("createPaneGpuRenderer (winning WebGL back after a context loss)", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  async function setup(visible = { value: true }) {
+    const { createPaneGpuRenderer } = await import("../components/gpuRenderer");
+    const term = fakeTerm();
+    const slot: Slot = { current: null };
+    let current: unknown = term;
+    const gpu = createPaneGpuRenderer(
+      slot as never,
+      () => visible.value,
+      () => current as never,
+      [100, 400]
+    );
+    gpu.attach(term as never);
+    return { gpu, term, slot, visible, replaceTerminal: () => (current = null) };
+  }
+
+  it("retries after each delay while the pane stays visible, then gives up", async () => {
+    const { slot } = await setup();
+    expect(created).toHaveLength(1);
+    slot.current!.loseContext();
+    vi.advanceTimersByTime(99);
+    expect(created).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(created).toHaveLength(2);
+    slot.current!.loseContext();
+    vi.advanceTimersByTime(400);
+    expect(created).toHaveLength(3);
+    slot.current!.loseContext();
+    vi.advanceTimersByTime(10_000);
+    expect(created).toHaveLength(3); // budget spent
+  });
+
+  it("does not retry for a hidden pane, nor after cancelRetry, nor for a replaced terminal", async () => {
+    const hidden = await setup({ value: false });
+    hidden.slot.current!.loseContext();
+    vi.advanceTimersByTime(10_000);
+    expect(created).toHaveLength(1);
+
+    created.length = 0;
+    const cancelled = await setup();
+    cancelled.slot.current!.loseContext();
+    cancelled.gpu.cancelRetry();
+    vi.advanceTimersByTime(10_000);
+    expect(created).toHaveLength(1);
+
+    created.length = 0;
+    const replaced = await setup();
+    replaced.slot.current!.loseContext();
+    replaced.replaceTerminal();
+    vi.advanceTimersByTime(10_000);
+    expect(created).toHaveLength(1);
+  });
+
+  it("resetRetries gives a re-shown pane its full budget again", async () => {
+    const { gpu, slot, term } = await setup();
+    slot.current!.loseContext();
+    vi.advanceTimersByTime(100);
+    slot.current!.loseContext();
+    vi.advanceTimersByTime(400); // both retries used
+    gpu.resetRetries();
+    slot.current!.loseContext();
+    vi.advanceTimersByTime(100);
+    expect(created).toHaveLength(4);
+    expect(slot.current).not.toBeNull();
+    expect(term.loaded).toHaveLength(4);
+  });
+});

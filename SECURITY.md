@@ -61,7 +61,7 @@ This document describes process execution controls, IPC capabilities, permission
 - **No secret values in signatures:** symbol signatures and import specifiers are copied from source text into the index (`~/.kai/projects/<id>/index.json`) and returned by `kai_find_symbol` and `kai_plan_task` (import specifiers also by `kai_get_dependencies`). Before a signature is stored, `redactSecrets` replaces secret values with `<redacted>`: private-key bodies, the token shapes above (with lower length minimums, so a token cut at the signature's length limit still goes), `Bearer` tokens, Azure connection-string keys and `Password=` in connection strings, the password in `scheme://user:password@host`, and string literals assigned to a name whose last word says it is a secret (`DB_PASSWORD = "..."`, `apiKey: "..."`, `const API_TOKEN: &str = "..."`, `password="..."` defaults). Names, parameters, types, import paths and ordinary literals are kept. Redaction runs on the full declaration text before it is shortened, again when a signature or import specifier is returned (covering an index written before this change; the extractor revision was bumped so such an index is rebuilt on its next refresh), and on indexing and refresh error messages.
 - **Resource Exhaustion Bounds:**
   - File size cap: 512 KB per file.
-  - File count limit: 10,000 files per project.
+  - File count limit: 10,000 files per project by default (`KAI_MAX_INDEX_FILES` sets it between 100 and 50,000; a value outside is clamped).
   - Traversal depth limit: 20 directories.
   - Binary files (by extension or null byte check) are skipped.
 - **Context Injection & Prompt Isolation:**

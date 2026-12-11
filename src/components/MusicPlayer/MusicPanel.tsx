@@ -3,15 +3,12 @@ import {
   KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 import {
   ChevronLeft,
-  Contrast,
   ExternalLink,
   Heart,
   ListMusic,
@@ -49,6 +46,21 @@ import {
   type PipState,
 } from "../../services/musicPip";
 import { isTauriAvailable } from "../../services/ptyService";
+import { createListenerGroup } from "../../services/listenerGroup";
+import { MusicThumb, MusicTrackRow, NowPlayingBars } from "./MusicTrackRow";
+import { useMusicPanelSize } from "./useMusicPanelSize";
+import { MusicDimControl } from "./MusicDimControl";
+import {
+  clampDimPercent,
+  loadDimmed,
+  loadDimPercent,
+  loadPinned,
+  loadVolume,
+  saveDimmed,
+  saveDimPercent,
+  savePinned,
+  saveVolume,
+} from "./musicPanelPrefs";
 import { isTypingTarget, withKeys, type MusicHintId } from "../../services/shortcuts";
 import { openExternalUrl } from "../../services/updateService";
 import {
@@ -76,6 +88,8 @@ import {
   saveFavorites,
   searchYouTubeVideos,
   toggleFavoriteTrack,
+  trackFromVideo,
+  videoThumbnail,
   watchUrlForTrack,
   youtubeCommand,
 } from "../../services/musicService";
@@ -154,22 +168,8 @@ export const MusicPanel: FC<MusicPanelProps> = ({
   // the video cannot play, so Play must explain why instead of toggling.
   const [playbackError, setPlaybackError] = useState<number | null>(null);
   const [muted, setMuted] = useState(startMuted);
-  const [isPinned, setIsPinned] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("kai_music_pinned") === "true";
-    } catch {
-      return false;
-    }
-  });
-  const [volume, setVolume] = useState<number>(() => {
-    try {
-      const v = localStorage.getItem("kai_music_volume");
-      if (v !== null) return Math.max(0, Math.min(100, parseInt(v, 10)));
-    } catch {
-      // Storage unavailable (private mode, blocked): fall back to the default below.
-    }
-    return 75;
-  });
+  const [isPinned, setIsPinned] = useState<boolean>(loadPinned);
+  const [volume, setVolume] = useState<number>(loadVolume);
   const [loop, setLoop] = useState(false);
   // Loop bookkeeping: the embed bakes native `loop=1` into its URL only at
   // load time (the most reliable repeat). Toggling loop mid-song must never
@@ -272,7 +272,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
     return {
       ...t,
       videoId: liveId,
-      thumbnail: `https://i.ytimg.com/vi/${encodeURIComponent(liveId)}/mqdefault.jpg`,
+      thumbnail: videoThumbnail(liveId),
     };
   }, []);
 
@@ -612,23 +612,21 @@ export const MusicPanel: FC<MusicPanelProps> = ({
       handleData(t);
     };
     window.addEventListener("message", onMessage);
-    let cancelled = false;
-    let unlistenPip: (() => void) | undefined;
-    void listenPip<string>(PIP_EVENTS.message, (data) => {
-      if (!pipActiveRef.current) return;
-      const t = parseYouTubePlayerMessage(data);
-      if (!t) return;
-      if (pipHandoffRef.current) {
-        // The mini window's embed is still warming up, muted, while the docked
-        // one plays on: it takes over once it really plays (or fails).
-        if (t.playerState === 1 || t.error !== undefined) finishHandoff();
-        if (t.error === undefined) return;
-      }
-      handleData(t);
-    }).then((u) => {
-      if (cancelled) u();
-      else unlistenPip = u;
-    });
+    const pipListeners = createListenerGroup();
+    void pipListeners.add(
+      listenPip<string>(PIP_EVENTS.message, (data) => {
+        if (!pipActiveRef.current) return;
+        const t = parseYouTubePlayerMessage(data);
+        if (!t) return;
+        if (pipHandoffRef.current) {
+          // The mini window's embed is still warming up, muted, while the docked
+          // one plays on: it takes over once it really plays (or fails).
+          if (t.playerState === 1 || t.error !== undefined) finishHandoff();
+          if (t.error === undefined) return;
+        }
+        handleData(t);
+      })
+    );
     // The embed may not be listening yet at iframe load; retry briefly.
     const timer = window.setInterval(() => {
       if (received || ++tries > 20) {
@@ -638,8 +636,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
       handshake();
     }, 500);
     return () => {
-      cancelled = true;
-      unlistenPip?.();
+      pipListeners.dispose();
       window.removeEventListener("message", onMessage);
       window.clearInterval(timer);
       window.clearTimeout(resumeGapTimer);
@@ -715,7 +712,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
       videoId: after.videoId,
       title: after.title,
       query: after.title,
-      thumbnail: `https://i.ytimg.com/vi/${encodeURIComponent(after.videoId)}/mqdefault.jpg`,
+      thumbnail: videoThumbnail(after.videoId),
     };
   };
 
@@ -847,15 +844,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
         if (queueRef.current.length > 0) return;
         const fresh = results.filter((r) => r.videoId !== currentVideoId);
         if (fresh.length === 0) return;
-        setQueue(
-          fresh.map((r) => ({
-            title: r.title,
-            videoId: r.videoId,
-            playlistId: null,
-            query: r.title,
-            thumbnail: `https://i.ytimg.com/vi/${encodeURIComponent(r.videoId)}/mqdefault.jpg`,
-          }))
-        );
+        setQueue(fresh.map(trackFromVideo));
       })
       .catch(() => {
         // Suggestions are best-effort; Next falls back to its own search.
@@ -914,15 +903,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
     setPlaylistLoading(true);
     try {
       const results = await fetchPlaylistVideos(playlistId, 200);
-      const items: MusicTrack[] = results.map((r) => ({
-        title: r.title,
-        videoId: r.videoId,
-        playlistId: null,
-        query: r.title,
-        thumbnail: r.videoId
-          ? `https://i.ytimg.com/vi/${encodeURIComponent(r.videoId)}/mqdefault.jpg`
-          : null,
-      }));
+      const items: MusicTrack[] = results.map(trackFromVideo);
       playlistIdRef.current = playlistId;
       playlistItemsRef.current = items;
       setPlaylistItems(items);
@@ -975,17 +956,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
       for (const item of queueRef.current) {
         if (item.videoId) known.add(item.videoId);
       }
-      const fresh = results
-        .filter((r) => !known.has(r.videoId))
-        .map((r) => ({
-          title: r.title,
-          videoId: r.videoId,
-          playlistId: null,
-          query: r.title,
-          thumbnail: r.videoId
-            ? `https://i.ytimg.com/vi/${encodeURIComponent(r.videoId)}/mqdefault.jpg`
-            : null,
-        }));
+      const fresh = results.filter((r) => !known.has(r.videoId)).map(trackFromVideo);
       if (fresh.length > 0) {
         setQueue((prev) => [...prev, ...fresh]);
       } else {
@@ -1130,17 +1101,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
             if (trackRef.current?.videoId !== track.videoId) return;
             const filtered = results.filter((r) => r.videoId !== track.videoId);
             if (filtered.length > 0) {
-              setQueue(
-                filtered.map((r) => ({
-                  title: r.title,
-                  videoId: r.videoId,
-                  playlistId: null,
-                  query: r.title,
-                  thumbnail: r.videoId
-                    ? `https://i.ytimg.com/vi/${encodeURIComponent(r.videoId)}/mqdefault.jpg`
-                    : null,
-                }))
-              );
+              setQueue(filtered.map(trackFromVideo));
             }
           } catch {
             // ignore
@@ -1167,11 +1128,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
   const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = Math.max(0, Math.min(100, Number(e.target.value)));
     setVolume(val);
-    try {
-      localStorage.setItem("kai_music_volume", String(val));
-    } catch {
-      // Storage unavailable or full: the setting just is not remembered.
-    }
+    saveVolume(val);
     if (val === 0) {
       setMuted(true);
       onMutedChange?.(true);
@@ -1229,26 +1186,8 @@ export const MusicPanel: FC<MusicPanelProps> = ({
     };
   }, []);
 
-  const [dimPercent, setDimPercent] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem("kai_music_dim_percent");
-      if (saved) {
-        const parsed = parseInt(saved, 10);
-        if (Number.isFinite(parsed) && parsed >= 15 && parsed <= 100) return parsed;
-      }
-    } catch {
-      // Storage unavailable (private mode, blocked): fall back to the default below.
-    }
-    return 40;
-  });
-
-  const [isDimmed, setIsDimmed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("kai_music_dimmed") === "true";
-    } catch {
-      return false;
-    }
-  });
+  const [dimPercent, setDimPercent] = useState<number>(loadDimPercent);
+  const [isDimmed, setIsDimmed] = useState<boolean>(loadDimmed);
 
   // ——— Picture-in-picture (detached always-on-top window) ———
   // While it is open the window hosts the iframe and this panel stays the
@@ -1314,14 +1253,8 @@ export const MusicPanel: FC<MusicPanelProps> = ({
   useEffect(() => () => window.clearTimeout(handoffTimerRef.current), []);
 
   useEffect(() => {
-    let cancelled = false;
-    const unlisteners: Array<() => void> = [];
-    const keep = (p: Promise<() => void>) => {
-      void p.then((u) => {
-        if (cancelled) u();
-        else unlisteners.push(u);
-      });
-    };
+    const listeners = createListenerGroup();
+    const keep = (p: Promise<() => void>) => void listeners.add(p);
     keep(listenPip(PIP_EVENTS.closed, handlePipClosed));
     keep(
       listenPip(PIP_EVENTS.ready, () => {
@@ -1358,8 +1291,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
     // A window left over from before a reload has no panel to talk to.
     void closeMusicPip(false);
     return () => {
-      cancelled = true;
-      unlisteners.forEach((u) => u());
+      listeners.dispose();
       // The player was turned off in Settings: its mini window goes with it.
       if (pipActiveRef.current) void closeMusicPip(false);
     };
@@ -1492,78 +1424,34 @@ export const MusicPanel: FC<MusicPanelProps> = ({
     e.preventDefault();
   };
 
-  const [isExpanded, setIsExpanded] = useState(() => {
-    try {
-      return localStorage.getItem("kai_music_expanded") === "true";
-    } catch {
-      return false;
-    }
-  });
+  // Resize grips, expand / restore and the remembered size: see `useMusicPanelSize`.
+  const {
+    panelWidth,
+    panelHeight,
+    isExpanded,
+    large: isLargePanel,
+    activeResizeEdge,
+    onResizeStart,
+    toggleExpand: handleToggleExpand,
+  } = useMusicPanelSize();
 
-  const DEFAULT_PANEL_WIDTH = 360;
-  const DEFAULT_PANEL_HEIGHT = 540;
-  const MIN_PANEL_WIDTH = 300;
-  // Tall enough for the wrapped controls row (transport, then volume) at the minimum width.
-  const MIN_PANEL_HEIGHT = 360;
-  // The smallest height earlier versions let you save; a saved one below the new minimum is raised, not discarded.
-  const LEGACY_MIN_PANEL_HEIGHT = 320;
-
+  // The dim popover is open (its button and popover: `MusicDimControl`).
   const [showDimPopover, setShowDimPopover] = useState(false);
-  // Wraps the trigger button AND the popover: a press on the trigger must not
-  // count as an "outside" press, or mousedown closes the popover and the click
-  // that follows reopens it, so the button could never close its own popover.
-  const dimGroupRef = useRef<HTMLDivElement | null>(null);
-  // The popover is portalled to <body> so it stays fully opaque while the
-  // panel behind it previews the dim level live (a child can never be more
-  // opaque than its parent). It is placed under the trigger button.
-  const dimPopoverRef = useRef<HTMLDivElement | null>(null);
-  const [dimPopoverPos, setDimPopoverPos] = useState<{ left: number; top: number; arrow: number }>({
-    left: 0,
-    top: 0,
-    arrow: 109,
-  });
 
   const enableDim = (percent?: number) => {
     if (typeof percent === "number") {
-      const clamped = Math.max(15, Math.min(100, percent));
+      const clamped = clampDimPercent(percent);
       setDimPercent(clamped);
-      try {
-        localStorage.setItem("kai_music_dim_percent", String(clamped));
-      } catch {
-        // Storage unavailable or full: the setting just is not remembered.
-      }
+      saveDimPercent(clamped);
     }
     setIsDimmed(true);
-    try {
-      localStorage.setItem("kai_music_dimmed", "true");
-    } catch {
-      // Storage unavailable or full: the setting just is not remembered.
-    }
+    saveDimmed(true);
   };
 
   const disableDim = () => {
     setIsDimmed(false);
-    try {
-      localStorage.setItem("kai_music_dimmed", "false");
-    } catch {
-      // Storage unavailable or full: the setting just is not remembered.
-    }
+    saveDimmed(false);
   };
-
-  const handleDimPercentChange = (val: number) => {
-    enableDim(val);
-  };
-
-  useEffect(() => {
-    if (!showDimPopover) return;
-    const handleOutsideClick = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (dimGroupRef.current?.contains(target) || dimPopoverRef.current?.contains(target)) return;
-      setShowDimPopover(false);
-    };
-    window.addEventListener("mousedown", handleOutsideClick);
-    return () => window.removeEventListener("mousedown", handleOutsideClick);
-  }, [showDimPopover]);
 
   // Escape has ONE owner so a single press undoes exactly one layer, innermost
   // first: the dim popover, then the queue/search drawer, then the player. It
@@ -1614,164 +1502,6 @@ export const MusicPanel: FC<MusicPanelProps> = ({
     };
   }, [drawerOpen]);
 
-  const [panelWidth, setPanelWidth] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem("kai_music_panel_width");
-      if (saved) {
-        const parsed = parseInt(saved, 10);
-        if (Number.isFinite(parsed) && parsed >= MIN_PANEL_WIDTH) return parsed;
-      }
-    } catch {
-      // Storage unavailable (private mode, blocked): fall back to the default below.
-    }
-    return isExpanded ? 520 : DEFAULT_PANEL_WIDTH;
-  });
-
-  const [panelHeight, setPanelHeight] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem("kai_music_panel_height");
-      if (saved) {
-        const parsed = parseInt(saved, 10);
-        if (Number.isFinite(parsed) && parsed >= LEGACY_MIN_PANEL_HEIGHT) {
-          return Math.max(MIN_PANEL_HEIGHT, parsed);
-        }
-      }
-    } catch {
-      // Storage unavailable (private mode, blocked): fall back to the default below.
-    }
-    return DEFAULT_PANEL_HEIGHT;
-  });
-
-  // Keep the portalled popover under its button (the panel can be resized or
-  // the window changed while it is open).
-  useLayoutEffect(() => {
-    if (!showDimPopover) return;
-    const POPOVER_WIDTH = 236;
-    const place = () => {
-      const button = dimGroupRef.current?.getBoundingClientRect();
-      if (!button) return;
-      const center = button.left + button.width / 2;
-      const left = Math.max(8, Math.min(window.innerWidth - POPOVER_WIDTH - 8, center - 113));
-      setDimPopoverPos({ left, top: button.bottom + 8, arrow: center - left - 4.5 });
-    };
-    place();
-    window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }, [showDimPopover, panelWidth, panelHeight]);
-
-  const EXPANDED_PANEL_WIDTH = 520;
-  const EXPANDED_PANEL_HEIGHT = 680;
-
-  const handleToggleExpand = () => {
-    if (isExpanded || panelWidth >= 460) {
-      setPanelWidth(DEFAULT_PANEL_WIDTH);
-      setPanelHeight(DEFAULT_PANEL_HEIGHT);
-      setIsExpanded(false);
-      panelDimensionsRef.current = { width: DEFAULT_PANEL_WIDTH, height: DEFAULT_PANEL_HEIGHT };
-      try {
-        localStorage.setItem("kai_music_panel_width", String(DEFAULT_PANEL_WIDTH));
-        localStorage.setItem("kai_music_panel_height", String(DEFAULT_PANEL_HEIGHT));
-        localStorage.setItem("kai_music_expanded", "false");
-      } catch {
-        // Storage unavailable or full: the setting just is not remembered.
-      }
-    } else {
-      setPanelWidth(EXPANDED_PANEL_WIDTH);
-      setPanelHeight(EXPANDED_PANEL_HEIGHT);
-      setIsExpanded(true);
-      panelDimensionsRef.current = { width: EXPANDED_PANEL_WIDTH, height: EXPANDED_PANEL_HEIGHT };
-      try {
-        localStorage.setItem("kai_music_panel_width", String(EXPANDED_PANEL_WIDTH));
-        localStorage.setItem("kai_music_panel_height", String(EXPANDED_PANEL_HEIGHT));
-        localStorage.setItem("kai_music_expanded", "true");
-      } catch {
-        // Storage unavailable or full: the setting just is not remembered.
-      }
-    }
-  };
-
-  const [activeResizeEdge, setActiveResizeEdge] = useState<"left" | "top" | "corner" | null>(null);
-
-  const panelDimensionsRef = useRef({ width: panelWidth, height: panelHeight });
-  panelDimensionsRef.current = { width: panelWidth, height: panelHeight };
-
-  const resizingRef = useRef<{
-    edge: "left" | "top" | "corner";
-    startX: number;
-    startY: number;
-    startWidth: number;
-    startHeight: number;
-  } | null>(null);
-
-  const onResizeStart = (edge: "left" | "top" | "corner") => (e: React.PointerEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startWidth = panelDimensionsRef.current.width;
-    const startHeight = panelDimensionsRef.current.height;
-    const targetEl = e.currentTarget as HTMLElement | null;
-    resizingRef.current = { edge, startX, startY, startWidth, startHeight };
-    setActiveResizeEdge(edge);
-
-    if (targetEl && typeof targetEl.setPointerCapture === "function") {
-      try {
-        targetEl.setPointerCapture(e.pointerId);
-      } catch {
-        // Capture is a nicety: the drag still works through the window listeners.
-      }
-    }
-
-    const handleMove = (ev: PointerEvent) => {
-      const current = resizingRef.current;
-      if (!current) return;
-      ev.preventDefault();
-
-      if (current.edge === "left" || current.edge === "corner") {
-        const deltaX = current.startX - ev.clientX;
-        const maxW = Math.min(840, typeof window !== "undefined" ? window.innerWidth - 20 : 800);
-        const newWidth = Math.max(MIN_PANEL_WIDTH, Math.min(maxW, current.startWidth + deltaX));
-        setPanelWidth(newWidth);
-        setIsExpanded(newWidth >= 460);
-        panelDimensionsRef.current.width = newWidth;
-      }
-
-      if (current.edge === "top" || current.edge === "corner") {
-        const deltaY = current.startY - ev.clientY;
-        const maxH = Math.min(960, typeof window !== "undefined" ? window.innerHeight - 46 : 800);
-        const newHeight = Math.max(MIN_PANEL_HEIGHT, Math.min(maxH, current.startHeight + deltaY));
-        setPanelHeight(newHeight);
-        panelDimensionsRef.current.height = newHeight;
-      }
-    };
-
-    const handleUp = (ev: PointerEvent) => {
-      resizingRef.current = null;
-      setActiveResizeEdge(null);
-      if (targetEl && typeof targetEl.releasePointerCapture === "function") {
-        try {
-          targetEl.releasePointerCapture(ev.pointerId);
-        } catch {
-          // Nothing is held (already released, or never captured): nothing to undo.
-        }
-      }
-      window.removeEventListener("pointermove", handleMove);
-      window.removeEventListener("pointerup", handleUp);
-      window.removeEventListener("pointercancel", handleUp);
-      try {
-        localStorage.setItem("kai_music_panel_width", String(panelDimensionsRef.current.width));
-        localStorage.setItem("kai_music_panel_height", String(panelDimensionsRef.current.height));
-        localStorage.setItem("kai_music_expanded", String(panelDimensionsRef.current.width >= 460));
-      } catch {
-        // Storage unavailable or full: the setting just is not remembered.
-      }
-    };
-
-    window.addEventListener("pointermove", handleMove);
-    window.addEventListener("pointerup", handleUp);
-    window.addEventListener("pointercancel", handleUp);
-  };
-
   const [searching, setSearching] = useState(false);
 
   const handleFullCloseAndReset = () => {
@@ -1803,22 +1533,14 @@ export const MusicPanel: FC<MusicPanelProps> = ({
 
   const handleMinimize = () => {
     setIsPinned(false);
-    try {
-      localStorage.setItem("kai_music_pinned", "false");
-    } catch {
-      // Storage unavailable or full: the setting just is not remembered.
-    }
+    savePinned(false);
     onClose();
   };
 
   const togglePin = () => {
     setIsPinned((prev) => {
       const next = !prev;
-      try {
-        localStorage.setItem("kai_music_pinned", String(next));
-      } catch {
-        // Storage unavailable or full: the setting just is not remembered.
-      }
+      savePinned(next);
       return next;
     });
   };
@@ -1852,15 +1574,7 @@ export const MusicPanel: FC<MusicPanelProps> = ({
       const results = await searchYouTubeVideos(raw, 10);
       if (results.length > 0) {
         setNotice(null);
-        const items: MusicTrack[] = results.map((r) => ({
-          title: r.title,
-          videoId: r.videoId,
-          playlistId: null,
-          query: r.title,
-          thumbnail: r.videoId
-            ? `https://i.ytimg.com/vi/${encodeURIComponent(r.videoId)}/mqdefault.jpg`
-            : null,
-        }));
+        const items: MusicTrack[] = results.map(trackFromVideo);
         setSearchResults(items);
         setDrawerMode("search");
         setDrawerOpen(true);
@@ -1960,119 +1674,25 @@ export const MusicPanel: FC<MusicPanelProps> = ({
             <h3>YouTube Music</h3>
           </div>
           <div className="music-head-actions">
-            <div className="music-dim-group" ref={dimGroupRef}>
-              <button
-                type="button"
-                className={`btn btn-icon ${isDimmed ? "music-control-active" : ""}`}
-                onClick={() => {
-                  setShowDimPopover((prev) => !prev);
-                }}
-                title={`Dim opacity (${dimPercent}%)${isDimmed ? " — On" : " — Off"}`}
-                aria-label={`Dim player opacity (${dimPercent}%)`}
-                aria-pressed={isDimmed}
-              >
-                <Contrast size={13} />
-              </button>
-              {showDimPopover &&
-                createPortal(
-                  <div
-                    ref={dimPopoverRef}
-                    className="music-dim-popover"
-                    role="dialog"
-                    aria-label="Adjust dim opacity"
-                    style={
-                      {
-                        left: `${dimPopoverPos.left}px`,
-                        top: `${dimPopoverPos.top}px`,
-                        "--music-dim-arrow": `${dimPopoverPos.arrow}px`,
-                      } as React.CSSProperties
-                    }
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <div className="music-dim-header">
-                      <div className="music-dim-title">
-                        <Contrast size={13} aria-hidden="true" />
-                        <span>Dim Opacity</span>
-                      </div>
-                      <div
-                        className="music-dim-toggle-switch"
-                        role="group"
-                        aria-label="Toggle dim opacity"
-                      >
-                        <button
-                          type="button"
-                          className={`music-dim-toggle-btn ${!isDimmed ? "active" : ""}`}
-                          onClick={disableDim}
-                          aria-pressed={!isDimmed}
-                          aria-label="Turn off dimming"
-                        >
-                          Off
-                        </button>
-                        <button
-                          type="button"
-                          className={`music-dim-toggle-btn ${isDimmed ? "active active-on" : ""}`}
-                          onClick={() => enableDim()}
-                          aria-pressed={isDimmed}
-                          aria-label="Turn on dimming"
-                        >
-                          On
-                        </button>
-                      </div>
-                    </div>
-                    <div className="music-dim-body">
-                      <div className="music-dim-level-row">
-                        <span className="music-dim-level-label">Level</span>
-                        <span className="music-dim-val">{dimPercent}%</span>
-                      </div>
-                      <div className="music-dim-slider-row">
-                        <input
-                          type="range"
-                          min={15}
-                          max={100}
-                          step={5}
-                          value={dimPercent}
-                          onChange={(e) => handleDimPercentChange(Number(e.target.value))}
-                          className="music-dim-slider"
-                          aria-label="Dim opacity percentage slider"
-                        />
-                      </div>
-                      <div className="music-dim-range-labels" aria-hidden="true">
-                        <span>15%</span>
-                        <span>100%</span>
-                      </div>
-                      <div className="music-dim-presets">
-                        {[25, 40, 60, 80, 100].map((pct) => (
-                          <button
-                            key={pct}
-                            type="button"
-                            className={`music-dim-preset-chip ${dimPercent === pct && isDimmed ? "active" : ""}`}
-                            onClick={() => enableDim(pct)}
-                          >
-                            {pct}%
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>,
-                  document.body
-                )}
-            </div>
+            <MusicDimControl
+              open={showDimPopover}
+              onOpenChange={setShowDimPopover}
+              isDimmed={isDimmed}
+              dimPercent={dimPercent}
+              onEnable={enableDim}
+              onDisable={disableDim}
+              layoutKey={`${panelWidth}x${panelHeight}`}
+            />
             <button
               type="button"
-              className={`btn btn-icon ${isExpanded || panelWidth >= 460 ? "music-control-active" : ""}`}
+              className={`btn btn-icon ${isLargePanel ? "music-control-active" : ""}`}
               onClick={handleToggleExpand}
               title={
-                isExpanded || panelWidth >= 460
-                  ? "Restore compact size (360×540)"
-                  : "Expand player screen (520×680)"
+                isLargePanel ? "Restore compact size (360×540)" : "Expand player screen (520×680)"
               }
-              aria-label={
-                isExpanded || panelWidth >= 460
-                  ? "Reset player to default size"
-                  : "Expand player screen"
-              }
+              aria-label={isLargePanel ? "Reset player to default size" : "Expand player screen"}
             >
-              {isExpanded || panelWidth >= 460 ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              {isLargePanel ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
             {track && isTauriAvailable() && (
               <button
@@ -2387,45 +2007,16 @@ export const MusicPanel: FC<MusicPanelProps> = ({
 
           <div className="music-drawer-list music-track-list">
             {drawerMode === "search" ? (
-              searchResults.map((item, idx) => {
-                const isCurrent = Boolean(item.videoId && item.videoId === track?.videoId);
-                return (
-                  <button
-                    key={`${item.videoId || idx}-${idx}`}
-                    type="button"
-                    className={`music-track-item music-search-item${isCurrent ? " music-item-playing" : ""}`}
-                    onClick={() => playSearchResult(item, idx)}
-                    title={isCurrent ? "Restart this song" : `Play ${item.title}`}
-                  >
-                    <span className="music-item-index">{idx + 1}</span>
-                    {item.videoId ? (
-                      <img
-                        src={`https://i.ytimg.com/vi/${encodeURIComponent(item.videoId)}/mqdefault.jpg`}
-                        alt=""
-                        loading="lazy"
-                        className="music-item-thumb"
-                        onError={(e) => {
-                          e.currentTarget.style.display = "none";
-                        }}
-                      />
-                    ) : (
-                      <div className="music-item-thumb-placeholder" aria-hidden="true">
-                        <Play size={10} />
-                      </div>
-                    )}
-                    <span className="music-item-name">{item.title}</span>
-                    {isCurrent ? (
-                      <span className="music-eq" aria-label="Now playing">
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                    ) : (
-                      <Play size={10} className="music-item-play-ico" />
-                    )}
-                  </button>
-                );
-              })
+              searchResults.map((item, idx) => (
+                <MusicTrackRow
+                  key={`${item.videoId || idx}-${idx}`}
+                  item={item}
+                  index={idx}
+                  list="search"
+                  isCurrent={Boolean(item.videoId && item.videoId === track?.videoId)}
+                  onPlay={() => playSearchResult(item, idx)}
+                />
+              ))
             ) : drawerMode === "favorites" ? (
               favorites.length === 0 ? (
                 <div className="music-drawer-empty">
@@ -2435,64 +2026,17 @@ export const MusicPanel: FC<MusicPanelProps> = ({
                   </small>
                 </div>
               ) : (
-                favorites.map((item, idx) => {
-                  const isCurrent = Boolean(item.videoId && item.videoId === track?.videoId);
-                  return (
-                    <div
-                      key={`${item.videoId || item.playlistId}-${idx}`}
-                      role="button"
-                      tabIndex={0}
-                      className={`music-track-item music-queue-item music-favorite-item${isCurrent ? " music-item-playing" : ""}`}
-                      onClick={() => playFavorite(item, idx)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          playFavorite(item, idx);
-                        }
-                      }}
-                      title={isCurrent ? "Restart this song" : `Play ${item.title}`}
-                    >
-                      <span className="music-item-index">{idx + 1}</span>
-                      {item.videoId ? (
-                        <img
-                          src={`https://i.ytimg.com/vi/${encodeURIComponent(item.videoId)}/mqdefault.jpg`}
-                          alt=""
-                          loading="lazy"
-                          className="music-item-thumb"
-                          onError={(e) => {
-                            e.currentTarget.style.display = "none";
-                          }}
-                        />
-                      ) : (
-                        <div className="music-item-thumb-placeholder" aria-hidden="true">
-                          <Play size={10} />
-                        </div>
-                      )}
-                      <span className="music-item-name music-queue-name">{item.title}</span>
-                      {isCurrent ? (
-                        <span className="music-eq" aria-label="Now playing">
-                          <i />
-                          <i />
-                          <i />
-                        </span>
-                      ) : (
-                        <Play size={10} className="music-item-play-ico music-queue-play-ico" />
-                      )}
-                      <button
-                        type="button"
-                        className="music-fav-remove"
-                        title="Remove from favorites"
-                        aria-label={`Remove ${item.title} from favorites`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeFavorite(idx);
-                        }}
-                      >
-                        <Heart size={11} fill="currentColor" />
-                      </button>
-                    </div>
-                  );
-                })
+                favorites.map((item, idx) => (
+                  <MusicTrackRow
+                    key={`${item.videoId || item.playlistId}-${idx}`}
+                    item={item}
+                    index={idx}
+                    list="favorites"
+                    isCurrent={Boolean(item.videoId && item.videoId === track?.videoId)}
+                    onPlay={() => playFavorite(item, idx)}
+                    onRemove={() => removeFavorite(idx)}
+                  />
+                ))
               )
             ) : queue.length === 0 && !track ? (
               <div className="music-drawer-empty">
@@ -2512,26 +2056,8 @@ export const MusicPanel: FC<MusicPanelProps> = ({
                     title="Restart this song"
                     aria-label={`Now playing: ${track.title}`}
                   >
-                    <span className="music-eq" aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
-                    </span>
-                    {track.videoId ? (
-                      <img
-                        src={`https://i.ytimg.com/vi/${encodeURIComponent(track.videoId)}/mqdefault.jpg`}
-                        alt=""
-                        loading="lazy"
-                        className="music-item-thumb"
-                        onError={(e) => {
-                          e.currentTarget.style.display = "none";
-                        }}
-                      />
-                    ) : (
-                      <div className="music-item-thumb-placeholder" aria-hidden="true">
-                        <Pause size={10} />
-                      </div>
-                    )}
+                    <NowPlayingBars />
+                    <MusicThumb videoId={track.videoId} placeholder={<Pause size={10} />} />
                     <span className="music-item-name">{track.title}</span>
                     <span className="music-now-tag">Now</span>
                   </button>
@@ -2543,48 +2069,16 @@ export const MusicPanel: FC<MusicPanelProps> = ({
                     </div>
                   ) : playlistItems.length > 0 ? (
                     <>
-                      {playlistItems.slice(0, playlistVisible).map((item, idx) => {
-                        const isCurrent = Boolean(item.videoId && item.videoId === track?.videoId);
-                        return (
-                          <button
-                            key={`${item.videoId || idx}-${idx}`}
-                            type="button"
-                            className={`music-track-item music-queue-item${isCurrent ? " music-item-playing" : ""}`}
-                            onClick={() => playPlaylistItem(item)}
-                            title={isCurrent ? "Restart this song" : `Play ${item.title}`}
-                          >
-                            <span className="music-item-index">{idx + 1}</span>
-                            {item.videoId ? (
-                              <img
-                                src={`https://i.ytimg.com/vi/${encodeURIComponent(item.videoId)}/mqdefault.jpg`}
-                                alt=""
-                                loading="lazy"
-                                className="music-item-thumb"
-                                onError={(e) => {
-                                  e.currentTarget.style.display = "none";
-                                }}
-                              />
-                            ) : (
-                              <div className="music-item-thumb-placeholder" aria-hidden="true">
-                                <Play size={10} />
-                              </div>
-                            )}
-                            <span className="music-item-name music-queue-name">{item.title}</span>
-                            {isCurrent ? (
-                              <span className="music-eq" aria-label="Now playing">
-                                <i />
-                                <i />
-                                <i />
-                              </span>
-                            ) : (
-                              <Play
-                                size={10}
-                                className="music-item-play-ico music-queue-play-ico"
-                              />
-                            )}
-                          </button>
-                        );
-                      })}
+                      {playlistItems.slice(0, playlistVisible).map((item, idx) => (
+                        <MusicTrackRow
+                          key={`${item.videoId || idx}-${idx}`}
+                          item={item}
+                          index={idx}
+                          list="queue"
+                          isCurrent={Boolean(item.videoId && item.videoId === track?.videoId)}
+                          onPlay={() => playPlaylistItem(item)}
+                        />
+                      ))}
                       {playlistVisible < playlistItems.length && (
                         <button
                           type="button"
@@ -2606,45 +2100,16 @@ export const MusicPanel: FC<MusicPanelProps> = ({
                   )
                 ) : (
                   <>
-                    {queue.map((item, idx) => {
-                      const isCurrent = Boolean(item.videoId && item.videoId === track?.videoId);
-                      return (
-                        <button
-                          key={`${item.videoId || idx}-${idx}`}
-                          type="button"
-                          className={`music-track-item music-queue-item${isCurrent ? " music-item-playing" : ""}`}
-                          onClick={() => playQueueIndex(idx)}
-                          title={isCurrent ? "Restart this song" : `Play ${item.title}`}
-                        >
-                          <span className="music-item-index">{idx + 1}</span>
-                          {item.videoId ? (
-                            <img
-                              src={`https://i.ytimg.com/vi/${encodeURIComponent(item.videoId)}/mqdefault.jpg`}
-                              alt=""
-                              loading="lazy"
-                              className="music-item-thumb"
-                              onError={(e) => {
-                                e.currentTarget.style.display = "none";
-                              }}
-                            />
-                          ) : (
-                            <div className="music-item-thumb-placeholder" aria-hidden="true">
-                              <Play size={10} />
-                            </div>
-                          )}
-                          <span className="music-item-name music-queue-name">{item.title}</span>
-                          {isCurrent ? (
-                            <span className="music-eq" aria-label="Now playing">
-                              <i />
-                              <i />
-                              <i />
-                            </span>
-                          ) : (
-                            <Play size={10} className="music-item-play-ico music-queue-play-ico" />
-                          )}
-                        </button>
-                      );
-                    })}
+                    {queue.map((item, idx) => (
+                      <MusicTrackRow
+                        key={`${item.videoId || idx}-${idx}`}
+                        item={item}
+                        index={idx}
+                        list="queue"
+                        isCurrent={Boolean(item.videoId && item.videoId === track?.videoId)}
+                        onPlay={() => playQueueIndex(idx)}
+                      />
+                    ))}
                     {queue.length > 0 && !track?.playlistId && (
                       <button
                         type="button"

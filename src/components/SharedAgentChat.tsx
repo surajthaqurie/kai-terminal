@@ -18,6 +18,7 @@ import type {
   SharedAgentId,
 } from "../core/sharedAgent/types";
 import { onSharedAgentEvent, sendChat, stopChat } from "../services/sharedAgentService";
+import { createListenerGroup } from "../services/listenerGroup";
 import type { ChatMsg, ChatSnapshot } from "../services/sharedChatWindow";
 import { agentChoices, describeRoute, hostStatusPill } from "./sharedAgentViewModel";
 
@@ -250,16 +251,9 @@ export const SharedAgentChat: FC<ChatProps> = ({
   const eventHandler = useRef(onServiceEvent);
   eventHandler.current = onServiceEvent;
   useEffect(() => {
-    let off = () => {};
-    let cancelled = false;
-    void onSharedAgentEvent((e) => eventHandler.current(e)).then((unlisten) => {
-      if (cancelled) unlisten();
-      else off = unlisten;
-    });
-    return () => {
-      cancelled = true;
-      off();
-    };
+    const listeners = createListenerGroup();
+    void listeners.add(onSharedAgentEvent((e) => eventHandler.current(e)));
+    return listeners.dispose;
   }, []);
 
   // ---- actions --------------------------------------------------------------

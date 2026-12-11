@@ -21,6 +21,22 @@ export interface MusicTrack {
   thumbnail?: string | null;
 }
 
+/** YouTube's medium thumbnail for a video; null without one. */
+export function videoThumbnail(videoId: string | null | undefined): string | null {
+  return videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg` : null;
+}
+
+/** A search, suggestion or playlist result as a playable track. */
+export function trackFromVideo(result: { videoId: string; title: string }): MusicTrack {
+  return {
+    title: result.title,
+    videoId: result.videoId,
+    playlistId: null,
+    query: result.title,
+    thumbnail: videoThumbnail(result.videoId),
+  };
+}
+
 /** Key of the queue older versions persisted; removed on first run. */
 const LEGACY_QUEUE_KEY = "kai_music_queue_v1";
 
@@ -81,7 +97,7 @@ function getRandomPreset(): MusicTrack {
     videoId: item.videoId,
     playlistId: null,
     query: item.videoId,
-    thumbnail: `https://i.ytimg.com/vi/${encodeURIComponent(item.videoId)}/mqdefault.jpg`,
+    thumbnail: videoThumbnail(item.videoId),
   };
 }
 
@@ -106,9 +122,7 @@ export function resolveInputToTrack(input: string): MusicTrack | null {
       videoId,
       playlistId,
       query: raw,
-      thumbnail: videoId
-        ? `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg`
-        : null,
+      thumbnail: videoThumbnail(videoId),
     };
   }
   if (isYouTubeUrl(raw)) return null; // unparseable link

@@ -93,3 +93,57 @@ export function serializeLatest<A extends unknown[]>(
     run(args);
   };
 }
+
+/** Font loading events a pane listens to (the document's `FontFaceSet` in the app). */
+export interface FontLoadEvents {
+  ready?: Promise<unknown>;
+  addEventListener?(type: "loadingdone", listener: () => void): void;
+  removeEventListener?(type: "loadingdone", listener: () => void): void;
+}
+
+/** How long a pane waits after its container starts changing size before it re-fits. */
+export const RESIZE_SETTLE_MS = 150;
+
+/**
+ * Watches what changes a pane's grid without React knowing: its container's size (a split drag,
+ * the window resized) and web fonts finishing their load. Returns the function that stops it.
+ *
+ * - Size: at most one `resized` call per {@link RESIZE_SETTLE_MS}, after the first change of a
+ *   burst (drag-resize sends one IPC resize, not one per frame).
+ * - Fonts: bundled or installed fonts can land after the first fit, which measured fallback-font
+ *   cells. The container keeps its size, so the observer stays silent and the grid (and PTY)
+ *   would keep the wrong cols/rows until the next resize: `fontsLoaded` re-measures.
+ *
+ * Neither callback runs after the returned stop function was called.
+ */
+export function watchPaneLayout(
+  container: Element,
+  callbacks: { resized: () => void; fontsLoaded: () => void },
+  fonts: FontLoadEvents | undefined = typeof document !== "undefined" ? document.fonts : undefined,
+  settleMs = RESIZE_SETTLE_MS
+): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const observer = new ResizeObserver(() => {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (!stopped) callbacks.resized();
+    }, settleMs);
+  });
+  observer.observe(container);
+
+  const onFonts = () => {
+    if (!stopped) callbacks.fontsLoaded();
+  };
+  void fonts?.ready?.then(onFonts);
+  fonts?.addEventListener?.("loadingdone", onFonts);
+
+  return () => {
+    stopped = true;
+    observer.disconnect();
+    if (timer) clearTimeout(timer);
+    timer = null;
+    fonts?.removeEventListener?.("loadingdone", onFonts);
+  };
+}

@@ -241,6 +241,21 @@ pub struct PtySessionHandle {
     pub reaped: Arc<std::sync::atomic::AtomicBool>,
 }
 
+impl PtySessionHandle {
+    /// The session's metadata as the frontend sees it (the cwd as last stored; callers refresh it).
+    fn info(&self) -> PtySessionInfo {
+        PtySessionInfo {
+            id: self.id.clone(),
+            pid: self.pid,
+            shell_path: self.shell_path.clone(),
+            cwd: self.cwd.clone(),
+            cols: self.cols,
+            rows: self.rows,
+            status: self.status.clone(),
+        }
+    }
+}
+
 /// What is needed to finish off a shell that did not leave when asked (Unix).
 pub struct Straggler {
     #[cfg(unix)]
@@ -1591,18 +1606,7 @@ impl PtyManager {
             let mut sessions = self.sessions.lock().ok()?;
             let session = sessions.get_mut(id)?;
             let due_pid = take_cwd_probe_slot(session);
-            (
-                PtySessionInfo {
-                    id: session.id.clone(),
-                    pid: session.pid,
-                    shell_path: session.shell_path.clone(),
-                    cwd: session.cwd.clone(),
-                    cols: session.cols,
-                    rows: session.rows,
-                    status: session.status.clone(),
-                },
-                due_pid,
-            )
+            (session.info(), due_pid)
         };
         info.cwd = self.resolve_and_store_cwd(id, due_pid, info.cwd.clone());
         Some(info)
@@ -1615,18 +1619,7 @@ impl PtyManager {
                 .values_mut()
                 .map(|s| {
                     let due_pid = take_cwd_probe_slot(s);
-                    (
-                        PtySessionInfo {
-                            id: s.id.clone(),
-                            pid: s.pid,
-                            shell_path: s.shell_path.clone(),
-                            cwd: s.cwd.clone(),
-                            cols: s.cols,
-                            rows: s.rows,
-                            status: s.status.clone(),
-                        },
-                        due_pid,
-                    )
+                    (s.info(), due_pid)
                 })
                 .collect(),
             Err(_) => return Vec::new(),
