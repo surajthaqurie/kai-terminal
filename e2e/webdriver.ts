@@ -212,6 +212,40 @@ export async function waitFor<T>(
  * Ends every running copy of the app under test, matched by its full executable path, so a Kai
  * the developer is running (another binary) is never touched. Synchronous and best effort.
  */
+/** Ids of every live terminal session of the app (all windows). */
+export async function sessionIds(s: Session): Promise<string[]> {
+  const list = await s.execute<Array<{ id: string }>>(
+    "return window.__TAURI_INTERNALS__.invoke('list_sessions');"
+  );
+  return list.map((x) => x.id);
+}
+
+/**
+ * Ends the shell the app started with, as a quit would, so the next page load is a clean
+ * start. Since REL2-04 a reload keeps a window's shells and rebuilds its tabs around them; a
+ * setup reload while the first shell is still starting (its id not yet known to its pane)
+ * would add a "Recovered" tab and every test would start from two (Phase 3 report, P3-N1).
+ * Waits for the backend to have the session (the frontend's spawn has registered it), ends it,
+ * and waits until none is left.
+ */
+export async function endStartupShell(s: Session): Promise<void> {
+  const ids = await waitFor(
+    "the first shell's session",
+    async () => {
+      const found = await sessionIds(s);
+      return found.length > 0 ? found : null;
+    },
+    60_000
+  );
+  for (const id of ids) {
+    await s.execute(
+      "return window.__TAURI_INTERNALS__.invoke('close_pty', { id: arguments[0] });",
+      id
+    );
+  }
+  await waitFor("the first shell to end", async () => (await sessionIds(s)).length === 0);
+}
+
 export function killApp(application: string): void {
   const target = resolve(application);
   if (process.platform === "win32") {

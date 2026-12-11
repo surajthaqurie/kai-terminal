@@ -3,12 +3,15 @@
  *
  * ISOLATED TOOLING: this file lives under scripts/bench and is never
  * imported by application code. It measures the nine workloads listed in
- * the Step 9 brief and prints before/after tables. Run with:
+ * the Step 9 brief and prints before/after tables. Perf tier (CI2-07,
+ * CI2-12): it asserts nothing and took ~17 s of every unit run, so it runs
+ * only when asked for and is reported as skipped otherwise. Run with:
  *
- *   npx vitest run scripts/bench/step9.perf.test.ts
- *   KAI_PERF_FULL=1 npx vitest run scripts/bench/step9.perf.test.ts
+ *   npm run bench:perf
+ *   KAI_PERF_FULL=1 npm run bench:perf
  */
 import { describe, it, beforeEach, afterEach } from "vitest";
+import { PERF_TAG, PERF_TIER } from "../../src/__tests__/helpers/testTiers";
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -48,7 +51,7 @@ async function timeAsync<T>(fn: () => Promise<T>): Promise<{ result: T; ms: numb
   return { result, ms: performance.now() - t0 };
 }
 
-describe("Step 9 performance matrix", () => {
+describe.runIf(PERF_TIER)(`${PERF_TAG} Step 9 performance matrix`, () => {
   let tmpDir: string;
   let savedKaiHome: string | undefined;
   const rows: Array<Record<string, string | number>> = [];

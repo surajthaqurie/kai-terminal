@@ -50,7 +50,14 @@ Settings → Secrets and variables → Actions → **Secrets**. A tag release ne
 | `APPLE_TEAM_ID` | build (macOS) | The 10-character team ID (must match the one in `APPLE_SIGNING_IDENTITY`) |
 | `UPDATE_SIGNING_KEY` | publish | The updater's Ed25519 private key, PKCS#8 PEM (section 1.3) |
 
-The workflow passes each secret only to the step that uses it. `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_KEY_PASSWORD` are **no longer used**: Kai does not use Tauri's updater plugin, so those secrets can be deleted.
+The workflow passes each secret only to the step that uses it. `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_KEY_PASSWORD` are **no longer used**: Kai does not use Tauri's updater plugin, so those secrets can be deleted (`workflowPolicy.test.ts` fails if a `TAURI_*` variable comes back into a workflow).
+
+Not needed for a release, but for the weekly bundled-Node pull request (section 1.5):
+
+| Name | Kind | Contents |
+| :--- | :--- | :--- |
+| `KAI_BOT_CLIENT_ID` | **variable** | Client ID of the GitHub App that opens the pull request (public, so a variable) |
+| `KAI_BOT_PRIVATE_KEY` | secret | A private key (`.pem`) generated for that App |
 
 To check what is configured without revealing anything: run the workflow by hand with `require_signing` ticked. The `preflight` job's summary lists every category as complete, missing or partial.
 
@@ -86,6 +93,17 @@ The in-app updater installs an update only when all of these hold (see `SECURITY
 
 The `publish` job creates `SHA256SUMS` and `SHA256SUMS.sig` (`scripts/sign-release-checksums.sh`), then checks them independently with OpenSSL (`scripts/release/verify-release-signing.sh`: signature against the compiled-in key, every uploaded installer listed once with a matching hash and the release version). A missing key, a key that does not match the app, or any mismatch fails the job before anything is uploaded.
 
+Before that, the `updater-interop` job (Phase 3, CI2-06; `publish` needs it) signs a stand-in file with the same secret through the same script and runs the **app's own verifier** on the result (`src-tauri/tests/update_verify.rs`, `verifies_the_openssl_signed_release_files`, with the compiled-in key): OpenSSL's signature, the script's file format and the ring code the app ships must agree, or nothing is published. ci.yml runs the same test on every push with a throwaway key. To run it locally on Linux (or WSL; Git Bash's `sha256sum` writes `*name` lines the app rejects):
+
+```bash
+openssl genpkey -algorithm ED25519 -out /tmp/k.pem
+openssl pkey -in /tmp/k.pem -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n' > /tmp/k.hex
+mkdir -p /tmp/a && echo stand-in > /tmp/a/kai_0.0.0_amd64.deb
+UPDATE_SIGNING_KEY="$(cat /tmp/k.pem)" bash scripts/sign-release-checksums.sh /tmp/a /tmp/signed /tmp/k.hex
+KAI_TEST_SIGNED_RELEASE_DIR=/tmp/signed KAI_TEST_SIGNED_RELEASE_PUBLIC_KEY_FILE=/tmp/k.hex \
+  cargo test --locked --features gui-test --manifest-path src-tauri/Cargo.toml --test update_verify -- --ignored --exact verifies_the_openssl_signed_release_files
+```
+
 - **Secret format, exactly:** the file `openssl genpkey -algorithm ED25519` writes: `-----BEGIN PRIVATE KEY-----`, one base64 line, `-----END PRIVATE KEY-----`. Refused, with a specific message and never echoing the key: a passphrase-protected key (store `openssl pkey -in key.pem -out plain.pem`), an OpenSSH key, a public key or raw seed, a PEM pasted as one line. Windows line endings are fine.
 - **Setting it:** `gh secret set UPDATE_SIGNING_KEY < update-signing-key.pem`. First check the pair matches the app: `openssl pkey -in update-signing-key.pem -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n'` must print exactly the contents of `src-tauri/update-public-key.hex`. Then remove the local copy (keep an offline backup, see below).
 - **Current state (checked 2026-12-10):** v0.2.3 has no `SHA256SUMS`/`SHA256SUMS.sig`, so the secret was not set for it. Its `kai.exe` **does embed** public key `b4bc14a7…79b9` (the current `update-public-key.hex`), so every installed v0.2.3 trusts that key. This replaces the earlier note that v0.2.3 predated update verification.
@@ -110,11 +128,15 @@ The `publish` job creates `SHA256SUMS` and `SHA256SUMS.sig` (`scripts/sign-relea
 - Check after release: `kai integration azure` and `kai integration teams` open the Microsoft sign-in page with no "not set up" message.
 
 ### 1.5 Bundled Node.js runtime
-- The installers carry their own Node.js for the bundled `kai` CLI. The version is the single line in `scripts/bundled-node-version.txt` (currently the Node 24 LTS line, the one CI runs the tests on). `scripts/fetch-node.mjs` downloads it during the release build and refuses it unless its SHA-256 matches nodejs.org's `SHASUMS256.txt`; `KAI_NODE_VERSION` overrides the pin for a local experiment.
+- The installers carry their own Node.js for the bundled `kai` CLI. The version is the single line in `scripts/bundled-node-version.txt` (currently the Node 24 LTS line, the one CI runs the tests on). `scripts/fetch-node.mjs` downloads it during the release build and refuses it unless (1) `SHASUMS256.txt` carries a valid OpenPGP signature (`SHASUMS256.txt.sig`) by a Node.js releaser whose key is **committed** in `scripts/node-release-keys/` and whose primary fingerprint is pinned in `trusted-fingerprints.txt` there (CI2-08, `scripts/verify-node-signature.mjs`), and (2) the archive's SHA-256 matches that signed file. It needs `gpg` (preinstalled on the Linux and macOS runners; Git for Windows ships one) and fails closed: there is no switch to skip it. `KAI_NODE_VERSION` overrides the pin for a local experiment (still verified).
+- **When Node gets a new releaser** their signature fails with `signed by a key that is not trusted here (<KEYID>): NO_PUBKEY` until their key is added: follow `scripts/node-release-keys/README.md` (confirm the fingerprint in the Node.js README *and* in nodejs/release-keys, commit the key file and the fingerprint line, review it as a security change). When the pin moves, also refresh the test fixture `src/__tests__/fixtures/node-release/v<version>-SHASUMS256.txt(.sig)` (`nodeSignature.test.ts` tells you).
 - CI, the release build and `Dockerfile.test` compile with one exact Rust version, the single line in `scripts/rust-toolchain-version.txt`. Local builds use whatever toolchain you have (there is deliberately no `rust-toolchain.toml`: on Windows rustup would install the MSVC variant for it, which breaks GNU-toolchain machines). To move to a newer Rust, change that file, every `toolchain:` line under `dtolnay/rust-toolchain` in `.github/workflows/*.yml` and `--default-toolchain` in `Dockerfile.test`; `workflowPinning.test.ts` fails until all of them agree. Run `npm run prepush` on the new version before merging, since a new compiler can bring new clippy warnings.
 - Every release carries two software bills of materials (CycloneDX JSON), generated by the release gate job: `kai_<version>_sbom-npm.cdx.json` (`scripts/generate-sbom.mjs`: the JavaScript packages of the app and the CLI, including devDependencies the CLI build bundles through `noExternal` in `vite.cli.config.ts`, plus the bundled Node.js runtime) and `kai_<version>_sbom-rust.cdx.json` (`cargo cyclonedx`: the crates of the desktop binary). `node scripts/generate-sbom.mjs <dir>` writes the npm one locally.
 - The publish job has GitHub sign build provenance for every installer and SBOM (`actions/attest-build-provenance`), after the files are renamed and version-checked. Check a download with `gh attestation verify <file> --repo surajthaqurie/kai-terminal`. This needs the repository to stay public (private repositories need GitHub Enterprise Cloud for attestations); `releaseProvenance.test.ts` fails if the attested and uploaded file lists drift apart.
-- `.github/workflows/bundled-node.yml` runs weekly (and on demand): when nodejs.org lists a newer LTS release of the same major line it downloads and checks it, then opens a pull request that changes the file. Merging the PR is what ships it. Enable **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** once for this to work.
+- `.github/workflows/bundled-node.yml` runs weekly (and on demand): when nodejs.org lists a newer LTS release of the same major line it downloads it and verifies signature and checksum, then opens a pull request that changes the file. Merging the PR is what ships it.
+  - **The pull request is opened by a GitHub App, not `GITHUB_TOKEN`** (CI2-08): GitHub starts no workflow for a PR that `GITHUB_TOKEN` opened, so such a PR never got CI. The workflow's own token is read-only; a short-lived installation token (`actions/create-github-app-token`, revoked when the job ends) pushes the branch and opens the PR, and CI runs on it like any other.
+  - **One-time setup (maintainer):** create a GitHub App (Settings → Developer settings → GitHub Apps → New; no webhook) with repository permissions **Contents: Read and write** and **Pull requests: Read and write** and nothing else; install it on this repository only; generate a private key. Then set the repository **variable** `KAI_BOT_CLIENT_ID` (the App's Client ID) and the **secret** `KAI_BOT_PRIVATE_KEY` (the whole `.pem`). Without them the run fails at "Check the bot is configured" when there is a new version, with a message saying what to set. A fine-grained personal access token would also work technically but is tied to a person; the App is the supported setup. The "Allow GitHub Actions to create and approve pull requests" setting is no longer needed.
+  - The App's push does not start this workflow again (it runs only on its schedule or by hand), and a branch that already exists for a version is left alone.
 - To move to another major line (for example 24 to 26), edit the file by hand after running the test suite on that Node, then release.
 
 ### 1.6 Repository settings (maintainer only)
@@ -124,7 +146,8 @@ The workflow enforces what it can; these settings close the rest and cannot be s
 - **Immutable releases** (Settings → General → Releases): a published release's assets and tag can no longer be changed. The `publish` job already refuses to touch a published release; v0.2.3 was re-uploaded five times from different commits before this.
 - **Tag protection / rulesets** for `v*`: only maintainers may create release tags; tags cannot be moved or deleted.
 - **Branch protection** on the default branch (required reviews and CI). The release gate refuses a tag whose commit is not on the default branch.
-- **Actions → General → Workflow permissions: "Read repository contents"**. The release workflow declares its own permissions (read-only, with write only in `publish`), but a read-only default protects every other workflow.
+- **Actions → General → Workflow permissions: "Read repository contents"**. Every workflow declares its own permissions (read-only, with write only in `release.yml`'s `publish`; `workflowPolicy.test.ts` enforces it), but a read-only default protects any workflow added later.
+- **Required status checks** for the default branch: the ci.yml jobs, including both `End-to-end UI` legs (Linux and Windows are blocking since Phase 3), `Dependency Security Audit` (cargo-audit, cargo-deny, npm audit), `ESLint` (also the IPC contract and the scripts' format check) and `Website build`. A job name change needs the rule updated.
 - Optionally move the signing secrets into a protected **environment** with required reviewers and restrict it to `v*` tags; then add `environment: release` to the `build` and `publish` jobs.
 
 ---

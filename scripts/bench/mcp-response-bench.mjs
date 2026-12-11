@@ -223,7 +223,7 @@ async function measuredCall(session, kaiHome, name, args) {
 }
 
 const slim = (c) => {
-  const { parsed, ...rest } = c;
+  const { parsed: _parsed, ...rest } = c;
   return rest;
 };
 

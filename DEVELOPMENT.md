@@ -106,7 +106,11 @@ kai-terminal/
 
 ## 4. Quality Checks & Verification Commands
 
-All pull requests and code modifications must pass the following verification checks:
+All pull requests and code modifications must pass the following verification checks. The full
+guide, including the perf tier, environment-gated tests (`KAI_TEST_REQUIRE`, `--ignored`), the
+IPC contract and the end-to-end suite, is **`docs/TESTING.md`**; how to contribute is
+`CONTRIBUTING.md`; dependency checks (`cargo deny`, `cargo audit`) are in
+`docs/DEPENDENCY_SECURITY.md`.
 
 ### TypeScript & CLI Verification
 

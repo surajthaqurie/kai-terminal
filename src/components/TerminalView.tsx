@@ -65,8 +65,11 @@ import {
   readPasteContent,
 } from "../services/clipboardService";
 import { guardLinkClicks, isOpenLinkClick, openTerminalLink } from "../services/terminalLinks";
-import { CODE_MODE_OSC, parseCodeModeSignal } from "../core/codeModeSignal";
-import { TEAMS_OSC, parseTeamsSignal } from "../core/teamsSignal";
+import {
+  registerFolderReportHandlers,
+  registerKaiSignalHandlers,
+} from "../services/terminalOscHandlers";
+import { subscribePtyStreams } from "../services/ptyStreamSubscription";
 import { createPaneCwdTracker, type PaneCwdTracker } from "../services/paneCwdTracker";
 import { noteTerminalInput } from "../services/userActivity";
 import { TERMINAL_MODE_RESET_SEQ, scanAgentFinishedTail } from "../services/terminalModes";
@@ -816,23 +819,13 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // pictures people send. Guarded: if the add-on cannot start here, the
       // terminal works exactly as before and the chat falls back to links.
       // Fetched after the pane is up (see `xtermLazyAddons`): the terminal paints without it.
-      // Kai's own OSC 1337 signals, carried on this pane's output stream:
-      // - Code Mode: the `kai <agent>` CLI announces start/end on its stdout.
-      // - `kai teams` reports its unread count, for the tab badge.
-      // Each handler returns true only for its own payload, so anything else
-      // (an iTerm2 `File=` image) falls through to the next handler.
-      const registerKaiSignals = () => {
-        term.parser.registerOscHandler(CODE_MODE_OSC, (data) => {
-          const signal = parseCodeModeSignal(data);
-          if (signal) onCodeModeChangeRef.current?.(signal.active ? signal.path : null);
-          return signal !== null;
+      // Kai's own OSC 1337 signals (Code Mode, `kai teams` unread count): see
+      // `registerKaiSignalHandlers`.
+      const registerKaiSignals = () =>
+        registerKaiSignalHandlers(term.parser, {
+          codeMode: (path) => onCodeModeChangeRef.current?.(path),
+          teamsUnread: (count) => onTeamsUnreadChangeRef.current?.(count),
         });
-        term.parser.registerOscHandler(TEAMS_OSC, (data) => {
-          const count = parseTeamsSignal(data);
-          if (count !== null) onTeamsUnreadChangeRef.current?.(count);
-          return count !== null;
-        });
-      };
       const addonEpoch = lazyAddonEpochRef.current;
       void loadImageAddon()
         .then((ImageAddon) => {
@@ -912,22 +905,10 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
 
       // OSC 7 (bash, zsh, fish) and OSC 9;9 (Windows Terminal) folder reports:
       try {
-        // The shell reporting its folder (OSC 7 / OSC 9;9) is only a SIGNAL here: the folder
-        // itself is read from the backend, which has checked it (the host in an OSC 7 URL is
-        // this machine, and the folder exists). Anything that can print to the terminal can
-        // write these sequences (a `cat`ed file, a remote `ssh` shell), and taking their path
-        // at face value would let it choose the folder the git panel and new tabs use (SEC-12).
-        // The backend report also reaches us as a `pty-cwd` event when it changes.
-        term.parser.registerOscHandler(7, () => {
-          cwdTracker.check();
-          return false;
-        });
-
-        // OSC 9;9 (Windows Terminal / ConEmu convention): same treatment as OSC 7.
-        term.parser.registerOscHandler(9, (data) => {
-          if (data.startsWith("9;")) cwdTracker.check();
-          return false;
-        });
+        // Only a SIGNAL to read the folder from the backend, which has checked it (SEC-12): see
+        // `registerFolderReportHandlers`. The backend report also reaches us as a `pty-cwd`
+        // event when it changes.
+        registerFolderReportHandlers(term.parser, () => cwdTracker.check());
 
         registerKaiSignals();
       } catch {
@@ -1013,30 +994,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // 4. Output streaming (batched per animation frame to avoid UI freeze
       // on high-volume output) & process exit event listeners. Filtering uses
       // the backend PTY id so concurrent tabs stay isolated.
-      let unlistenOutput: (() => void) | undefined;
-      let unlistenExit: (() => void) | undefined;
-      let unlistenCwd: (() => void) | undefined;
-      // Set on cleanup BEFORE the async listener promises below resolve:
-      // without this, unmounting a pane quickly leaks all three global
-      // Tauri listeners (cleanup sees `undefined` and never unlistens),
-      // so tab churn grows memory and duplicates output handling.
-      let listenersCancelled = false;
-      const trackUnlisten = (
-        promise: Promise<() => void>,
-        assign: (unlisten: () => void) => void
-      ) => {
-        return promise.then((unlisten) => {
-          if (listenersCancelled) {
-            try {
-              unlisten();
-            } catch {
-              // Already removed; safe to ignore.
-            }
-          } else {
-            assign(unlisten);
-          }
-        });
-      };
+      // (The listeners themselves are created below, by `subscribePtyStreams`.)
       // Buffering, per-frame chunked writes to xterm and flow-control acknowledgements
       // (only once xterm has parsed the bytes): see `terminalOutputPipeline`.
       const output = createTerminalOutputPipeline({
@@ -1115,54 +1073,33 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         }
       };
 
-      const listenerPromises: Promise<unknown>[] = [];
-      listenerPromises.push(
-        trackUnlisten(
-          ptyService.onPtyOutput((payload) => {
-            if (payload.id === backendPtyIdRef.current) handleOutput(payload);
-            else if (spawningRef.current) {
-              earlyEventsRef.current?.hold({ kind: "output", id: payload.id, data: payload.data });
-            }
-          }),
-          (unlisten) => {
-            unlistenOutput = unlisten;
+      // The three global listeners. Disposed on cleanup even if that comes before they exist.
+      const ptyStreams = subscribePtyStreams(ptyService, {
+        output: (payload) => {
+          if (payload.id === backendPtyIdRef.current) handleOutput(payload);
+          else if (spawningRef.current) {
+            earlyEventsRef.current?.hold({ kind: "output", id: payload.id, data: payload.data });
           }
-        )
-      );
-
-      listenerPromises.push(
-        trackUnlisten(
-          ptyService.onPtyExit((payload) => {
-            if (payload.id === backendPtyIdRef.current) handleExit(payload);
-            else if (spawningRef.current) {
-              earlyEventsRef.current?.hold({
-                kind: "exit",
-                id: payload.id,
-                exit_code: payload.exit_code,
-              });
-            }
-          }),
-          (unlisten) => {
-            unlistenExit = unlisten;
+        },
+        exit: (payload) => {
+          if (payload.id === backendPtyIdRef.current) handleExit(payload);
+          else if (spawningRef.current) {
+            earlyEventsRef.current?.hold({
+              kind: "exit",
+              id: payload.id,
+              exit_code: payload.exit_code,
+            });
           }
-        )
-      );
-
-      listenerPromises.push(
-        trackUnlisten(
-          ptyService.onPtyCwd((payload) => {
-            if (payload.id === backendPtyIdRef.current && payload.cwd) {
-              cwdTracker.report(payload.cwd);
-            }
-          }),
-          (unlisten) => {
-            unlistenCwd = unlisten;
+        },
+        cwd: (payload) => {
+          if (payload.id === backendPtyIdRef.current && payload.cwd) {
+            cwdTracker.report(payload.cwd);
           }
-        )
-      );
+        },
+      });
       // Resolves once every Tauri-side listener exists. A shell must not start before that:
       // its first prompt would be emitted to nobody (REL-09).
-      listenersReadyRef.current = Promise.all(listenerPromises);
+      listenersReadyRef.current = ptyStreams.ready;
 
       // 5. Container resize handling (debounced 150 ms so drag-resize and
       // rapid layout changes send at most one IPC resize each).
@@ -1269,7 +1206,6 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
       // id (not the tab id) so no orphan child process survives.
       return () => {
         initSeqRef.current += 1;
-        listenersCancelled = true;
         flushPendingRef.current = () => {};
         if (initialTimer) clearTimeout(initialTimer);
         if (serializerPreloadRef.current) {
@@ -1286,9 +1222,7 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
         fontsDisposed = true;
         fontSet?.removeEventListener?.("loadingdone", refitAfterFonts);
         if (resizeTimer) clearTimeout(resizeTimer);
-        if (unlistenOutput) unlistenOutput();
-        if (unlistenExit) unlistenExit();
-        if (unlistenCwd) unlistenCwd();
+        ptyStreams.dispose();
         // A pane closed while it was still attaching to a moved shell ends it too.
         const backendId = backendPtyIdRef.current ?? pendingAdoptIdRef.current;
         backendPtyIdRef.current = null;

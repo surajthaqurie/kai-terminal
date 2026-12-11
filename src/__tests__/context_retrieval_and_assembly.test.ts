@@ -13,6 +13,7 @@ import {
   type TokenizerFunction,
 } from "../core/tokenCounter";
 import { runBenchmarks, REPRESENTATIVE_BENCHMARK_TASKS } from "../core/benchmarks";
+import { perfTest, recordPerf } from "./helpers/testTiers";
 
 describe("Context Retrieval and Prompt Assembly Hardening", () => {
   let tmpDir: string;
@@ -420,19 +421,21 @@ describe("Context Retrieval and Prompt Assembly Hardening", () => {
   });
 
   describe("8. Representative Tasks Context Quality Benchmarks", () => {
+    const BENCHMARK_PROJECT = {
+      "src/pty.ts":
+        "export class PtyManager { create() { return true; } } export function resize_pty(cols: number, rows: number) { return [cols, rows]; }",
+      "src/ptyService.ts":
+        "import { PtyManager } from './pty'; export class PtyService { invoke() {} }",
+      "src/workspaces.ts":
+        "export function migrateWorkspaces() { return 'terminal_workspaces_v1'; }",
+      "src/shortcuts.ts": "export const SHORTCUTS = { toggleAiCli: 'Ctrl+Shift+A' };",
+      "src/projectService.ts": "export const gitCache = { GIT_CACHE_TTL_MS: 5000 };",
+      "src/paneLayout.ts":
+        "export function splitLayout(horizontal: boolean, ratio: number) { return { horizontal, ratio }; }",
+    };
+
     it("runs reproducible benchmark evaluation and verifies retrieval accuracy within budget", async () => {
-      const repo = makeProject({
-        "src/pty.ts":
-          "export class PtyManager { create() { return true; } } export function resize_pty(cols: number, rows: number) { return [cols, rows]; }",
-        "src/ptyService.ts":
-          "import { PtyManager } from './pty'; export class PtyService { invoke() {} }",
-        "src/workspaces.ts":
-          "export function migrateWorkspaces() { return 'terminal_workspaces_v1'; }",
-        "src/shortcuts.ts": "export const SHORTCUTS = { toggleAiCli: 'Ctrl+Shift+A' };",
-        "src/projectService.ts": "export const gitCache = { GIT_CACHE_TTL_MS: 5000 };",
-        "src/paneLayout.ts":
-          "export function splitLayout(horizontal: boolean, ratio: number) { return { horizontal, ratio }; }",
-      });
+      const repo = makeProject(BENCHMARK_PROJECT);
 
       const meta = registerProject(repo);
       const index = await indexProject(meta);
@@ -451,11 +454,21 @@ describe("Context Retrieval and Prompt Assembly Hardening", () => {
         expect(d.taskSuccessRate).toBe(1);
         // Kai optimized context should stay within 3500 token budget
         expect(d.contextTokenEstimate).toBeLessThanOrEqual(3500);
-        // Latency should stay interactive locally. Isolated medians are
-        // ~17-40ms (see docs/PERF_STEP9.md); the bound is load-tolerant so
-        // the full parallel suite on loaded hosts does not flake, while a
-        // real pathology (seconds, e.g. unbounded symbol scans) still fails.
-        expect(d.retrievalLatencyMs).toBeLessThan(500);
+        // Latency is a wall-clock number: asserted in the perf-tier test below (CI2-07).
+        expect(d.retrievalLatencyMs).toBeGreaterThanOrEqual(0);
+      }
+    });
+
+    // Perf tier (docs/TESTING.md). Isolated medians are ~17-40 ms (docs/PERF_STEP9.md); 500 ms
+    // catches a real pathology (seconds, e.g. unbounded symbol scans), not noise. It failed in
+    // the normal suite on a loaded machine ("expected 1118 to be less than 500").
+    perfTest("representative benchmark tasks retrieve within 500 ms each", async () => {
+      const index = await indexProject(registerProject(makeProject(BENCHMARK_PROJECT)));
+      const benchmarks = await runBenchmarks(index, REPRESENTATIVE_BENCHMARK_TASKS);
+      for (const d of benchmarks.filter((b) => b.config === "D_kai_optimized")) {
+        expect(
+          recordPerf(`context retrieval: ${d.taskDescription}`, d.retrievalLatencyMs, "ms", 500)
+        ).toBeLessThan(500);
       }
     });
   });

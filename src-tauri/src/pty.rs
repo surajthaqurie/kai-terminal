@@ -3016,118 +3016,6 @@ mod tests {
     }
 
     #[test]
-    fn test_real_pty_ai_cli_integration() {
-        let _env = crate::test_support::lock_test_env();
-        let agy_path = "/home/kali/.local/bin/agy";
-        if !std::path::Path::new(agy_path).exists() {
-            return; // Skip if agy CLI binary is not present on environment
-        }
-
-        let manager = PtyManager::new();
-        let logs = Arc::new(Mutex::new(Vec::new()));
-        let exited = Arc::new(AtomicBool::new(false));
-
-        let emitter = Arc::new(TestEventEmitter {
-            output_received: logs.clone(),
-            exit_received: exited.clone(),
-        });
-
-        // Test 1: Direct PTY execution of AI CLI help
-        let session_info = manager
-            .create_pty(
-                emitter.clone(),
-                PtyCreateOptions {
-                    shell_path: Some(agy_path.to_string()),
-                    args: Some(vec!["--help".to_string()]),
-                    cwd: None,
-                    cols: 100,
-                    rows: 30,
-                    env: None,
-                },
-            )
-            .expect("Failed to launch agy AI CLI in PTY");
-
-        let mut captured_help = false;
-        for _ in 0..20 {
-            if let Ok(l) = logs.lock() {
-                let text = l.join("");
-                if text.contains("Usage of agy:") {
-                    captured_help = true;
-                    break;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-
-        assert!(
-            captured_help,
-            "AI CLI help output should be captured over PTY stream"
-        );
-        manager.close_pty(&session_info.id).unwrap();
-
-        // Test 2: Interactive shell session running AI CLI version check & Ctrl+C interruption
-        let shell_logs = Arc::new(Mutex::new(Vec::new()));
-        let shell_exited = Arc::new(AtomicBool::new(false));
-        let shell_emitter = Arc::new(TestEventEmitter {
-            output_received: shell_logs.clone(),
-            exit_received: shell_exited.clone(),
-        });
-
-        let shell_session = manager
-            .create_pty(
-                shell_emitter,
-                PtyCreateOptions {
-                    shell_path: None,
-                    args: None,
-                    cwd: None,
-                    cols: 80,
-                    rows: 24,
-                    env: None,
-                },
-            )
-            .expect("Failed to spawn shell session");
-
-        // Execute agy --version command inside interactive PTY shell
-        #[cfg(not(target_os = "windows"))]
-        let version_cmd = format!("{} --version\n", agy_path);
-        #[cfg(target_os = "windows")]
-        let version_cmd = format!("{} --version\r\n", agy_path);
-
-        manager
-            .write_to_pty(&shell_session.id, &version_cmd)
-            .unwrap();
-
-        let mut captured_version = false;
-        for _ in 0..20 {
-            if let Ok(l) = shell_logs.lock() {
-                let text = l.join("");
-                if !text.trim().is_empty() {
-                    captured_version = true;
-                    break;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-
-        assert!(
-            captured_version,
-            "Interactive PTY session should execute agy AI CLI and stream version output"
-        );
-
-        // Send Ctrl+C (\x03) interrupt signal
-        manager.write_to_pty(&shell_session.id, "\x03").unwrap();
-
-        // Test resizing during active AI session
-        let resize_res = manager.resize_pty(&shell_session.id, 120, 40);
-        assert!(
-            resize_res.is_ok(),
-            "Resize during active session should succeed"
-        );
-
-        manager.close_pty(&shell_session.id).unwrap();
-    }
-
-    #[test]
     fn test_split_valid_utf8_buffers_partial_sequences() {
         let _env = crate::test_support::lock_test_env();
         // ASCII fast path drains the buffer without copying leftovers.
@@ -3820,12 +3708,11 @@ mod tests {
         }
     }
 
+    // Windows only: compiled out elsewhere, so other platforms do not report it as passed.
+    #[cfg(windows)]
     #[test]
     fn test_osc_reports_of_network_folders_are_ignored_on_windows() {
         let _env = crate::test_support::lock_test_env();
-        if !cfg!(windows) {
-            return;
-        }
         let reports: [&[u8]; 11] = [
             b"\x1b]9;9;\\\\server\\share\x07",
             b"\x1b]9;9;//server/share\x1b\\",

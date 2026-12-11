@@ -60,12 +60,24 @@ const set = (env, name) => typeof env[name] === "string" && env[name].trim() !==
 export function signingRequirement(env) {
   const ref = env.GITHUB_REF ?? "";
   if (/^refs\/tags\/v/.test(ref)) {
-    return { required: true, reason: `${ref} is a release tag: production artifacts are published from it` };
+    return {
+      required: true,
+      reason: `${ref} is a release tag: production artifacts are published from it`,
+    };
   }
-  if (TRUE.has(String(env.KAI_REQUIRE_SIGNING ?? "").trim().toLowerCase())) {
+  if (
+    TRUE.has(
+      String(env.KAI_REQUIRE_SIGNING ?? "")
+        .trim()
+        .toLowerCase()
+    )
+  ) {
     return { required: true, reason: "KAI_REQUIRE_SIGNING is set" };
   }
-  return { required: false, reason: "not a release tag and KAI_REQUIRE_SIGNING is not set (development build)" };
+  return {
+    required: false,
+    reason: "not a release tag and KAI_REQUIRE_SIGNING is not set (development build)",
+  };
 }
 
 /** Decodes base64 strictly; null when it is not base64 or decodes to nothing. */
@@ -79,47 +91,71 @@ function base64Bytes(text) {
 /** Problems with a base64 PKCS#12 certificate and its password (messages never hold either). */
 function checkPkcs12(env, certName, passwordName) {
   const bytes = base64Bytes(env[certName]);
-  if (!bytes) return { errors: [`${certName} is not base64 (store the .p12/.pfx file base64-encoded)`], warnings: [] };
-  if (bytes[0] !== 0x30) return { errors: [`${certName} does not decode to a PKCS#12 (.p12/.pfx) file`], warnings: [] };
+  if (!bytes)
+    return {
+      errors: [`${certName} is not base64 (store the .p12/.pfx file base64-encoded)`],
+      warnings: [],
+    };
+  if (bytes[0] !== 0x30)
+    return { errors: [`${certName} does not decode to a PKCS#12 (.p12/.pfx) file`], warnings: [] };
   try {
     createSecureContext({ pfx: bytes, passphrase: env[passwordName] });
     return { errors: [], warnings: [] };
   } catch (e) {
     const msg = String(e && e.message ? e.message : e);
     if (/mac verify failure|bad decrypt|invalid password/i.test(msg)) {
-      return { errors: [`${passwordName} does not open ${certName} (wrong password)`], warnings: [] };
+      return {
+        errors: [`${passwordName} does not open ${certName} (wrong password)`],
+        warnings: [],
+      };
     }
     // OpenSSL 3 cannot read some older PKCS#12 encodings; the platform signing step can.
-    return { errors: [], warnings: [`${certName} could not be opened here to check it (${msg.split("\n")[0]}); the signing step will`] };
+    return {
+      errors: [],
+      warnings: [
+        `${certName} could not be opened here to check it (${msg.split("\n")[0]}); the signing step will`,
+      ],
+    };
   }
 }
 
 /** Public half of a PKCS#8 Ed25519 private key as the app stores it (32 bytes, hex). */
 export function ed25519PublicHex(pem) {
   const key = createPrivateKey({ key: pem, format: "pem" });
-  if (key.asymmetricKeyType !== "ed25519") throw new Error(`not an Ed25519 key (${key.asymmetricKeyType})`);
+  if (key.asymmetricKeyType !== "ed25519")
+    throw new Error(`not an Ed25519 key (${key.asymmetricKeyType})`);
   return createPublicKey(key).export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
 }
 
 function checkUpdateKey(env, publicKeyHex) {
   const key = env.UPDATE_SIGNING_KEY.replace(/\r\n/g, "\n");
   if (key.includes("BEGIN ENCRYPTED PRIVATE KEY")) {
-    return ["UPDATE_SIGNING_KEY is passphrase-protected; CI cannot type a passphrase (RELEASE_GUIDE.md 1.3)"];
+    return [
+      "UPDATE_SIGNING_KEY is passphrase-protected; CI cannot type a passphrase (RELEASE_GUIDE.md 1.3)",
+    ];
   }
   if (key.includes("BEGIN OPENSSH PRIVATE KEY")) {
-    return ["UPDATE_SIGNING_KEY is an OpenSSH key; it must be a PKCS#8 PEM Ed25519 key (RELEASE_GUIDE.md 1.3)"];
+    return [
+      "UPDATE_SIGNING_KEY is an OpenSSH key; it must be a PKCS#8 PEM Ed25519 key (RELEASE_GUIDE.md 1.3)",
+    ];
   }
   if (!/-----BEGIN PRIVATE KEY-----[\s\S]*-----END PRIVATE KEY-----/.test(key)) {
-    return ["UPDATE_SIGNING_KEY is not a PKCS#8 PEM private key (the whole file, BEGIN to END line)"];
+    return [
+      "UPDATE_SIGNING_KEY is not a PKCS#8 PEM private key (the whole file, BEGIN to END line)",
+    ];
   }
   if (key.trim().split("\n").length < 2) {
-    return ["UPDATE_SIGNING_KEY has lost its line breaks (pasted as one line); paste the PEM file as it is"];
+    return [
+      "UPDATE_SIGNING_KEY has lost its line breaks (pasted as one line); paste the PEM file as it is",
+    ];
   }
   let derived;
   try {
     derived = ed25519PublicHex(key);
   } catch (e) {
-    return [`UPDATE_SIGNING_KEY is not a usable Ed25519 private key (${String(e.message).split("\n")[0]})`];
+    return [
+      `UPDATE_SIGNING_KEY is not a usable Ed25519 private key (${String(e.message).split("\n")[0]})`,
+    ];
   }
   if (publicKeyHex && derived !== publicKeyHex) {
     return [
@@ -137,7 +173,10 @@ function validate(id, env, publicKeyHex) {
     case "macos-signing": {
       const r = checkPkcs12(env, "APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD");
       const identity = env.APPLE_SIGNING_IDENTITY.trim();
-      if (!/^Developer ID Application: .+\([A-Z0-9]{10}\)$/.test(identity) && !/^[0-9A-Fa-f]{40}$/.test(identity)) {
+      if (
+        !/^Developer ID Application: .+\([A-Z0-9]{10}\)$/.test(identity) &&
+        !/^[0-9A-Fa-f]{40}$/.test(identity)
+      ) {
         r.errors.push(
           'APPLE_SIGNING_IDENTITY must name a "Developer ID Application: <name> (<TEAMID>)" identity (or its SHA-1): only Developer ID certificates can be notarized for distribution outside the App Store'
         );
@@ -146,12 +185,16 @@ function validate(id, env, publicKeyHex) {
     }
     case "macos-notarization": {
       const errors = [];
-      if (!/^[A-Z0-9]{10}$/.test(env.APPLE_TEAM_ID.trim())) errors.push("APPLE_TEAM_ID must be the 10-character Apple team ID");
-      if (!env.APPLE_ID.includes("@")) errors.push("APPLE_ID must be the Apple account's e-mail address");
+      if (!/^[A-Z0-9]{10}$/.test(env.APPLE_TEAM_ID.trim()))
+        errors.push("APPLE_TEAM_ID must be the 10-character Apple team ID");
+      if (!env.APPLE_ID.includes("@"))
+        errors.push("APPLE_ID must be the Apple account's e-mail address");
       const identity = env.APPLE_SIGNING_IDENTITY ?? "";
       const team = /\(([A-Z0-9]{10})\)$/.exec(identity.trim());
       if (team && env.APPLE_TEAM_ID.trim() !== team[1]) {
-        errors.push("APPLE_TEAM_ID is not the team in APPLE_SIGNING_IDENTITY: notarization would reject the signature");
+        errors.push(
+          "APPLE_TEAM_ID is not the team in APPLE_SIGNING_IDENTITY: notarization would reject the signature"
+        );
       }
       return { errors, warnings: [] };
     }
@@ -171,7 +214,12 @@ export function checkSigning(env, { scope = "all", publicKeyHex = null } = {}) {
   const warnings = [];
   const categories = CATEGORIES.filter((c) => ids.includes(c.id)).map((c) => {
     const missing = c.secrets.filter((s) => !set(env, s));
-    const state = missing.length === 0 ? "complete" : missing.length === c.secrets.length ? "missing" : "partial";
+    const state =
+      missing.length === 0
+        ? "complete"
+        : missing.length === c.secrets.length
+          ? "missing"
+          : "partial";
     if (state === "partial") {
       errors.push(`${c.label}: only partly configured; missing ${missing.join(", ")}`);
     } else if (state === "missing") {

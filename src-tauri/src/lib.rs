@@ -53,6 +53,27 @@ pub(crate) mod test_support {
     pub(crate) fn lock_test_env() -> MutexGuard<'static, ()> {
         TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// Fails the calling test, naming the tool, when `program --version` does not run.
+    ///
+    /// CI2-06: tests used to `return` when `git` or `node` was missing, which Rust reports
+    /// as PASSED although nothing was checked. Both are hard prerequisites for working on
+    /// this repository (CONTRIBUTING.md), so a missing one is a failure with a cause, never
+    /// a silent pass. Tests that need something genuinely optional (a WSL distribution, an
+    /// AI CLI, the release signing output) are `#[ignore = "..."]` instead, which the test
+    /// report counts and names separately.
+    pub(crate) fn require_tool(program: &str) {
+        let ran = std::process::Command::new(program)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        assert!(
+            ran,
+            "test prerequisite missing: `{program} --version` did not run. Install {program} \
+             and put it on PATH (see CONTRIBUTING.md, Running the tests)."
+        );
+    }
 }
 
 #[cfg(feature = "tauri")]

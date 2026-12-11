@@ -34,10 +34,14 @@ if (isWin && !process.env.KAI_E2E_NATIVE_DRIVER && !onPath("msedgedriver")) {
 }
 
 // Same build as CI (e2e/globalSetup.ts BUILD_COMMAND); incremental, so quick when nothing changed.
-run("npx", ["tauri", "build", "--debug", "--no-bundle", "--config", "src-tauri/tauri.e2e.conf.json"], {
-  ...process.env,
-  CARGO_TARGET_DIR: "target/e2e",
-});
+run(
+  "npx",
+  ["tauri", "build", "--debug", "--no-bundle", "--config", "src-tauri/tauri.e2e.conf.json"],
+  {
+    ...process.env,
+    CARGO_TARGET_DIR: "target/e2e",
+  }
+);
 
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
   if (!onPath("xvfb-run")) skip("no display and no xvfb-run");

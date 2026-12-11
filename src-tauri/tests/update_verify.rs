@@ -249,40 +249,71 @@ fn redirects_stay_on_https_and_allow_listed_hosts() {
     assert!(!redirect_allowed("https", None, &hosts));
 }
 
-/// Opt-in interop check against the REAL release signing output.
+/// Interop check against the REAL release signing output (CI2-06).
 ///
-/// `scripts/sign-release-checksums.sh` signs with OpenSSL; the app verifies with
-/// `ring` and its compiled-in key. Point `KAI_TEST_SIGNED_RELEASE_DIR` at a folder
-/// holding `SHA256SUMS` and `SHA256SUMS.sig` (the script's output, or a downloaded
-/// release) to prove the two agree. `KAI_TEST_SIGNED_RELEASE_FILE` names an
-/// installer listed in it (default: the sample `kai_9.9.9_x64-setup.exe`).
+/// `scripts/sign-release-checksums.sh` signs with OpenSSL; the app verifies with `ring`.
+/// This test needs that script's output, so it is `#[ignore]`d by default (reported as
+/// ignored, never as passed) and fails when it is run without it:
+///
+/// - `KAI_TEST_SIGNED_RELEASE_DIR`: a folder holding `SHA256SUMS` and `SHA256SUMS.sig`
+///   (the script's output, or a downloaded release). Required.
+/// - `KAI_TEST_SIGNED_RELEASE_FILE`: an installer listed in it (default: the first entry).
+/// - `KAI_TEST_SIGNED_RELEASE_PUBLIC_KEY_FILE`: the public key (64 hex characters) to
+///   verify with. Unset, the key compiled into the app is used, as the release workflow's
+///   `updater-interop` job does with the real release key. ci.yml sets it to a throwaway
+///   key it signs with on every run, so the OpenSSL-to-ring path is proven on each PR.
 ///
 /// ```text
-/// KAI_TEST_SIGNED_RELEASE_DIR=/path/to/out cargo test --test update_verify openssl
+/// KAI_TEST_SIGNED_RELEASE_DIR=/path/to/out cargo test --features gui-test \
+///   --test update_verify -- --ignored verifies_the_openssl_signed_release_files
 /// ```
 #[test]
-fn verifies_the_openssl_signed_release_files_when_provided() {
-    let Some(dir) = std::env::var_os("KAI_TEST_SIGNED_RELEASE_DIR") else {
-        eprintln!("note: KAI_TEST_SIGNED_RELEASE_DIR not set; skipping the OpenSSL interop check");
-        return;
-    };
-    let name = std::env::var("KAI_TEST_SIGNED_RELEASE_FILE")
-        .unwrap_or_else(|_| "kai_9.9.9_x64-setup.exe".to_string());
+#[ignore = "needs KAI_TEST_SIGNED_RELEASE_DIR (release signing output); CI runs it with --ignored"]
+fn verifies_the_openssl_signed_release_files() {
+    let dir = std::env::var_os("KAI_TEST_SIGNED_RELEASE_DIR").expect(
+        "test prerequisite missing: KAI_TEST_SIGNED_RELEASE_DIR must name a folder with \
+         SHA256SUMS and SHA256SUMS.sig (output of scripts/sign-release-checksums.sh)",
+    );
     let dir = std::path::PathBuf::from(dir);
-    let sums = std::fs::read(dir.join("SHA256SUMS")).unwrap();
-    let sig = std::fs::read(dir.join("SHA256SUMS.sig")).unwrap();
-    let key = embedded_public_key().expect("embedded key");
+    let sums = std::fs::read(dir.join("SHA256SUMS")).expect("SHA256SUMS in the signed folder");
+    let sig = std::fs::read(dir.join("SHA256SUMS.sig")).expect("SHA256SUMS.sig in the folder");
+    let listed = String::from_utf8_lossy(&sums).to_string();
+    let name = std::env::var("KAI_TEST_SIGNED_RELEASE_FILE").unwrap_or_else(|_| {
+        listed
+            .lines()
+            .next()
+            .and_then(|l| l.get(66..))
+            .expect("SHA256SUMS lists at least one installer")
+            .to_string()
+    });
+    let key: [u8; 32] = match std::env::var_os("KAI_TEST_SIGNED_RELEASE_PUBLIC_KEY_FILE") {
+        Some(file) => {
+            let hex = std::fs::read_to_string(file).expect("read the public key file");
+            unhex(hex.trim()).try_into().expect("a 32-byte public key")
+        }
+        None => embedded_public_key().expect("embedded key"),
+    };
 
     let digest = trusted_digest_for(&key, &sums, &sig, &name)
         .expect("the app must accept what the release script signed");
-    // The listed hash really is the one in the document.
-    let listed = String::from_utf8_lossy(&sums);
+    // The listed hash really is the one in the document, for exactly that name.
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    assert!(listed.contains(&hex));
+    assert!(
+        listed.lines().any(|l| l == format!("{hex}  {name}")),
+        "{name} with {hex} is not a line of SHA256SUMS"
+    );
 
+    // One changed byte in the signed document, or a signature for another key, is refused.
     let mut tampered = sums.clone();
     tampered[0] = if tampered[0] == b'0' { b'1' } else { b'0' };
     assert!(trusted_digest_for(&key, &tampered, &sig, &name).is_err());
+    let mut other_key = key;
+    other_key[0] ^= 0x01;
+    assert!(trusted_digest_for(&other_key, &sums, &sig, &name).is_err());
+    println!(
+        "verified {name} against the OpenSSL-signed SHA256SUMS in {}",
+        dir.display()
+    );
 }
 
 #[test]

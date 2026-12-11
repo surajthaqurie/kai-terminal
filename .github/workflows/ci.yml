@@ -13,7 +13,16 @@ name: Cross-Platform Terminal CI
 # Check map: 1 rust fmt, 2 clippy, 3 rust unit, 4 PTY integration, 5 frontend
 # unit, 6 typecheck, 7 MCP security, 8 CLI smoke, 9 workspace migration, 10
 # dependency/prod-config, 11 production build/packaging verification, 12 end-to-end UI
-# (job `e2e`: the built app driven through tauri-driver on Linux and Windows).
+# (job `e2e`: the built app driven through tauri-driver on Linux and Windows), 13 IPC
+# contract and script lint (job `lint`), 14 cargo-deny/cargo-audit (job
+# `dependency-security`), 15 website build (job `website`).
+#
+# Test tiers (docs/TESTING.md): this workflow runs the functional tier. Wall-clock
+# thresholds are the perf tier (perf.yml), never a reason for a functional failure here.
+# Environment-gated tests are NOT optional here: KAI_TEST_REQUIRE (per runner below) turns a
+# missing prerequisite into a failure instead of a skip, ignored Rust tests run explicitly
+# with --ignored, and every step that selects tests by name checks that they really ran.
+# Every cargo command uses --locked: CI builds exactly the committed Cargo.lock.
 
 on:
   push:
@@ -45,24 +54,38 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # test-require: prerequisites a test may NOT skip for on this runner (KAI_TEST_REQUIRE,
+          # src/__tests__/helpers/testTiers.ts). Windows runners do not promise symlink rights, so
+          # symlink tests may skip there; gpg (the Node.js signature tests) is required where the
+          # image documents it (Ubuntu) and runs, without being required, wherever it is found.
+          # Every skip is listed with its reason in the job summary.
           - os: ubuntu-22.04
             target-name: linux-x86_64
             binary-ext: ""
+            test-require: git,symlinks,gpg
           - os: windows-latest
             target-name: windows-x86_64
             binary-ext: ".exe"
+            test-require: git
           - os: macos-15
             target-name: macos-aarch64
             binary-ext: ""
+            test-require: git,symlinks
           - os: macos-15-intel
             target-name: macos-x86_64
             binary-ext: ""
+            test-require: git,symlinks
           - os: ubuntu-24.04-arm
             target-name: linux-aarch64
             binary-ext: ""
+            test-require: git,symlinks,gpg
           - os: windows-11-arm
             target-name: windows-aarch64
             binary-ext: ".exe"
+            test-require: git
+
+    env:
+      KAI_TEST_REQUIRE: ${{ matrix.test-require }}
 
     steps:
       - name: Checkout repository
@@ -102,7 +125,9 @@ jobs:
         run: npm run typecheck
 
       - name: Frontend Vitest Unit Tests
-        # test:ci also fails when a test file silently produced no results (scripts/check-test-run.mjs).
+        # test:ci also fails when a test file silently produced no results, and lists every
+        # skipped test with its reason in the job summary (scripts/check-test-run.mjs). Perf-tier
+        # tests are not part of it (perf.yml runs them).
         run: npm run test:ci
 
       - name: Security Regression Tests (mandatory on PRs — audit, MCP, unregister, hardening, all OSes)
@@ -142,17 +167,32 @@ jobs:
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
       - name: Rust Backend Clippy Lint
-        run: cargo clippy --no-default-features --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Rust Backend Unit Tests (Isolated)
-        run: cargo test --no-default-features --manifest-path src-tauri/Cargo.toml --lib
+        # Tests needing git or node fail (not skip) without them (test_support::require_tool).
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib
 
       - name: OS-Dependent Real PTY Integration Tests
         # Native PTY only (openpty on Linux/macOS, ConPTY on Windows) — never
         # cross-compiled. Exercises path handling, CRLF (\n vs \r\n), Unicode,
         # executable discovery, permissions, and child-process cleanup on the
-        # host OS. test_13 prints NOTE and passes when no AI CLI is installed.
-        run: cargo test --no-default-features --manifest-path src-tauri/Cargo.toml --test pty_integration_tests -- --nocapture
+        # host OS. Ignored here (and reported as ignored): test_13 (needs a real AI CLI),
+        # test_16 (needs WSL; the `wsl` job runs it) and the perf_* throughput/latency tests.
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test pty_integration_tests -- --nocapture
+
+      - name: Environment-gated Rust tests (Git LFS filter hijack)
+        # The test needs Git LFS registered in the global git config, which a hosted Linux runner
+        # has installed but not configured. Selected by exact name; the grep fails the step if a
+        # rename ever makes the filter match nothing (cargo would report 0 tests as success).
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git lfs install
+          cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib -- \
+            --ignored --exact git::tests::test_repo_cannot_hijack_trusted_lfs_process_filter 2>&1 | tee lfs-test.log
+          grep -q "test result: ok. 1 passed" lfs-test.log
 
       - name: Dependency and Production Configuration Checks
         shell: bash
@@ -212,7 +252,7 @@ jobs:
         # OS. It needs dist/ (built above) because tauri::generate_context!
         # embeds the frontend. --all-targets also compiles the GUI-feature unit
         # tests; they are not executed (see the ACL test below for what is).
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: GUI-Feature Security Tests (window command ACL, update verification)
         # window_acl loads the app's real context (capabilities + generated app
@@ -223,21 +263,50 @@ jobs:
         # downgrade and launch-gate logic on real files. event_routing proves a
         # session's output reaches only its own window; blocking_pool proves slow
         # commands leave the async workers free for keystrokes.
-        run: cargo test --features gui-test --manifest-path src-tauri/Cargo.toml --test window_acl --test update_verify --test update_flow --test event_routing --test blocking_pool
+        run: cargo test --locked --features gui-test --manifest-path src-tauri/Cargo.toml --test window_acl --test update_verify --test update_flow --test event_routing --test blocking_pool
+
+      - name: Updater signature interop (release signing script -> app verifier)
+        # CI2-06: the ignored update_verify test checks that what scripts/sign-release-checksums.sh
+        # produces (OpenSSL Ed25519) is accepted by the app's verifier (ring), and that a changed
+        # byte or another key is refused. Here with a THROWAWAY key made for this run (the release
+        # workflow's `updater-interop` job does it with the real key); the private key never
+        # leaves the runner's temp folder and is deleted before the test runs.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/updater-interop"
+          mkdir -p "$work/artifacts" "$work/signed"
+          printf 'stand-in installer\n' > "$work/artifacts/kai_0.0.0_amd64.deb"
+          printf 'another stand-in\n' > "$work/artifacts/kai_0.0.0_x64-setup.exe"
+          openssl genpkey -algorithm ED25519 -out "$work/key.pem"
+          openssl pkey -in "$work/key.pem" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n' > "$work/public-key.hex"
+          UPDATE_SIGNING_KEY="$(cat "$work/key.pem")" bash scripts/sign-release-checksums.sh "$work/artifacts" "$work/signed" "$work/public-key.hex"
+          rm -f "$work/key.pem"
+          KAI_TEST_SIGNED_RELEASE_DIR="$work/signed" KAI_TEST_SIGNED_RELEASE_PUBLIC_KEY_FILE="$work/public-key.hex" \
+            cargo test --locked --features gui-test --manifest-path src-tauri/Cargo.toml --test update_verify -- \
+            --ignored --exact verifies_the_openssl_signed_release_files --nocapture 2>&1 | tee interop-test.log
+          grep -q "test result: ok. 1 passed" interop-test.log
 
       - name: Build Rust Helper Binary (no GUI feature; Windows Job Object helper, CLI)
         # NOT the desktop application: --no-default-features compiles the
         # windowless helper only. The shipping GUI binary is built by release.yml.
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --release --no-default-features
 
       - name: Windows Job Object helper (real desktop binary)
         # `kai run` starts commands through the desktop binary's Job Object
         # helper so a timeout or Ctrl+C also stops processes that detached
         # (src-tauri/src/job_runner.rs). Runs against the release (windowed)
         # build that ships, which attaches to the caller's console.
+        # The tests skip without KAI_TEST_JOB_HELPER; here it is set, so --forbid-skips makes any
+        # skip (a helper that was not found, a test that quietly opted out) fail the step.
         if: runner.os == 'Windows'
         shell: bash
-        run: KAI_TEST_JOB_HELPER="$(cygpath -w "$PWD/src-tauri/target/release/kai.exe")" npx vitest run src/__tests__/windowsJob.test.ts
+        run: |
+          set -euo pipefail
+          KAI_TEST_JOB_HELPER="$(cygpath -w "$PWD/src-tauri/target/release/kai.exe")" npx vitest run src/__tests__/windowsJob.test.ts \
+            --reporter=default --reporter=json --outputFile.json=test-results/windows-job.json
+          node scripts/check-test-run.mjs test-results/windows-job.json --no-list-check --forbid-skips
 
       - name: Verify Production Build Outputs (where runners support them)
         shell: bash
@@ -268,30 +337,28 @@ jobs:
         run: |
           echo "=== Verification scope: ${{ matrix.target-name }} (${{ matrix.os }}) ==="
           echo "- Unit tests prove logic only; interactive native behavior is proven by the PTY step above on this same runner."
-          echo "- PTY AI-CLI subtest (test_13) reports NOTE + passes when no AI CLI binary is on PATH."
-          echo "- Symlink-boundary subtests skip (reported as skipped by Vitest, with a reason) where the runner disallows symlinks."
+          echo "- Prerequisites that may not skip on this runner (KAI_TEST_REQUIRE): ${{ matrix.test-require }}. Every Vitest skip is listed with its reason in the job summary."
+          echo "- Ignored Rust tests (reported as ignored, never as passed): test_13 needs a real AI CLI; test_16 needs WSL (job 'wsl'); perf_* are the perf tier (perf.yml); the LFS and updater-interop tests run in their own steps on Linux."
           echo "- WSL: not verified by this job. The separate 'wsl' job runs a WSL shell round trip through ConPTY on a hosted Windows runner."
           echo "- Full Tauri installer bundles (.deb/.AppImage/.msi/.exe/.dmg) are built only by release.yml on native runners; this CI verifies the web bundle, the helper binary and (clippy) the GUI-feature Rust code."
 
-  # Dependency advisories, once per run (not per OS). Rust and production npm
-  # advisories fail the build; dev-only and website advisories are reported as
-  # warnings so a test-tooling or marketing-site advisory never blocks a release
-  # fix. Informational RustSec notices (unmaintained, unsound, yanked) do not fail.
   # CI-04: the real app, a real shell and real keystrokes through WebDriver (tauri-driver).
-  # Workflows: a command runs, new tab, split, find, command palette, and a failed shell keeping
-  # its pane with Restart (e2e/app.e2e.ts). Linux (WebKitWebDriver under Xvfb) and Windows
-  # (msedgedriver matching the runner's WebView2). macOS has no WebDriver for WKWebView, so
-  # tauri-driver cannot drive it; macOS stays covered by the unit, lint and PTY jobs.
+  # Workflows (e2e/*.e2e.ts, see docs/TESTING.md): a command runs, new tab, split, find, command
+  # palette, a failed shell keeping its pane with Restart, extra windows, tab tear-off and merge,
+  # the running-work guard on workspace load, and terminal sessions surviving a reload.
+  # Linux (WebKitWebDriver under Xvfb) and Windows (msedgedriver matching the runner's WebView2).
+  # macOS has no WebDriver for WKWebView, so tauri-driver cannot drive it: there is NO macOS GUI
+  # end-to-end coverage (KNOWN_LIMITATIONS.md); macOS stays covered by the unit, lint and PTY jobs.
   e2e:
     name: End-to-end UI (${{ matrix.target-name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    # Windows is non-blocking until it has passed on the hosted runner. It used to fail there with
-    # "DevToolsActivePort file doesn't exist": the runner is elevated, and WebView2 ignores
-    # msedgedriver's WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS (--remote-debugging-port=0) for an
-    # elevated process. The e2e build now passes those switches itself (browser_args_for in
-    # src-tauri/src/lib.rs). Make the job blocking once it is green.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    # Blocking on both OSes (CI2-04). Windows used to fail with "DevToolsActivePort file doesn't
+    # exist" (an elevated runner makes WebView2 ignore msedgedriver's remote-debugging switch);
+    # the e2e build now passes those switches itself (browser_args_for in src-tauri/src/lib.rs),
+    # and the Windows job then passed on 18 consecutive runs on main (2026-11-27 to 2026-12-07),
+    # and the extended suite passed locally on Windows 11 (docs/audit/PHASE-3-TEST-AND-CI-
+    # RELIABILITY.md). A failure now fails CI.
     strategy:
       fail-fast: false
       matrix:
@@ -361,7 +428,7 @@ jobs:
 
       - name: Build the app under test (own identifier, see src-tauri/tauri.e2e.conf.json)
         shell: bash
-        run: CARGO_TARGET_DIR=target/e2e npx tauri build --debug --no-bundle --config src-tauri/tauri.e2e.conf.json
+        run: CARGO_TARGET_DIR=target/e2e npx tauri build --debug --no-bundle --config src-tauri/tauri.e2e.conf.json -- --locked
 
       - name: End-to-end tests (Linux, virtual display)
         if: runner.os == 'Linux'
@@ -409,9 +476,23 @@ jobs:
       - name: Install the lint toolchain (tools/lint)
         run: npm run lint:install
 
-      - name: ESLint (no warnings allowed)
+      - name: ESLint (no warnings allowed; app, e2e and scripts/*.mjs)
         run: npm run lint:eslint
 
+      - name: Prettier (app, e2e and scripts/*.mjs)
+        run: npm run format:check
+
+      # ARCH2-04: every invoke() in the frontend names a command the backend registers
+      # (generate_handler! in src-tauri/src/lib.rs), with the arguments it takes. Also part of
+      # the unit tests (src/__tests__/ipcContract.test.ts); run here on its own for a short log.
+      - name: IPC contract (frontend invoke calls vs registered Rust commands)
+        run: node scripts/ipc-contract.mjs
+
+  # Dependency advisories, once per run (not per OS). Rust and production npm
+  # advisories fail the build; dev-only and website advisories are reported as
+  # warnings so a test-tooling or marketing-site advisory never blocks a release
+  # fix. cargo-deny (src-tauri/deny.toml) also enforces licences, sources and yanked crates.
+  # Tool versions are pinned (CI2-10); taiki-e/install-action verifies its downloads.
   dependency-security:
     name: Dependency Security Audit
     runs-on: ubuntu-22.04
@@ -445,13 +526,40 @@ jobs:
         with:
           toolchain: "1.99.0"
 
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+      - name: Install cargo-audit and cargo-deny (pinned versions)
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-audit
+          tool: cargo-audit@0.23.0,cargo-deny@0.22.0
 
       - name: cargo audit (src-tauri/Cargo.lock; fails on known vulnerabilities)
         run: cargo audit --file src-tauri/Cargo.lock
+
+      - name: cargo deny (advisories, licences, sources, bans; src-tauri/deny.toml)
+        run: cargo deny --manifest-path src-tauri/Cargo.toml --locked check
+
+  # CI2-10: the marketing site (kai-website, Next.js) builds on every change, so a broken site
+  # is caught before it is deployed. It has its own lockfile; its audit runs in
+  # `dependency-security`.
+  website:
+    name: Website build (kai-website)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js v24 environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: "npm"
+          cache-dependency-path: kai-website/package-lock.json
+
+      - name: Install website dependencies
+        run: npm ci --prefix kai-website --no-audit --no-fund
+
+      - name: Build the website
+        run: npm run build:website
 
   # Snap and Flatpak repackage the .deb that Tauri builds (a --no-default-features
   # build has no desktop window), so this job builds the .deb once and then
@@ -491,7 +599,7 @@ jobs:
         run: npm ci
 
       - name: Build .deb with Tauri
-        run: npx tauri build --bundles deb
+        run: npx tauri build --bundles deb -- --locked
 
       - name: Stage .deb for the snap and Flatpak manifests
         run: |
@@ -570,10 +678,10 @@ jobs:
 
   # WSL on a hosted Windows runner: Vampire/setup-wsl installs a WSL2
   # distribution, then the PTY integration test spawns `wsl.exe` under ConPTY
-  # and checks a command is evaluated by the Linux kernel (test_16, opt-in via
-  # KAI_TEST_WSL=1). NOT RUN YET: nothing here could execute this job, so it is
-  # unconfirmed until its first green run. If the runner cannot start WSL2 (no
-  # nested virtualization), the setup step fails visibly instead of passing.
+  # and checks a command is evaluated by the Linux kernel (test_16: #[ignore]d
+  # everywhere else, run here by exact name with --ignored, and the step fails
+  # unless exactly one test passed). If the runner cannot start WSL2 (no nested
+  # virtualization), the setup step fails visibly instead of passing.
   #
   # Non-interactive by construction: setup-wsl installs the distribution with
   # root as the default user (its documented default), `wsl-conf` pins that
@@ -655,6 +763,8 @@ jobs:
 
       - name: WSL shell round trip through ConPTY
         shell: bash
-        env:
-          KAI_TEST_WSL: "1"
-        run: cargo test --no-default-features --manifest-path src-tauri/Cargo.toml --test pty_integration_tests test_16_wsl_shell_round_trip -- --nocapture
+        run: |
+          set -euo pipefail
+          cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test pty_integration_tests -- \
+            --ignored --exact test_16_wsl_shell_round_trip --nocapture 2>&1 | tee wsl-test.log
+          grep -q "test result: ok. 1 passed" wsl-test.log

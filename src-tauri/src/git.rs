@@ -1105,14 +1105,6 @@ mod tests {
         assert!(run_git_action(&current, "invalid_action").is_err());
     }
 
-    fn git_available() -> bool {
-        std::process::Command::new("git")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-
     fn init_repo_with_commit(dir: &std::path::Path) {
         let run = |args: &[&str]| {
             std::process::Command::new("git")
@@ -1147,9 +1139,7 @@ mod tests {
     #[test]
     fn test_paths_are_literal_not_patterns() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let base = std::env::temp_dir().join(format!("kai-git-literal-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
@@ -1242,9 +1232,7 @@ mod tests {
     #[test]
     fn test_repo_fsmonitor_command_is_not_executed_by_probes() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let base = std::env::temp_dir().join(format!("kai-fsmon-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let repo = base.join("repo");
@@ -1295,9 +1283,7 @@ mod tests {
     #[test]
     fn test_branch_dirty_and_detached_head() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let base = std::env::temp_dir().join(format!("kai-git-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
@@ -1366,9 +1352,7 @@ mod tests {
     #[test]
     fn test_large_repo_status_is_bounded() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let cwd = std::env::current_dir()
             .unwrap()
             .to_string_lossy()
@@ -1383,9 +1367,7 @@ mod tests {
     #[test]
     fn test_git_changes_and_diff_lifecycle() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let base = std::env::temp_dir().join(format!("kai-git-lifecycle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
@@ -1487,9 +1469,7 @@ mod tests {
     #[test]
     fn test_unborn_branch_reports_repo_and_branch() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let base = std::env::temp_dir().join(format!("kai-git-unborn-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
@@ -1515,9 +1495,7 @@ mod tests {
     #[test]
     fn test_worktree_nested_and_unusual_paths() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let base = std::env::temp_dir().join(format!("kai-git-edge-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
@@ -1599,26 +1577,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    #[test]
-    fn test_large_repo_changes_stay_bounded() {
-        let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
-        let base = std::env::temp_dir().join(format!("kai-git-large-{}", std::process::id()));
+    /// A repository with many untracked files: the footer probe and the changes list
+    /// stay correct. Functional only; the time it takes is the perf-tier test below.
+    fn large_repo_fixture(tag: &str) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("kai-git-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         init_repo_with_commit(&base);
         for i in 0..200 {
             let _ = std::fs::write(base.join(format!("bulk-{}.txt", i)), "bulk\n");
         }
+        base
+    }
+
+    #[test]
+    fn test_large_repo_changes_stay_bounded() {
+        let _env = crate::test_support::lock_test_env();
+        crate::test_support::require_tool("git");
+        let base = large_repo_fixture("large");
         let dir = base.to_string_lossy().to_string();
-        let start = std::time::Instant::now();
         let info = get_git_info(&dir);
         assert!(info.dirty);
         let changes = get_git_changes(&dir).expect("large changes");
         assert_eq!(changes.untracked.len(), 200);
-        assert!(start.elapsed() < std::time::Duration::from_secs(8));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Perf tier (CI2-07): the same probe and listing within 8 s. Passes in about 3 s on
+    /// an idle development machine; failed under machine load inside the normal suite, so
+    /// it runs only when asked for (`npm run test:perf`, docs/TESTING.md).
+    #[test]
+    #[ignore = "perf tier: wall-clock threshold; run with npm run test:perf"]
+    fn perf_large_repo_changes_listing() {
+        let _env = crate::test_support::lock_test_env();
+        crate::test_support::require_tool("git");
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+        let base = large_repo_fixture("large-perf");
+        let dir = base.to_string_lossy().to_string();
+        let start = std::time::Instant::now();
+        let info = get_git_info(&dir);
+        let changes = get_git_changes(&dir).expect("large changes");
+        let elapsed = start.elapsed();
+        assert!(info.dirty);
+        assert_eq!(changes.untracked.len(), 200);
+        println!("perf: git probe + changes listing (200 untracked files): {elapsed:?} (limit {LIMIT:?})");
+        assert!(elapsed < LIMIT, "took {elapsed:?}, limit {LIMIT:?}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1663,9 +1666,7 @@ mod tests {
     #[test]
     fn test_changes_carry_line_counts() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let base = std::env::temp_dir().join(format!("kai-git-counts-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&base).unwrap();
         init_repo_with_commit(&base);
@@ -2085,9 +2086,7 @@ mod tests {
     #[test]
     fn test_repo_clean_filter_is_not_run_by_probes() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let fx = FilterFixture::new("clean");
         fx.config("filter.pwn.clean", &marker_cmd(&fx.marker, "clean", "cat"));
         let out = run_every_probe(&fx);
@@ -2098,9 +2097,7 @@ mod tests {
     #[test]
     fn test_repo_smudge_filter_is_not_run_by_probes() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let fx = FilterFixture::new("smudge");
         fx.config(
             "filter.pwn.smudge",
@@ -2124,9 +2121,7 @@ mod tests {
     #[test]
     fn test_repo_process_filter_is_not_run_by_probes() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let fx = FilterFixture::new("process");
         fx.config(
             "filter.pwn.process",
@@ -2142,9 +2137,7 @@ mod tests {
     #[test]
     fn test_repo_required_filter_neither_runs_nor_breaks_probes() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let fx = FilterFixture::new("required");
         fx.config(
             "filter.pwn.clean",
@@ -2162,9 +2155,7 @@ mod tests {
     #[test]
     fn test_trusted_global_filter_keeps_working_and_cannot_be_hijacked() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let fx = FilterFixture::new("trusted");
         let global = fx.base.join("global.gitconfig");
         std::fs::write(
@@ -2208,13 +2199,16 @@ mod tests {
     }
 
     /// A repository redefining the user's Git LFS `process` filter gets the user's back.
-    /// Runs only where LFS is set up in system/global config.
+    ///
+    /// Needs Git LFS set up in the system or global Git config (`git lfs install`), which a
+    /// test cannot assume, so it is ignored by default and reported as such. CI runs it on
+    /// purpose after `git lfs install` (ci.yml, "Environment-gated Rust tests"); run locally:
+    /// `cargo test --no-default-features --lib -- --ignored test_repo_cannot_hijack_trusted_lfs`.
     #[test]
+    #[ignore = "needs Git LFS in system/global git config (git lfs install); run with --ignored"]
     fn test_repo_cannot_hijack_trusted_lfs_process_filter() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let fx = FilterFixture::new("lfs");
         let listing = run_git(
             &fx.dir(),
@@ -2231,10 +2225,10 @@ mod tests {
             .unwrap_or_default()
             .into_iter()
             .rfind(|e| e.trusted);
-        let Some(trusted) = trusted else {
-            eprintln!("note: no system/global Git LFS filter, skipping");
-            return;
-        };
+        let trusted = trusted.expect(
+            "test prerequisite missing: no Git LFS `process` filter in the system/global git \
+             config. Run `git lfs install` first (this test only runs when asked for).",
+        );
         std::fs::write(fx.repo.join(".gitattributes"), "* filter=lfs\n").unwrap();
         fx.config(
             "filter.lfs.process",
@@ -2268,9 +2262,7 @@ mod tests {
     #[test]
     fn test_repo_filter_from_included_config_is_not_run_by_probes() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let fx = FilterFixture::new("include");
         let extra = fx.base.join("extra.gitconfig");
         std::fs::write(
@@ -2292,9 +2284,7 @@ mod tests {
     #[test]
     fn test_submodule_filter_is_not_run_by_probes() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let base = std::env::temp_dir().join(format!("kai-filter-sub-{}", uuid::Uuid::new_v4()));
         let sub_src = base.join("sub-src");
         let repo = base.join("repo");
@@ -2318,11 +2308,12 @@ mod tests {
                 "sub",
             ],
         );
-        if !added.status.success() {
-            eprintln!("note: submodule add failed, skipping: {added:?}");
-            let _ = std::fs::remove_dir_all(&base);
-            return;
-        }
+        // A file-protocol submodule is core Git; failing to add one is a broken fixture,
+        // not a reason to pass without checking anything (CI2-06).
+        assert!(
+            added.status.success(),
+            "fixture: git submodule add failed: {added:?}"
+        );
         assert!(git_in(&repo, &["commit", "-m", "sub"]).status.success());
         let marker = base.join("marker.txt");
         let sub_config = repo.join(".git").join("modules").join("sub").join("config");
@@ -2376,9 +2367,7 @@ mod tests {
     #[test]
     fn test_partial_clone_lazy_fetch_does_not_run_uploadpack() {
         let _env = crate::test_support::lock_test_env();
-        if !git_available() {
-            return;
-        }
+        crate::test_support::require_tool("git");
         let base = std::env::temp_dir().join(format!("kai-lazy-{}", uuid::Uuid::new_v4()));
         let src = base.join("src");
         std::fs::create_dir_all(&src).unwrap();
@@ -2404,11 +2393,8 @@ mod tests {
         };
         let marker = base.join("marker.txt");
         let (repo, ok) = clone("probe");
-        if !ok {
-            eprintln!("note: partial clone unavailable, skipping");
-            let _ = std::fs::remove_dir_all(&base);
-            return;
-        }
+        // `--filter` over file:// has been core Git since 2.19 (the CI images ship 2.4x).
+        assert!(ok, "fixture: a partial clone over file:// failed");
         let uploadpack = format!("echo up >> \"{}\"; git-upload-pack", sh_path(&marker));
         assert!(
             git_in(&repo, &["config", "remote.origin.uploadpack", &uploadpack])

@@ -743,7 +743,12 @@ fn home_agy_candidate() -> Option<String> {
     p.exists().then(|| p.to_string_lossy().to_string())
 }
 
+/// Needs a real AI CLI (agy, claude, gemini or codex) on PATH, which no CI runner has, so it
+/// is ignored by default and reported as ignored (CI2-06: it used to print a NOTE and pass).
+/// Run it where one is installed: `cargo test --no-default-features --test
+/// pty_integration_tests -- --ignored test_13`. Discovery itself runs everywhere (test_13a).
 #[test]
+#[ignore = "needs a real AI CLI on PATH (agy, claude, gemini, codex); run with --ignored"]
 fn test_13_real_ai_cli_compatibility() {
     let mut found_cli_path = home_agy_candidate();
     if found_cli_path.is_none() {
@@ -755,15 +760,11 @@ fn test_13_real_ai_cli_compatibility() {
         }
     }
 
-    if found_cli_path.is_none() {
-        // Log clear diagnostic fallback when no AI CLI binary is pre-installed on host
-        eprintln!(
-            "NOTE: No real AI CLI binary found on PATH or at $HOME/.local/bin/agy on this runner host. AI CLI integration test reported as skipped/supported target."
-        );
-        return;
-    }
-
-    let cli_path = found_cli_path.unwrap();
+    // Asked for explicitly (it is #[ignore]d): a missing CLI is a failure, not a pass.
+    let cli_path = found_cli_path.expect(
+        "test prerequisite missing: no AI CLI (agy, claude, gemini, codex) on PATH or at \
+         $HOME/.local/bin/agy",
+    );
     println!(
         "Testing real AI CLI compatibility with binary at: {}",
         cli_path
@@ -1036,9 +1037,9 @@ fn test_15b_close_all_kills_every_shell_process() {
 }
 
 // ---------------------------------------------------------------------------
-// 16. WSL shell round trip (opt-in: set KAI_TEST_WSL=1 on a Windows host that
-// has a WSL distribution; the `wsl` job in ci.yml does). Everywhere else it
-// prints a NOTE and passes, the same way test_13 does without an AI CLI.
+// 16. WSL shell round trip (Windows with a WSL distribution only). Ignored by
+// default and reported as ignored; the `wsl` job in ci.yml runs it with
+// `--ignored` (CI2-06: it used to print a NOTE and pass everywhere else).
 //
 // Before opening a PTY the test runs a bounded, stdin-less `wsl.exe -e true`
 // probe: an uninitialised distribution (first-run "create a default Unix user"
@@ -1172,91 +1173,82 @@ fn run_wsl_probe(args: &[&str], timeout: Duration) -> Result<(Option<i32>, Strin
     }
 }
 
+#[cfg(target_os = "windows")]
 #[test]
+#[ignore = "needs a WSL distribution (the ci.yml `wsl` job); run with --ignored test_16"]
 fn test_16_wsl_shell_round_trip() {
-    if std::env::var("KAI_TEST_WSL").as_deref() != Ok("1") {
-        println!("NOTE: KAI_TEST_WSL!=1, skipping the WSL shell round trip");
-        return;
+    match run_wsl_probe(&["-e", "true"], Duration::from_secs(120)) {
+        Ok((Some(0), _)) => {}
+        Ok((code, text)) => panic!(
+            "WSL preflight `wsl.exe -e true` failed (exit {code:?}): {}. Output: {}",
+            wsl_diagnosis(&text).unwrap_or("cause not recognised, see output"),
+            text.trim()
+        ),
+        Err(msg) => panic!(
+            "WSL preflight failed: {} ({})",
+            msg,
+            wsl_diagnosis(&msg).unwrap_or("cause not recognised")
+        ),
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        println!("NOTE: WSL only exists on Windows, skipping the WSL shell round trip");
-    }
-    #[cfg(target_os = "windows")]
-    {
-        match run_wsl_probe(&["-e", "true"], Duration::from_secs(120)) {
-            Ok((Some(0), _)) => {}
-            Ok((code, text)) => panic!(
-                "WSL preflight `wsl.exe -e true` failed (exit {code:?}): {}. Output: {}",
-                wsl_diagnosis(&text).unwrap_or("cause not recognised, see output"),
-                text.trim()
-            ),
-            Err(msg) => panic!(
-                "WSL preflight failed: {} ({})",
-                msg,
-                wsl_diagnosis(&msg).unwrap_or("cause not recognised")
-            ),
+
+    let manager = PtyManager::new();
+    let (emitter, _, _) = TestEventEmitter::new();
+    let session = manager
+        .create_pty(
+            Arc::new(emitter.clone()),
+            PtyCreateOptions {
+                shell_path: Some("wsl.exe".to_string()),
+                args: None,
+                cwd: None,
+                cols: 80,
+                rows: 24,
+                env: None,
+            },
+        )
+        .expect("wsl.exe must start under ConPTY");
+
+    // The typed line contains `$(grep ...)`, never the literal marker, so
+    // `KAI_WSL_1` can only come from the Linux side evaluating it:
+    // /proc/version of a WSL kernel mentions "microsoft".
+    manager
+        .write_to_pty(
+            &session.id,
+            "echo KAI_WSL_$(grep -ci microsoft /proc/version)\n",
+        )
+        .unwrap();
+    // Poll in 1 s steps so a first-run prompt (which only appears on a
+    // console, never through the pipe preflight above) fails within a
+    // second of showing up instead of after the full wait.
+    let mut seen = false;
+    for _ in 0..60 {
+        if emitter.wait_for_output("KAI_WSL_1", 1) {
+            seen = true;
+            break;
         }
-
-        let manager = PtyManager::new();
-        let (emitter, _, _) = TestEventEmitter::new();
-        let session = manager
-            .create_pty(
-                Arc::new(emitter.clone()),
-                PtyCreateOptions {
-                    shell_path: Some("wsl.exe".to_string()),
-                    args: None,
-                    cwd: None,
-                    cols: 80,
-                    rows: 24,
-                    env: None,
-                },
-            )
-            .expect("wsl.exe must start under ConPTY");
-
-        // The typed line contains `$(grep ...)`, never the literal marker, so
-        // `KAI_WSL_1` can only come from the Linux side evaluating it:
-        // /proc/version of a WSL kernel mentions "microsoft".
-        manager
-            .write_to_pty(
-                &session.id,
-                "echo KAI_WSL_$(grep -ci microsoft /proc/version)\n",
-            )
-            .unwrap();
-        // Poll in 1 s steps so a first-run prompt (which only appears on a
-        // console, never through the pipe preflight above) fails within a
-        // second of showing up instead of after the full wait.
-        let mut seen = false;
-        for _ in 0..60 {
-            if emitter.wait_for_output("KAI_WSL_1", 1) {
-                seen = true;
-                break;
-            }
-            if wsl_diagnosis(&emitter.get_text()).is_some() {
-                break;
-            }
+        if wsl_diagnosis(&emitter.get_text()).is_some() {
+            break;
         }
-        assert!(
-            seen,
-            "A WSL shell must evaluate commands inside the Linux kernel ({}). Output: {}",
-            wsl_diagnosis(&emitter.get_text()).unwrap_or("cause not recognised"),
-            emitter.get_text()
-        );
-
-        // KAI_TERMINAL must cross into the Linux shell (via WSLENV), or
-        // `kai <agent>` refuses to run there. As above, the typed line holds
-        // `${KAI_TERMINAL:-unset}`, never the `KAI_ENV_1` marker itself.
-        manager
-            .write_to_pty(&session.id, "echo KAI_ENV_${KAI_TERMINAL:-unset}\n")
-            .unwrap();
-        assert!(
-            emitter.wait_for_output("KAI_ENV_1", 30),
-            "KAI_TERMINAL must reach the WSL shell through WSLENV. Output: {}",
-            emitter.get_text()
-        );
-
-        manager.close_pty(&session.id).unwrap();
     }
+    assert!(
+        seen,
+        "A WSL shell must evaluate commands inside the Linux kernel ({}). Output: {}",
+        wsl_diagnosis(&emitter.get_text()).unwrap_or("cause not recognised"),
+        emitter.get_text()
+    );
+
+    // KAI_TERMINAL must cross into the Linux shell (via WSLENV), or
+    // `kai <agent>` refuses to run there. As above, the typed line holds
+    // `${KAI_TERMINAL:-unset}`, never the `KAI_ENV_1` marker itself.
+    manager
+        .write_to_pty(&session.id, "echo KAI_ENV_${KAI_TERMINAL:-unset}\n")
+        .unwrap();
+    assert!(
+        emitter.wait_for_output("KAI_ENV_1", 30),
+        "KAI_TERMINAL must reach the WSL shell through WSLENV. Output: {}",
+        emitter.get_text()
+    );
+
+    manager.close_pty(&session.id).unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -1857,46 +1849,67 @@ fn test_23c_close_ends_a_shell_that_ignores_sighup() {
 }
 
 // ---------------------------------------------------------------------------
-// 24. Throughput floor with a prompt consumer (CI-06)
+// 24. A prompt consumer receives a whole flood (CI-06), and its throughput (perf tier)
 // ---------------------------------------------------------------------------
 // Flow control must hold a flooding program back from a SLOW reader, never throttle a prompt one.
-// Measured on the development machine (Windows, ConPTY) a prompt consumer receives about 1.3 MB/s
-// of `type`/`cat` output. The floor is a fifth of that: loose enough for a loaded CI runner, tight
-// enough to catch flow control, batching or the output path becoming an order of magnitude slower.
-#[test]
-fn test_24_a_prompt_consumer_keeps_up_with_a_flood() {
-    const FLOOR_BYTES_PER_SEC: f64 = 260_000.0;
+// The functional test checks every line arrives through flow control with a prompt consumer. The
+// throughput floor is a wall-clock number, so it lives in the perf tier (CI2-07): under machine
+// load it failed while nothing was functionally wrong.
+
+/// Floods a prompt consumer with ~2.4 MB of numbered lines; returns (completed, bytes/s, elapsed).
+fn flood_prompt_consumer(tag: &str) -> (bool, f64, Duration) {
     let manager = Arc::new(PtyManager::new());
     let s = start_flow_session(&manager, Some(Duration::ZERO));
     std::thread::sleep(Duration::from_millis(1200));
 
     const LINES: usize = 30_000; // ~2.4 MB
-    let file = write_numbered_file("floor", LINES);
+    let file = write_numbered_file(tag, LINES);
     let started = Instant::now();
     manager
         .write_to_pty(&s.info.id, &cat_command(&file))
         .expect("write");
 
     let last = format!("L{LINES:07}");
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // Functional bound only: a stalled flow-control loop never completes at all.
+    let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline && !s.text.lock().unwrap().contains(&last) {
         std::thread::sleep(Duration::from_millis(20));
     }
     let elapsed = started.elapsed();
-    let received = s.bytes.load(Ordering::SeqCst) as f64;
-    assert!(
-        s.text.lock().unwrap().contains(&last),
-        "the flood never completed"
+    let completed = s.text.lock().unwrap().contains(&last);
+    let rate = s.bytes.load(Ordering::SeqCst) as f64 / elapsed.as_secs_f64();
+    manager.close_pty(&s.info.id).unwrap();
+    let _ = std::fs::remove_file(file);
+    (completed, rate, elapsed)
+}
+
+#[test]
+fn test_24_a_prompt_consumer_receives_a_whole_flood() {
+    let (completed, rate, elapsed) = flood_prompt_consumer("flood");
+    println!(
+        "flood with a prompt consumer: {rate:.0} bytes/s over {elapsed:?} (not asserted here)"
     );
-    let rate = received / elapsed.as_secs_f64();
-    println!("flood throughput with a prompt consumer: {rate:.0} bytes/s over {elapsed:?}");
+    assert!(completed, "the flood never completed within 120 s");
+}
+
+/// Perf tier. Measured on the development machine (Windows 11, ConPTY): about 1.3 MB/s. The
+/// floor is a fifth of that: it catches flow control, batching or the output path becoming an
+/// order of magnitude slower, not noise. Run with `npm run test:perf` (docs/TESTING.md).
+#[test]
+#[ignore = "perf tier: wall-clock threshold; run with npm run test:perf"]
+fn perf_pty_prompt_consumer_flood_throughput() {
+    const FLOOR_BYTES_PER_SEC: f64 = 260_000.0;
+    let (completed, rate, elapsed) = flood_prompt_consumer("floor");
+    assert!(completed, "the flood never completed");
+    println!(
+        "perf: flood throughput with a prompt consumer: {rate:.0} bytes/s over {elapsed:?} \
+         (floor {FLOOR_BYTES_PER_SEC:.0})"
+    );
     assert!(
         rate >= FLOOR_BYTES_PER_SEC,
         "throughput fell to {rate:.0} bytes/s (floor {FLOOR_BYTES_PER_SEC:.0}); \
          the output path or flow control has become much slower"
     );
-    manager.close_pty(&s.info.id).unwrap();
-    let _ = std::fs::remove_file(file);
 }
 
 // ---------------------------------------------------------------------------
@@ -1956,17 +1969,12 @@ fn test_25_powershell_round_trip_and_resize() {
 }
 
 // ---------------------------------------------------------------------------
-// 26. Keystroke-to-echo latency (CI-06: what a terminal is judged on had no gate)
+// 26. Every keystroke echoes (functional), and echo latency stays interactive (perf tier)
 // ---------------------------------------------------------------------------
-#[test]
-fn test_26_keystroke_echo_latency_stays_interactive() {
-    // Measured on a Windows desktop: median 8 ms, worst 20 ms. The limits are far above that
-    // because CI runners (virtualized, antivirus-hooked) have not been measured yet: they catch a
-    // real regression (a stalled reader, a batching delay on the output path), not noise.
-    // Tighten them once CI numbers exist (the println below reports them).
-    const MEDIAN_LIMIT: Duration = Duration::from_millis(150);
-    const WORST_LIMIT: Duration = Duration::from_millis(1500);
 
+/// Types 25 tokens one keystroke run at a time; returns each one's echo time, sorted.
+/// Panics if a token never echoes within 5 s (that is a functional failure, not a slow one).
+fn keystroke_echo_samples() -> Vec<Duration> {
     let manager = PtyManager::new();
     let (emitter, _, _) = TestEventEmitter::new();
     let session = manager
@@ -2012,11 +2020,36 @@ fn test_26_keystroke_echo_latency_stays_interactive() {
         manager.write_to_pty(&session.id, newline).unwrap();
         std::thread::sleep(Duration::from_millis(40));
     }
+    manager.close_pty(&session.id).unwrap();
     samples.sort();
+    samples
+}
+
+#[test]
+fn test_26_every_keystroke_echoes() {
+    let samples = keystroke_echo_samples();
+    assert_eq!(samples.len(), 25);
+    println!(
+        "keystroke echo latency: median {:?}, worst {:?} (not asserted here)",
+        samples[samples.len() / 2],
+        samples[samples.len() - 1]
+    );
+}
+
+/// Perf tier (CI-06 / CI2-07). Measured on a Windows desktop: median 8 ms, worst 20 ms. The
+/// limits are far above that: they catch a stalled reader or a batching delay on the output
+/// path, not noise. Run with `npm run test:perf` (docs/TESTING.md).
+#[test]
+#[ignore = "perf tier: wall-clock threshold; run with npm run test:perf"]
+fn perf_pty_keystroke_echo_latency() {
+    const MEDIAN_LIMIT: Duration = Duration::from_millis(150);
+    const WORST_LIMIT: Duration = Duration::from_millis(1500);
+    let samples = keystroke_echo_samples();
     let median = samples[samples.len() / 2];
     let worst = *samples.last().unwrap();
     println!(
-        "keystroke echo latency: median {median:?}, worst {worst:?} over {} keystroke runs",
+        "perf: keystroke echo latency: median {median:?} (limit {MEDIAN_LIMIT:?}), worst {worst:?} \
+         (limit {WORST_LIMIT:?}) over {} keystroke runs",
         samples.len()
     );
     assert!(
@@ -2027,7 +2060,6 @@ fn test_26_keystroke_echo_latency_stays_interactive() {
         worst <= WORST_LIMIT,
         "worst echo latency {worst:?} is over {WORST_LIMIT:?}"
     );
-    manager.close_pty(&session.id).unwrap();
 }
 
 // ---------------------------------------------------------------------------

@@ -7,6 +7,7 @@ import { resolveDependency, buildReverseImportMap } from "../core/importResolver
 import { registerProject, loadProjectIndex, getProjectIndexPath } from "../core/registry";
 import { detectStaleIndexEntries } from "../core/indexer";
 import type { IndexedSymbol } from "../core/types";
+import { perfTest, recordPerf } from "./helpers/testTiers";
 
 function ts(src: string, file = "src/a.ts") {
   return extractSymbolsAndDeps(src, file, "typescript");
@@ -855,14 +856,23 @@ describe("hostile input stays linear (no quadratic regex scans)", () => {
     ["rust", "c.rs", "#[\n"],
     ["go", "a.go", "import (\n"],
   ];
+  // Functional: every shape is parsed to a result (the 30 s test timeout catches a hang). The
+  // 1.5 s limit is a wall-clock number and lives in the perf tier (CI2-07; docs/TESTING.md).
   for (const [lang, file, unit] of shapes) {
     it(`${file}: ${JSON.stringify(unit)} repeated to 256 KB`, () => {
+      const text = unit.repeat(Math.ceil(SIZE / unit.length));
+      const result = extractSymbolsAndDeps(text, `src/${file}`, lang);
+      expect(Array.isArray(result.symbols)).toBe(true);
+    });
+    perfTest(`${file}: ${JSON.stringify(unit)} repeated to 256 KB parses within 1.5 s`, () => {
       const text = unit.repeat(Math.ceil(SIZE / unit.length));
       const t0 = performance.now();
       const result = extractSymbolsAndDeps(text, `src/${file}`, lang);
       const ms = performance.now() - t0;
       expect(Array.isArray(result.symbols)).toBe(true);
-      expect(ms).toBeLessThan(1500);
+      expect(
+        recordPerf(`symbol extraction, hostile ${file} (256 KB)`, ms, "ms", 1500)
+      ).toBeLessThan(1500);
     });
   }
 

@@ -179,10 +179,12 @@ describe("share_status refresh", () => {
     // Later looks answer at once with what is known...
     events.length = 0;
     slow = true;
-    const started = Date.now();
+    // Proven by order, not by the clock (CI2-07: a 1 s limit failed under load): the answer
+    // still carries the old version and the re-check (1.5 s) has not reported yet, so the
+    // call did not wait for it.
     const again = await ok(svc.handle({ op: "share_status", refresh: true }));
-    expect(Date.now() - started).toBeLessThan(1000);
     expect(claude(again.share)?.version).toBe("fake-agent 1.0.0");
+    expect(events.some((e) => e.event === "share")).toBe(false);
 
     // ...and the re-check's result arrives as a `share` event.
     await waitFor(() => events.some((e) => e.event === "share"));
@@ -740,13 +742,28 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/**
+ * Starts sharing on a port the OS just reported free. Between closing that probe and the
+ * service binding it, another test file running in parallel can take the port (CI2-07: an
+ * "already in use" failure under load), so a lost race picks a new port, a bounded number of
+ * times. Any other failure is returned as it is.
+ */
+async function shareOnFreePort(svc: SharedAgentService) {
+  for (let attempt = 1; ; attempt++) {
+    const port = await freePort();
+    const r = await svc.handle({ op: "share_set", enabled: true, port });
+    const raced = !r.ok && r.error.message.includes(`Port ${port} is already in use`);
+    if (!raced || attempt === 5) return { port, r };
+  }
+}
+
 describe("port", () => {
   it("shares on the chosen port, remembers it, and releases it when sharing stops", async () => {
-    const port = await freePort();
     const a = makeSide("Office-PC", { savedPort: true });
     expect((await ok(a.svc.handle({ op: "share_status" }))).share.port).toBe(8765);
 
-    const on = await ok(a.svc.handle({ op: "share_set", enabled: true, port }));
+    const { port, r: shared } = await shareOnFreePort(a.svc);
+    const on = await ok(Promise.resolve(shared));
     expect(on.share.listening?.port).toBe(port);
     expect(on.share.port).toBe(port);
     const ours = (await a.svc.handle({ op: "port_check", port })) as {
@@ -795,8 +812,8 @@ describe("port", () => {
       const r = await a.svc.handle({ op: "port_check", port });
       expect(r.ok).toBe(false);
     }
-    const port = await freePort();
-    await ok(a.svc.handle({ op: "share_set", enabled: true, port }));
+    const { port, r: shared } = await shareOnFreePort(a.svc);
+    await ok(Promise.resolve(shared));
     const other = port === 65535 ? port - 1 : port + 1;
     const r = await a.svc.handle({ op: "share_set", enabled: true, port: other });
     expect(r.ok).toBe(false);

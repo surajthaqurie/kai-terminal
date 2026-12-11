@@ -7,6 +7,7 @@ import { registerProject } from "../core/registry";
 import { readIndexedSource } from "../core/retrieval";
 import { callTool } from "./helpers/mcpCall";
 import { symlinkOrSkip } from "./helpers/symlink";
+import { skipTestWithout } from "./helpers/testTiers";
 
 /**
  * SEC2-02: directory (and file) links could bypass the excluded-directory rules. The walk
@@ -187,8 +188,7 @@ describe("directory links cannot bypass exclusions (SEC2-02)", () => {
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "EPERM" || code === "EACCES" || code === "ENOSYS" || code === "ENOTSUP") {
-        console.warn(`[symlink skip] links not permitted (${code})`);
-        ctx.skip();
+        skipTestWithout(ctx, "symlinks", false, `links not permitted (${code})`);
       }
       throw err;
     }

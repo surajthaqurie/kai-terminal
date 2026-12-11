@@ -50,13 +50,27 @@ const permissions = (text: string, indent: string) => {
 };
 
 describe("release workflow integrity", () => {
-  it("has the preflight, gate, build, smoke and publish jobs", () => {
-    expect(Object.keys(job)).toEqual(["preflight", "gate", "build", "smoke", "publish"]);
+  it("has the preflight, gate, build, smoke, updater-interop and publish jobs", () => {
+    expect(Object.keys(job)).toEqual([
+      "preflight",
+      "gate",
+      "build",
+      "smoke",
+      "updater-interop",
+      "publish",
+    ]);
   });
 
   it("publishes only from a tag, after every other job succeeded", () => {
     expect(job.publish).toContain("if: startsWith(github.ref, 'refs/tags/v')");
-    expect(needs("publish").sort()).toEqual(["build", "gate", "preflight", "smoke"]);
+    expect(needs("publish").sort()).toEqual([
+      "build",
+      "gate",
+      "preflight",
+      "smoke",
+      "updater-interop",
+    ]);
+    expect(needs("updater-interop").sort()).toEqual(["gate", "preflight"]);
     expect(needs("build").sort()).toEqual(["gate", "preflight"]);
     expect(needs("smoke").sort()).toEqual(["build", "preflight"]);
     // No job may treat a failure as success: nothing continues on error, nothing publishes on always().

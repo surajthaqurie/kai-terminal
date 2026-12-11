@@ -37,6 +37,7 @@ import {
   detectInstalledLspServersCached,
   resetLspDetectionCache,
 } from "../core/lspBridge";
+import { perfTest, recordPerf } from "./helpers/testTiers";
 
 let binDir = "";
 let savedPath: string | undefined;
@@ -70,9 +71,19 @@ describe("language server detection", () => {
 
     expect(detected).toHaveLength(KNOWN_LSP_SERVERS.length);
     expect(detected.every((d) => d.isAvailable && d.version === `${d.command} 9.9.9`)).toBe(true);
-    expect(probes.peak).toBe(KNOWN_LSP_SERVERS.length); // all in flight together
-    // Serial would take PROBE_MS per server; parallel takes about one.
-    expect(elapsed).toBeLessThan(PROBE_MS * KNOWN_LSP_SERVERS.length * 0.75);
+    // All in flight together: this is the functional proof that the probes run in parallel.
+    expect(probes.peak).toBe(KNOWN_LSP_SERVERS.length);
+    console.log(`language server probes took ${elapsed} ms (not asserted here)`);
+  });
+
+  // Perf tier (CI2-07): serial would take PROBE_MS per server; parallel takes about one.
+  perfTest("all probes together take less than three quarters of a serial run", async () => {
+    const started = Date.now();
+    await detectInstalledLspServersAsync();
+    const limit = PROBE_MS * KNOWN_LSP_SERVERS.length * 0.75;
+    expect(recordPerf("language server detection", Date.now() - started, "ms", limit)).toBeLessThan(
+      limit
+    );
   });
 
   it("does not block the event loop while it probes", async () => {

@@ -34,7 +34,7 @@ export const E2E_IDENTIFIER = "com.kai.terminal.e2e";
  * platform and shell (an absolute path written by a POSIX shell is not one on Windows).
  */
 export const BUILD_COMMAND =
-  "CARGO_TARGET_DIR=target/e2e npx tauri build --debug --no-bundle --config src-tauri/tauri.e2e.conf.json";
+  "CARGO_TARGET_DIR=target/e2e npx tauri build --debug --no-bundle --config src-tauri/tauri.e2e.conf.json -- --locked";
 
 let driver: ChildProcess | undefined;
 let home: string | undefined;

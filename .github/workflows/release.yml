@@ -12,11 +12,15 @@ name: Release Packages
 #   requirement again on its own, so no path through the workflow ships an unsigned build from
 #   a tag. A missing or wrong credential names the secret, never its value.
 # - `publish` needs every other job: a failed gate, signature, notarization, installer smoke
-#   test or updater signature stops publication. It verifies the updater signatures
+#   test, updater signature or updater interop check (`updater-interop`: the real signing key
+#   through the real app verifier) stops publication. It verifies the updater signatures
 #   independently, uploads into a draft and makes the release public only after checking it.
 #   A published release is never modified: a new build needs a new version.
 # - Least privilege: the workflow grants `contents: read`; `gate` may also read Actions runs;
 #   only `publish` writes (releases, attestations). Secrets reach only the steps that use them.
+#   Every job has a timeout. src/__tests__/workflowPolicy.test.ts fails if any of this drifts.
+# - Reproducible inputs: every cargo command uses --locked (the committed Cargo.lock) and every
+#   installed tool is pinned to a version.
 
 on:
   push:
@@ -106,6 +110,9 @@ jobs:
       contents: read
       # Read the status of the CI runs for the tagged commit (first step).
       actions: read
+    env:
+      # Environment-gated tests may not skip in the release gate (docs/TESTING.md).
+      KAI_TEST_REQUIRE: git,symlinks,gpg
     steps:
       # This gate runs on Linux only. A failure that shows on Windows or macOS (the PTY tests,
       # the security regression subset, the dependency audit) is caught by the full CI run, so a
@@ -218,13 +225,13 @@ jobs:
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
       - name: Rust Clippy Lint
-        run: cargo clippy --no-default-features --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Rust Unit Tests
-        run: cargo test --no-default-features --manifest-path src-tauri/Cargo.toml --lib
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Real PTY Integration Tests (Linux)
-        run: cargo test --no-default-features --manifest-path src-tauri/Cargo.toml --test pty_integration_tests -- --nocapture
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test pty_integration_tests -- --nocapture
 
       - name: Build Web Frontend Bundle
         run: npm run build
@@ -236,10 +243,10 @@ jobs:
       # Linux, and without it the file would leave out the Windows and macOS crates; it also
       # names crates only used on platforms Kai does not ship, e.g. Android). Names carry
       # _<version>_ like every other release asset.
-      - name: Install cargo-cyclonedx
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+      - name: Install cargo-cyclonedx (pinned version)
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-cyclonedx
+          tool: cargo-cyclonedx@0.5.10
 
       - name: Software bill of materials
         shell: bash
@@ -360,7 +367,8 @@ jobs:
           WINDOWS_CERTIFICATE_PASSWORD: ${{ runner.os == 'Windows' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
         with:
           projectPath: .
-          args: --bundles ${{ matrix.bundles }} --config ${{ env.KAI_TAURI_SIGN_CONFIG || 'src-tauri/tauri.bundled-node.conf.json' }}
+          # Everything after `--` goes to cargo: build exactly the committed Cargo.lock.
+          args: --bundles ${{ matrix.bundles }} --config ${{ env.KAI_TAURI_SIGN_CONFIG || 'src-tauri/tauri.bundled-node.conf.json' }} -- --locked
 
       - name: Verify Windows signatures
         if: runner.os == 'Windows'
@@ -546,9 +554,75 @@ jobs:
   # Publish verified artifacts to GitHub Releases. Runs only when the
   # preflight, gate, every bundle and every smoke test succeeded.
   # ------------------------------------------------------------------
+  # ------------------------------------------------------------------
+  # Updater interop (CI2-06): signs stand-in installers with the REAL
+  # UPDATE_SIGNING_KEY through the real release script, then runs the app's
+  # own verifier (update_verify.rs, ring) on the result with the public key
+  # compiled into the app. ci.yml runs the same check with a throwaway key;
+  # this one proves the production key, the script and the shipped verifier
+  # agree before anything is published. Read-only; the key reaches one step.
+  # ------------------------------------------------------------------
+  updater-interop:
+    name: Updater signature interop (release key -> app verifier)
+    needs: [preflight, gate]
+    if: startsWith(github.ref, 'refs/tags/v') || needs.preflight.outputs.require_signing == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js v24 environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: "npm"
+          cache-dependency-path: "package-lock.json"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.99.0"
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+
+      # The GUI-feature test build embeds the frontend (tauri::generate_context!).
+      - name: Build the web frontend
+        run: npm ci && npm run build
+
+      # Compiled before the key is in the environment, so no build script ever sees it.
+      - name: Compile the updater verification test
+        run: cargo test --locked --features gui-test --manifest-path src-tauri/Cargo.toml --test update_verify --no-run
+
+      - name: Sign stand-in installers with the release key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/updater-interop"
+          mkdir -p "$work/artifacts"
+          VERSION=$(node -p "require('./package.json').version")
+          printf 'interop stand-in, not an installer\n' > "$work/artifacts/kai_${VERSION}_amd64.deb"
+          bash scripts/sign-release-checksums.sh "$work/artifacts" "$work/signed" src-tauri/update-public-key.hex
+
+      - name: The app's verifier accepts it with the compiled-in key
+        run: |
+          set -euo pipefail
+          KAI_TEST_SIGNED_RELEASE_DIR="$RUNNER_TEMP/updater-interop/signed" \
+            cargo test --locked --features gui-test --manifest-path src-tauri/Cargo.toml --test update_verify -- \
+            --ignored --exact verifies_the_openssl_signed_release_files --nocapture 2>&1 | tee interop-test.log
+          grep -q "test result: ok. 1 passed" interop-test.log
+
   publish:
     name: Publish GitHub Release
-    needs: [preflight, gate, build, smoke]
+    needs: [preflight, gate, build, smoke, updater-interop]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
