@@ -292,7 +292,7 @@ jobs:
       # names crates only used on platforms Kai does not ship, e.g. Android). Names carry
       # _<version>_ like every other release asset.
       - name: Install cargo-cyclonedx (pinned version)
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-cyclonedx@0.5.10
 
