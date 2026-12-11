@@ -214,7 +214,18 @@ names the app's origins, and messages go only to the validated parent origin, ne
 
 ## 3. Verification (merged tree, Windows 11, run one after another)
 
-See the table at the end of this file (filled in from the final run).
+| Check | Result |
+| :--- | :--- |
+| `npm run typecheck`, `format:check`, `lint:eslint` | clean |
+| `npm run ipc:contract` | 75 commands, no violations |
+| `npm run build` + bundle budget | ok (App 172.3 / 180 kB, index 75.5 / 78 kB, all JS 386.3 / 410 kB, CSS 26.3 / 28 kB) |
+| `npm run test:ci` | 278 files: **3,946 passed, 0 failed, 51 skipped** (each listed with its reason: perf tier, file symlinks without Developer Mode, platform-only) |
+| `cargo fmt --check`; clippy `--no-default-features` and GUI, `-D warnings` | clean |
+| `cargo test --no-default-features --lib` | 430 passed, 2 ignored |
+| `cargo test --test pty_integration_tests` | 38 passed, 4 ignored; **twice**, the second run alongside another cargo build (the load that broke 7 tests before P2-11) |
+| GUI-feature tests (`window_acl`, `update_verify`, `update_flow`, `event_routing`, `blocking_pool`) | 34 passed, 1 ignored |
+| E2E | not run (no msedgedriver on this machine) |
+| Linux, macOS, ARM64, WSL | not run here; the first CI run of the pull request is the check |
 
 ## 4. Still open
 
