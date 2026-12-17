@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -34,6 +34,39 @@ afterEach(() => {
   fs.rmSync(projectDir, { recursive: true, force: true });
 });
 
+/**
+ * Repeats `write` (given a new number each time, so the content differs) until `done`. A watch
+ * need not deliver yet when `fs.watch` returns: macOS starts its event stream in the background,
+ * and restarts it for every watch added, so a single early change can go unseen.
+ */
+async function writeUntil(write: (n: number) => void, done: () => boolean): Promise<void> {
+  const deadline = Date.now() + 15000;
+  for (let n = 0; !done(); n++) {
+    if (Date.now() > deadline) throw new Error("the watcher reported no change within 15 s");
+    write(n);
+    for (let i = 0; i < 20 && !done(); i++) await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+/** Waits until the watcher delivers events, then until the refreshes that caused are over. */
+async function waitUntilWatching(refreshes: () => number): Promise<void> {
+  const start = refreshes();
+  await writeUntil(
+    (n) => fs.writeFileSync(path.join(projectDir, "src", "armed.ts"), `export const n = ${n};\n`),
+    () => refreshes() > start
+  );
+  await waitUntilQuiet(refreshes);
+}
+
+/** Waits until no refresh has finished for a second. */
+async function waitUntilQuiet(refreshes: () => number): Promise<void> {
+  let last = -1;
+  while (last !== refreshes()) {
+    last = refreshes();
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
 describe("isWatchRelevantPath", () => {
   it("ignores excluded and dot directories, keeps source paths", () => {
     expect(isWatchRelevantPath(path.join("node_modules", "x", "index.js"))).toBe(false);
@@ -51,26 +84,30 @@ describe("startGraphWatcher", () => {
     await indexProject(meta);
     expect(getGraphFreshness(loadProjectIndex(meta.id))).toBe("fresh");
 
-    const refreshed = new Promise<string>((resolve) => {
-      const watcher = startGraphWatcher(projectDir, {
-        debounceMs: 100,
-        onRefresh: (outcome) => {
-          watcher.close();
-          resolve(outcome);
-        },
-        log: () => {},
-      });
-      // Edit after the watcher is armed (new file => untracked => stale).
-      setTimeout(() => {
-        fs.writeFileSync(path.join(projectDir, "src", "b.ts"), "export const b = 2;\n");
-      }, 100);
+    let refreshed: string | undefined;
+    const watcher = startGraphWatcher(projectDir, {
+      debounceMs: 100,
+      onRefresh: (outcome) => {
+        watcher.close();
+        refreshed = outcome;
+      },
+      log: () => {},
     });
+    try {
+      // A new file => untracked => stale.
+      await writeUntil(
+        (n) => fs.writeFileSync(path.join(projectDir, "src", "b.ts"), `export const b = ${n};\n`),
+        () => refreshed !== undefined
+      );
+    } finally {
+      watcher.close();
+    }
 
-    expect(await refreshed).toBe("refreshed");
+    expect(refreshed).toBe("refreshed");
     const after = loadProjectIndex(meta.id);
     expect(after?.files["src/b.ts"]).toBeDefined();
     expect(getGraphFreshness(after)).toBe("fresh");
-  }, 20000);
+  }, 40000);
 
   it("does nothing for changes inside excluded directories and stops on close", async () => {
     const meta = registerProject(projectDir);
@@ -90,7 +127,7 @@ describe("startGraphWatcher", () => {
     fs.writeFileSync(path.join(projectDir, "src", "c.ts"), "export const c = 3;\n");
     await new Promise((r) => setTimeout(r, 500));
     expect(refreshes).toBe(0);
-  }, 20000);
+  }, 40000);
 });
 
 /** A project with folders the index never reads next to ordinary ones. */
@@ -124,13 +161,14 @@ async function refreshesAfter(
     log: () => {},
   });
   try {
-    await new Promise((r) => setTimeout(r, 100));
+    await waitUntilWatching(() => refreshes);
+    const before = refreshes;
     act();
     await new Promise((r) => setTimeout(r, ms));
+    return refreshes - before;
   } finally {
     watcher.close();
   }
-  return refreshes;
 }
 
 describe("P5: only folders the index can reach count", () => {
@@ -171,7 +209,7 @@ describe("P5: only folders the index can reach count", () => {
         600
       );
       expect(n).toBe(0);
-    }, 20000);
+    }, 40000);
 
     it(`${label}: a change in a nested source folder refreshes the graph`, async () => {
       layOutNoise();
@@ -184,7 +222,7 @@ describe("P5: only folders the index can reach count", () => {
       expect(n).toBeGreaterThan(0);
       const index = loadProjectIndex(registerProject(projectDir).id);
       expect(index?.files["src/sub/n.ts"]).toBeDefined();
-    }, 20000);
+    }, 40000);
   }
 
   it("per-folder watching picks up a folder created after it started", async () => {
@@ -199,15 +237,20 @@ describe("P5: only folders the index can reach count", () => {
       log: () => {},
     });
     try {
+      await waitUntilWatching(() => refreshes);
+      const started = refreshes;
       fs.mkdirSync(path.join(projectDir, "src", "later"));
-      await new Promise((r) => setTimeout(r, 1000));
+      await vi.waitFor(() => expect(refreshes).toBeGreaterThan(started), { timeout: 10000 });
+      // Only a watch on the new folder itself can report what is written in it from here on.
+      await waitUntilQuiet(() => refreshes);
       const before = refreshes;
+      // One write only: on Windows, repeated ones also show up as a change of `src/later`
+      // itself, which the watch on `src` reports.
       fs.writeFileSync(path.join(projectDir, "src", "later", "l.ts"), "export const l = 1;\n");
-      await new Promise((r) => setTimeout(r, 2000));
-      expect(refreshes).toBeGreaterThan(before);
+      await vi.waitFor(() => expect(refreshes).toBeGreaterThan(before), { timeout: 10000 });
       expect(loadProjectIndex(meta.id)?.files["src/later/l.ts"]).toBeDefined();
     } finally {
       watcher.close();
     }
-  }, 20000);
+  }, 40000);
 });

@@ -2264,6 +2264,11 @@ fn wait_for_marker(emitter: &TestEventEmitter) {
     );
 }
 
+/// How far the output a test sees may trail the session state (see `assert_running_until_done`).
+/// Far above the real lag (a few ms) for busy machines, and well below the length of the work
+/// under test, so a session that turns idle mid-work still fails.
+const OUTPUT_LAG_LIMIT: Duration = Duration::from_millis(500);
+
 /// Runs `command` (which prints `start` before its in-process work and `done` after it) and
 /// checks that the session is running work the whole time in between, then idle again.
 /// `start` and `done` must not appear in the echo of the typed command itself.
@@ -2294,12 +2299,22 @@ fn assert_running_until_done(
         if emitter.get_text().contains(done) {
             break; // finished between the two reads
         }
-        assert_eq!(
-            r.running,
-            ids,
-            "in-process work must be running work, got {r:?}; output: {:?}",
-            emitter.get_text()
-        );
+        if r.running != ids {
+            // The reader thread acts on the closing prompt marker at once, while the output
+            // thread still holds the same bytes for a few ms to batch them: a session that just
+            // finished reads as idle slightly before `done` shows up here. That is correct only
+            // if `done` is already on its way; idle in the middle of the work is the bug.
+            let idle_at = Instant::now();
+            while !emitter.get_text().contains(done) {
+                assert!(
+                    idle_at.elapsed() < OUTPUT_LAG_LIMIT,
+                    "in-process work must be running work, got {r:?}; output: {:?}",
+                    emitter.get_text()
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            break;
+        }
         seen_running += 1;
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -2327,7 +2342,7 @@ fn test_running_work_sees_cmd_builtins_and_children() {
         &manager,
         &emitter,
         &session.id,
-        "echo R1_^START & for /l %i in (1,1,400000) do @if %i==400000 echo R1_^DONE\r\n",
+        "echo R1_^START & for /l %i in (1,1,2000000) do @if %i==2000000 echo R1_^DONE\r\n",
         "R1_START",
         "R1_DONE",
     );
