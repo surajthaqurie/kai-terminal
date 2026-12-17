@@ -91,7 +91,10 @@ step "4. App signature and notarization"
 if [ "$REQUIRE" -eq 1 ]; then
   codesign --verify --deep --strict --verbose=2 "$APP" || fail "the app's signature does not verify"
   codesign --verify --strict "$NODE_BIN" || fail "the bundled Node.js is not signed"
-  codesign -d --entitlements - "$NODE_BIN" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit' ||
+  # Read all the output before searching it: `grep -q` on a pipe exits at the first match, and with
+  # pipefail the writer's broken pipe would then fail the check.
+  entitlements="$(codesign -d --entitlements - "$NODE_BIN" 2>/dev/null)" || fail "the entitlements of the bundled Node.js could not be read"
+  grep -q 'com.apple.security.cs.allow-jit' <<<"$entitlements" ||
     fail "the bundled Node.js lacks its JIT entitlement"
   xcrun stapler validate "$APP" || fail "no notarization ticket is stapled to the app"
   assess execute "$APP"

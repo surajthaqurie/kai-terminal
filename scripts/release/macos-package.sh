@@ -174,7 +174,10 @@ if [ "$SIGN" -eq 1 ]; then
     [ -n "$kc" ] && ORIGINAL_KEYCHAINS+=("$kc")
   done < <(security list-keychains -d user)
   security list-keychains -d user -s "$KC" ${ORIGINAL_KEYCHAINS[@]+"${ORIGINAL_KEYCHAINS[@]}"}
-  security find-identity -v -p codesigning "$KC" | grep -qF "$APPLE_SIGNING_IDENTITY" ||
+  # Read all the output before searching it: `grep -q` on a pipe exits at the first match, and with
+  # pipefail the writer's broken pipe would then fail the check.
+  identities="$(security find-identity -v -p codesigning "$KC")" || fail "the signing identities in the temporary keychain could not be listed"
+  grep -qF "$APPLE_SIGNING_IDENTITY" <<<"$identities" ||
     fail "APPLE_SIGNING_IDENTITY does not name a valid code-signing identity in APPLE_CERTIFICATE"
   echo "signing identity found in the temporary keychain"
   if [ "$NOTARY_MODE" = api-key ]; then
@@ -226,7 +229,8 @@ if [ "$SIGN" -eq 1 ]; then
   printf '%s\n' "$details" | grep -E '^(Identifier|TeamIdentifier|Authority|Timestamp|CodeDirectory)' || true
   printf '%s\n' "$details" | grep -qE 'flags=0x[0-9a-f]*\(runtime\)|flags=.*runtime' || fail "the app was signed without the hardened runtime"
   printf '%s\n' "$details" | grep -qx "TeamIdentifier=$APPLE_TEAM_ID" || fail "the app's team identifier is not APPLE_TEAM_ID"
-  codesign -d --entitlements - "$NODE_BIN" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit' ||
+  entitlements="$(codesign -d --entitlements - "$NODE_BIN" 2>/dev/null)" || fail "the entitlements of the bundled Node.js could not be read"
+  grep -q 'com.apple.security.cs.allow-jit' <<<"$entitlements" ||
     fail "the bundled Node.js lacks its JIT entitlement (it would crash under the hardened runtime)"
 
   step "5. Notarize and staple the app"
