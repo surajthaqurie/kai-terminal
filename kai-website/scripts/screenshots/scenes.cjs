@@ -14,12 +14,12 @@ const kai = (s) => `${cyan('[kai]')} ${s}`;
 
 /** Left pane of the main window: health, code map status and an AI agent run. */
 const main =
-  run('kai health', [green('✔ Kai v0.2.3 is ready'), '', green('✔ Fast and private · Free')]) +
+  run('kai health', [green('✔ Kai v0.2.4 is ready'), '', green('✔ Fast and private · Free')]) +
   run('kai graph status', [
     kai('Graph Status for "web-app":'),
     '  Files Indexed:   214',
     '  Symbols Indexed: 1,862',
-    '  Last Indexed:    2026-12-04T09:41:07.512Z',
+    '  Last Indexed:    2026-12-17T09:41:07.512Z',
     dim("Tip: Run 'kai graph update [path]' to force re-indexing."),
   ]) +
   run('kai claude .', [
@@ -60,7 +60,7 @@ const TEAMS_TABS = [
 ];
 
 /* `kai teams` view model, shaped like viewModel() in src/cli/teams/app.ts. */
-const msg = (id, time, from, text, mine = false) => ({ id, time, day: '2026-12-04', from, mine, system: false, text, images: [], files: [] });
+const msg = (id, time, from, text, mine = false) => ({ id, time, day: '2026-12-17', from, mine, system: false, text, images: [], files: [] });
 const TEAMS_VM = {
   headerLeft: 'Platform Engineering › # Releases',
   headerRight: 'synced 09:44  ● Sam Rivera',

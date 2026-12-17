@@ -116,7 +116,7 @@ export function GuidePage() {
               </Link>
             </div>
             <p style={small}>
-              On a Mac, if macOS says Kai &ldquo;is damaged&rdquo;, see the <Link to="/faq">FAQ</Link>: the app is not signed yet, and the fix takes one command.
+              On a Mac, if macOS says Kai &ldquo;is damaged&rdquo;, see the <Link to="/faq">FAQ</Link>. If Git or Node.js is missing, Kai offers to install it after the first launch.
             </p>
           </StepCard>
 

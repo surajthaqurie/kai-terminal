@@ -62,7 +62,7 @@ async function ensureDevServer() {
   throw new Error('The Vite dev server did not start on port 1420.');
 }
 
-async function open(browser, { theme = 'kai-dark', layout = null } = {}) {
+async function open(browser, { theme = 'kai-dark', layout = null, scene = {} } = {}) {
   const ctx = await browser.newContext({
     viewport: { width: W, height: H },
     deviceScaleFactor: SCALE,
@@ -78,13 +78,14 @@ async function open(browser, { theme = 'kai-dark', layout = null } = {}) {
       localStorage.setItem('terminal_active_tab_v1', '0');
     }
     localStorage.setItem('kai_renderer', 'dom'); // WebGL draws incompletely in a headless browser
-    localStorage.setItem('kai_cache_janitor_version', '0.2.3');
+    localStorage.setItem('kai_cache_janitor_version', '0.2.4');
     localStorage.setItem('kai_update_last_check', String(Date.now()));
     localStorage.setItem('kai_user_settings', JSON.stringify({
       theme, fontSize: 14, autoCheckUpdates: false, autoRestoreSession: !!layout, version: 1,
       _fontDefaultMigrated: true, _keybindingsMigrated: true, _terminalDefaultsMigrated: true, _musicKeysMigrated: true,
     }));
   }, [theme, layout]);
+  await page.addInitScript((scene) => { window.__scene = scene; }, scene);
   await page.addInitScript({ path: path.join(__dirname, 'fake-backend.js') });
   await page.goto(APP_URL, { waitUntil: 'networkidle' });
   await page.waitForFunction(() => window.__ptys && window.__ptys.length > 0);
@@ -140,6 +141,29 @@ const SCENES = {
       if (await rules.count()) await rules.first().click();
     }),
   'shared-agent': (b) => aiPanel(b, 'Shared Agent', 'shared-agent.png'),
+
+  // A tab's right-click menu while a second Kai window is open.
+  async windows(browser) {
+    const { ctx, page } = await open(browser, { layout: S.TABS, scene: { otherWindows: ['term-2'] } });
+    const [left, right] = await ptys(page, 2);
+    await write(page, left, S.main);
+    await write(page, right, S.tests);
+    await page.locator('[role=tab]').filter({ hasText: 'web-app' }).first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Merge all windows here' }).waitFor({ timeout: 5000 });
+    await save(page, 'windows.png');
+    await ctx.close();
+  },
+
+  // First launch on a computer without Git and Node.js. The setup opens by itself.
+  async setup(browser) {
+    const { ctx, page } = await open(browser, { scene: { newPc: true } });
+    const [id] = await ptys(page, 1);
+    await write(page, id, S.PROMPT);
+    await page.getByRole('dialog', { name: 'Set up dependencies' }).waitFor({ timeout: 20000 });
+    await page.getByText('Install everything missing').waitFor();
+    await save(page, 'setup.png');
+    await ctx.close();
+  },
 
   async 'git-changes'(browser) {
     const { ctx, page } = await open(browser);

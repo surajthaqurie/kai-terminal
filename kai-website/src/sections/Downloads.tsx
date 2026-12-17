@@ -63,7 +63,7 @@ export function Downloads({ rel: serverRel, showHead = true }: { rel: Serializab
           label: 'Mac Installer',
           format: '.dmg',
           arch: 'ARM64',
-          desc: 'For M1, M2, M3 and M4 Macs. Open the file and drag Kai to Applications. Unsigned build — see Gatekeeper fix below.',
+          desc: 'For M1, M2, M3 and M4 Macs. Open the file and drag Kai to Applications.',
           recommended: true,
         },
         {
@@ -76,7 +76,7 @@ export function Downloads({ rel: serverRel, showHead = true }: { rel: Serializab
       ],
       cmd: `open kai_${rel.short}_aarch64.dmg`,
       cmdLabel: 'Open and install',
-      note: 'Unsigned build: if macOS says "kai is damaged", run xattr -cr /Applications/Kai.app, then right-click Kai > Open.',
+      note: 'v0.2.3 and earlier are unsigned: if macOS says one of those "is damaged", run xattr -cr /Applications/Kai.app, then right-click Kai > Open.',
     },
     {
       id: 'linux',

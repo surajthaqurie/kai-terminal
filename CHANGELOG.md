@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.2.4
+
+### Patch Changes
+
+- Website and README refresh for 0.2.4: new screenshots of every screen, two new ones (moving tabs between windows, Set Up Dependencies), feature cards and FAQ answers for several windows, running-work protection and dependency setup, and install notes that say only v0.2.3 and earlier are unsigned.
+
+- 3feaaa5: Fixes found by the first CI run of the reliability and release work on every platform.
+
+  - **Merging windows**: a tab's right-click menu now always lists the windows that are open at that moment. On Linux, **Merge all windows here** and **Move to ...** could be missing after a tab was moved to a new window, because the list was only read again when the window got focus.
+  - **Windows builds**: the bundled Node.js signature check gives the gpg that comes with Git for Windows the POSIX paths it expects, and a failed key import now shows everything gpg said.
+  - **Windows updates**: when Kai was started from PowerShell 7, the install helper could not read code signatures, took a signed Kai for an unsigned one and skipped the check that the update comes from the same publisher (the signed checksums were still checked). The helper now runs without PowerShell 7's module path, and refuses the update if it cannot read the signature of the running Kai.
+  - **macOS packaging**: an app whose `Info.plist` cannot be read is packaged under the bundle's own name; before, the error text was taken for the name of the executable.
+
+- cba9e3a: Set Up Dependencies: on a clean computer Kai now says what is missing and installs it for you. A few seconds after the first launch, if Git or Node.js and npm are missing, a setup window lists each tool with its status and an **Install** button. It is also in the command palette ("Set Up Dependencies") and in Diagnostics ("Check dependencies"). The AI coding CLIs (Claude Code, Codex, Gemini CLI, opencode, GitHub Copilot CLI) are listed as optional.
+
+  - **Every OS**: winget, then Scoop, then Chocolatey on Windows; Homebrew on macOS (Apple's Command Line Tools for Git when Homebrew is missing); apt, dnf, yum, pacman, zypper or apk on Linux; the host's package manager inside the Flatpak. Without a package manager, each tool links to its official download page.
+  - **One click for everything missing**: when more than one tool is missing, **Install missing tools** installs them all from one terminal tab (one package-manager call, so one `sudo` prompt on Linux). Tools already installed are skipped, and only Kai's dependencies are installed: no editors or other apps, and the AI CLIs stay optional.
+  - **Installs run where you can see them**: Install opens a new terminal tab and types the command, so `sudo` passwords, Windows permission prompts and package-manager questions reach you. On Windows the tab uses PowerShell, not WSL or Git Bash.
+  - **Checks that match reality**: macOS's built-in `git` stub only counts when the Command Line Tools are installed. Node.js older than 18, or Node.js without npm, is reported. Kai's own bundled Node.js never counts. `npm install -g` uses `sudo` only when the global folder belongs to root, and Windows uses `npm.cmd`, which a fresh Windows' PowerShell execution policy cannot block.
+  - **No restart needed**: **Re-check** picks up the PATH a fresh install saved (from the Windows registry, or from the login shell plus Homebrew's folder on macOS/Linux), so new tabs and the Git features find the tool right away. Closing the window keeps it from appearing at launch again until something else goes missing.
+
+- 47b30e3: Code map: `index.json` is now compact and no longer stores the symbol lookup twice (it is rebuilt on load), so it is about 55-65% smaller and loads with about half the peak memory. A large map is parsed once per change instead of twice per MCP call. Existing maps keep working and are rewritten in the new format on their next refresh. The file cap is now at most 30,000 files (`KAI_MAX_INDEX_FILES`, was 50,000, which could exceed JavaScript's string limit and crash the save); a map over 256 MB fails with a clear message and the previous map is kept.
+- 50f4c8c: Several windows, and tabs that can be dragged out into their own window.
+
+  - **New window** (`Ctrl+Shift+N`, the `⋯` menu, the command palette, or launching Kai again) opens another independent Kai window in the same app. Closing one window ends only its shells; the app quits when the last window closes. Only the first window saves the layout, plays music and checks for updates.
+  - **Drag a tab out of the tab bar** and release to move it into a new window with its shell still running: the scrollback and any running command come along, and nothing printed during the move is lost. **Move tab to new window** in the tab's right-click menu and the palette does the same without dragging. If the window cannot open, the tab stays where it was.
+  - The Windows snap-layouts popup stays with the first window; extra windows use the normal maximize button.
+  - A split pane no longer shows a folder heading ("kai-terminal") at its top, and the app icon at the far left of the header is gone (the tab icons stay).
+
+- 47b30e3: Running work, updates and window safety.
+
+  - **Commands running inside a Windows shell are protected.** Closing a tab, pane or window, loading a workspace, switching a terminal's shell, installing an update or quitting now asks first while a PowerShell cmdlet or script (`Start-Sleep`, `.\build.ps1`), a cmd built-in (`for`, `copy`) or any command in a WSL shell is running. Before, these looked idle and were ended without a question. Kai learns this from an invisible prompt marker its shells now draw; a Windows shell without one (an uninstrumented shell, or a profile that replaces the prompt) is treated as busy, so closing it asks.
+  - **No terminal slips past the question.** A pane still reconnecting after a reload or a tab move is included in every check. Closing the last window checks every terminal the app runs, including any the window does not show. A shell that finishes starting just after its window closed is ended instead of running unseen. A reload while a tab's shell is starting no longer adds a "Recovered" tab. If more than 8 MB of output had to be skipped while a tab was moving, the terminal says so. Replies to terminal queries from a program started right after an agent finishes are no longer dropped.
+  - **Moving a tab:** a tab of eight panes with very colourful scrollback no longer fails to move to a new window.
+  - **Updates:** when Kai itself is signed, an update must carry the same Windows publisher or the same macOS team, and pass Gatekeeper on macOS, before it is installed. Fedora, RHEL and openSUSE get the `.rpm`. A stable install is never offered a pre-release, and `-rc` versions sort before the release.
+  - **Music player and windows:** the YouTube player is sandboxed and can no longer navigate Kai's window. Its own links (logo, title, "Watch on YouTube") do nothing; use "Open in browser". Kai's windows load only Kai's own page.
+  - **Shared Agent:** another device on the network that knows a PC's id can no longer end that PC's chat sessions or fill the host's session table. Each run's working folder is private, emptied before the run and removed after it.
+
+- 47b30e3: MCP and CLI: secret values are now redacted from every text taken from your files, not only symbol signatures: `kai_read_range` source, `kai_search_code` snippets, `kai_get_context` excerpts and project rule files show `<redacted>` in place of passwords, API tokens (including Stripe test, Hugging Face, SendGrid, JWTs), `Authorization` values, credentials in URLs and connection strings, webhook secrets and unquoted `.env` / YAML / INI / `.properties` / XML values of secret-named settings. Line numbers are unchanged and results list the `redactedLines`. Redaction now runs in linear time (a crafted 512 KB line used to stall it for minutes). Also: more credential file names are never indexed (`.env-prod`, `.env_local`, `prod.env`, `.env~`, `wp-config.php`, `.my.cnf`, ...); requested paths with an NTFS stream suffix (`.env::$DATA`) or, on Windows, a trailing dot or space are refused; a file reached through a link to a folder is judged by its real path against `.gitignore`; and a file read is refused if a folder above it was swapped for a link after the path was checked.
+- 5147d92: Releases are now signed, notarized and installer-tested before they are published, and in-app updates are checked more strictly.
+
+  - **Signed releases are required**: a release tag no longer publishes unless the Windows installers are Authenticode-signed, the macOS app and disk image are signed with a Developer ID, notarized by Apple and stapled, and the update checksums are signed. A missing or wrong credential stops the release in its first minute, naming the secret (never its value).
+  - **macOS packaging fixed**: the app is now signed and notarized before the disk image is made from it. Earlier releases signed the app after the disk image had been built, so the downloaded app was not signed.
+  - **Every installer is tried before publishing**: each Windows (NSIS, MSI, ARM64), macOS (Apple Silicon, Intel) and Linux (`.deb`, `.rpm` on Fedora, AppImage; x86_64 and ARM64) installer is installed on a clean machine, launched until its window shows, and uninstalled. Any failure stops the release.
+  - **Releases are final**: a published release is never re-uploaded; the release is assembled as a draft and made public only after its files are checked.
+  - **Updates**: the version is now read from the signed installer name, so an old signed installer offered under a newer release tag is refused. The background installer checks the file's hash again right before installing it (and on Windows keeps it locked until the install ends), and records the outcome in `update-helper.log`.
+
+- 5147d92: Reloading a window keeps its terminals, the project index follows `.gitignore` files exactly like git, and each window may do only what it needs.
+
+  - **Reload keeps your terminals**: if a window's page reloads (the webview recovering from a crash, or F5 in a development build), its shells keep running and the window comes back with the same tabs, attached to them: the screen, then what was printed meanwhile, then live output. Nothing is started twice. A shell the window cannot place goes into a "Recovered" tab instead of disappearing. In the released app F5 and Ctrl+R no longer reload the window by accident.
+  - **`.gitignore` like git**: nested `.gitignore` and `.ignore` files, `!` re-includes, `**`, character classes and escapes now behave as in git, using the widely used `ignore` library. A broken or pathological pattern is skipped instead of slowing down or breaking indexing, and each ignore file is read once per scan.
+  - **Tighter window permissions**: the music mini player and the popped-out Shared Agent chat can no longer send app events to other windows or reach window and system features they do not use, and the chat window can only chat (it cannot change sharing, invites or the firewall). The backend checks which window is asking. Every command's allowed windows are now listed in one reviewed table that the tests enforce.
+
+- 5147d92: Kai no longer ends running commands without asking when you switch a terminal's shell, install an update or quit.
+
+  - **One rule everywhere**: a terminal at its prompt is safe to end; a terminal running a command, or one Kai cannot check, is asked about first. Nothing running means no question. Cancel leaves everything as it was, and if a command starts while the question is open you are asked again.
+  - **Updates**: when installing would end running commands (in any window), Kai asks first. Cancel keeps the downloaded, verified update ready, and "Install now" installs it later without downloading again. A double click starts one install.
+  - **Quitting**: on macOS, Cmd+Q and the app menu's Quit now ask first, like closing the last window. If the window cannot answer, Kai no longer closes it on a timer while commands run; pressing close again closes it.
+  - **Shell switching**: a terminal Kai cannot check is now treated like a busy one: it is left alone and the new shell opens beside it.
+
+- 5147d92: Kai's code map no longer lets links, alternative paths or symbol signatures expose files and secrets it is meant to keep out.
+
+  - **Links**: a link inside a project is judged by where it leads as well as by its name. A folder link to `.git`, `node_modules`, a hidden or `.gitignore`d folder, or a file link to `.env` or `.git/config`, is not indexed and cannot be read through the MCP tools.
+  - **Secrets in signatures**: symbol signatures and import paths stored in the index and returned by `kai_find_symbol` and `kai_plan_task` no longer contain secret values. Passwords and keys assigned to names like `DB_PASSWORD` or `apiKey`, known token formats, private keys and passwords in connection URLs are replaced with `<redacted>`. Existing indexes are rebuilt on their next refresh.
+  - **One policy**: indexing, the freshness check, every MCP read path, Code Mode path hints and project rule files now share one list of credential files and folders (more of them: `.git-credentials`, `.pgpass`, `*.tfstate`, `*.tfvars`, `kubeconfig`, `.envrc`, key stores, and anything inside `.git`, `.ssh`, `.aws`, ...) and one secret detector, so a file one part refuses cannot be served by another.
+
+- 7249155: Shared Agent: use a joined PC's agent from the terminal, and the Connected PCs fixes.
+
+  - **Fixed "Invalid id."** under a connected PC's **Usage**, and **Remove**, **Disconnect**, **Agent settings → Save** and **Cancel invite** silently doing nothing in the desktop app. The desktop shell numbers every request with an `id` field, which overwrote the PC's or invite's `id`; those requests now use `deviceId` / `inviteId`.
+  - **Windows Firewall check**: while sharing, the Share screen says whether Windows Firewall lets other PCs reach the port. If not (the usual reason the same-network address works on this PC but not from any other), **Allow on my network** adds one inbound rule for that port, limited to the local subnet, after Windows asks for permission.
+  - **Connected PCs**: the address, last seen and request count wrap instead of being cut off; every PC can be removed (connected ones too, with a confirm), **Clear disconnected** removes all disconnected PCs at once, and an open Usage or Agent settings panel closes with its PC.
+  - **Use in terminal**: each joined PC in **Use a shared agent** has a switch. Switch it on for one PC and, until you switch it off, `kai claude` and `kai opencode` in any Kai Terminal tab chat with that PC's agent: no PC name to type. Answers stream in, `/attach <file>` sends a file with the next message, `/new` starts over, Ctrl+C stops an answer, and `-p "…"` asks once and prints the answer. Tokens count toward that PC in the panel. Leaving the PC switches it off. Refused inside an AI agent's session, like Shared Agent itself.
+
+- 1246b26: MCP: agent sessions share one index refresh. Every agent session runs its own `kai mcp` server; when the code map went stale they each rebuilt it in turn. Now a session that finds another one rebuilding waits for it (without freezing its own requests) and reuses the result, and requests inside one session no longer rebuild side by side.
+- 7d3ecc4: Changing a terminal's shell from the footer no longer stops anything. It used to restart the terminal after a confirmation, which ended whatever was running in it (a build, a dev server, ssh, an agent).
+
+  - **Idle terminal**: it switches to the new shell right away, with no question. It keeps its pane and folder, the output already on screen stays above a dim `── <shell> ──` line, and the next command runs in the new shell.
+  - **Command still running**: that terminal is left alone. The chosen shell opens in a new pane beside it, in the same folder, and takes the focus. If the tab has no room for another pane, it opens in a new tab. A short notice says what happened.
+
 ## 0.2.3
 
 ### Patch Changes

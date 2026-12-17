@@ -50,7 +50,7 @@ kai health
 Output:
 
 ```text
-✔ Kai v0.2.3 is ready
+✔ Kai v0.2.4 is ready
 
 ✔ Fast and private · Free
 ```

@@ -24,6 +24,10 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
+<p align="center">
+  <img src="docs/screenshot-app.png" alt="Kai Terminal with three coloured tabs; the first is split, with kai health, kai graph status and kai claude on the left and npm test on the right" width="900">
+</p>
+
 ---
 
 ## Contents
@@ -54,12 +58,15 @@ Kai is free and open source under the MIT license. There is no account and no te
 ## Features
 
 - **Fast and lightweight.** A native app built with Tauri 2 and Rust (`portable-pty`), with GPU rendering through `xterm.js`. About 30 MB of memory with one tab.
+- **Several windows.** Drag a tab out into its own window with its command still running, and merge windows back together.
+- **Asks before it ends your work.** Closing, quitting, updating and switching shells never stop a running command without a question.
+- **Sets up a new computer.** If Git or Node.js is missing, Kai shows what you need and installs it with your system's package manager.
 - **Works with your AI tools.** Claude Code, Cursor, Codex, Gemini CLI, GitHub Copilot, Windsurf, Cline, OpenCode, Aider and Antigravity. Kai detects them and connects them for you.
 - **Private by default.** Code maps live in `~/.kai/`, outside your repository. Source files are never changed or executed, and secret files such as `.env` are skipped.
 - **Azure DevOps for your AI tools.** One command lets your AI tools read work items, pull requests and builds, read-only unless you choose otherwise.
 - **Microsoft Teams in a tab.** Read and answer your chats and channels without leaving the terminal.
 - **Shared Agent.** Use the Claude Code or OpenCode on another of your PCs, end-to-end encrypted.
-- **Yours to adjust.** Nine themes, remappable shortcuts, bundled Inter and JetBrains Mono fonts, and a music player that stays on top.
+- **Yours to adjust.** Ten themes, remappable shortcuts, bundled Inter and JetBrains Mono fonts, and a music player that stays on top.
 
 ## Installation
 
@@ -67,15 +74,15 @@ Download the installer for your system from the [latest release](https://github.
 
 | OS                        | File                                                                              | Install                                            |
 | ------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------- |
-| macOS 12+ (Apple silicon) | `kai_0.2.3_aarch64.dmg`                                                           | Open the `.dmg`, drag `Kai.app` to `/Applications` |
-| macOS 12+ (Intel)         | `kai_0.2.3_x64.dmg`                                                               | Same as above                                      |
-| Windows 10/11 x64         | `kai_0.2.3_x64-setup.exe`                                                         | Download and run                                   |
-| Windows x64 (admin)       | `kai_0.2.3_x64_en-US.msi`                                                         | Silent and administrator installs                  |
-| Windows 11 ARM64          | `kai_0.2.3_arm64-setup.exe`                                                       | Download and run                                   |
-| Linux x64 (Debian/Ubuntu) | `kai_0.2.3_amd64.deb`                                                             | `sudo apt install ./kai_0.2.3_amd64.deb`           |
-| Linux x64 (Fedora/RHEL)   | `kai-0.2.3-1.x86_64.rpm`                                                          | `sudo dnf install ./kai-0.2.3-1.x86_64.rpm`        |
-| Linux x64 (any distro)    | `kai_0.2.3_amd64.AppImage`                                                        | `chmod +x kai_*.AppImage && ./kai_*.AppImage`      |
-| Linux ARM64               | `kai_0.2.3_arm64.deb` · `kai-0.2.3-1.aarch64.rpm` · `kai_0.2.3_aarch64.AppImage` | Same as above, ARM build                           |
+| macOS 12+ (Apple silicon) | `kai_0.2.4_aarch64.dmg`                                                           | Open the `.dmg`, drag `Kai.app` to `/Applications` |
+| macOS 12+ (Intel)         | `kai_0.2.4_x64.dmg`                                                               | Same as above                                      |
+| Windows 10/11 x64         | `kai_0.2.4_x64-setup.exe`                                                         | Download and run                                   |
+| Windows x64 (admin)       | `kai_0.2.4_x64_en-US.msi`                                                         | Silent and administrator installs                  |
+| Windows 11 ARM64          | `kai_0.2.4_arm64-setup.exe`                                                       | Download and run                                   |
+| Linux x64 (Debian/Ubuntu) | `kai_0.2.4_amd64.deb`                                                             | `sudo apt install ./kai_0.2.4_amd64.deb`           |
+| Linux x64 (Fedora/RHEL)   | `kai-0.2.4-1.x86_64.rpm`                                                          | `sudo dnf install ./kai-0.2.4-1.x86_64.rpm`        |
+| Linux x64 (any distro)    | `kai_0.2.4_amd64.AppImage`                                                        | `chmod +x kai_*.AppImage && ./kai_*.AppImage`      |
+| Linux ARM64               | `kai_0.2.4_arm64.deb` · `kai-0.2.4-1.aarch64.rpm` · `kai_0.2.4_aarch64.AppImage` | Same as above, ARM build                           |
 
 See [INSTALL.md](INSTALL.md) for details and troubleshooting. Releases after v0.2.3 are signed and notarized (Windows Authenticode, macOS Developer ID). v0.2.3 and earlier were not: on macOS they may be reported as "damaged", and INSTALL.md has the one-line workaround for those versions only. Kai checks for updates itself (**Settings → Updates**).
 

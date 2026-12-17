@@ -37,6 +37,12 @@ kai remove -m cursor    # Or: kai remove --mcp cursor, kai mcp remove cursor
 
 Option: `--dry-run` to preview changes without modifying files.
 
+### 4. Keep the map fresh without tool calls (optional)
+
+The read tools refresh the map themselves when it is out of date. An agent that edits files but never calls them (nor `kai_sync_graph`) leaves the map stale until the next read. `kai mcp --watch` (or `KAI_MCP_WATCH=1` in the agent's MCP server environment) watches the project and runs one bounded refresh shortly after changes stop. Changes in folders the map never reads (`node_modules`, `.git`, `dist`, hidden folders, and folders your `.gitignore` / `.ignore` exclude, such as `test-results/`) do not trigger a refresh. On Linux each folder the map can reach is watched on its own (at most 4,096) and those folders are not watched at all, so `node_modules` cannot use up the inotify limit; on Windows and macOS one native recursive watch is used. Off by default; if the platform cannot watch the tree (for example the Linux inotify limit), it says so once on stderr and the read tools keep refreshing as before.
+
+**How a read checks freshness.** Before `kai_search_code`, `kai_find_symbol`, `kai_get_dependencies`, `kai_get_context` and `kai_read_range` answer, every file in the map is checked against the disk (size and timestamps, all files on every call, so an edit is seen by the very next read) and the folders are checked for new, deleted and renamed files. Folder listings are reused while a folder's own timestamps are unchanged, and at most 30 seconds; files whose timestamps were too close to the last build to trust are compared by content once. The `freshness` field says what was found: `fresh`; `partial` when nothing the map holds has changed but its last scan was incomplete (the file cap, the depth limit or unreadable folders, see `indexScan`), so files it never reached are not covered and a refresh would stop at the same place; `stale`, `unindexed`, `unknown` or `refresh-failed` otherwise.
+
 ## Tools
 
 | Tool | Does |
@@ -111,6 +117,10 @@ kai integration azure --no-writes        # read-only again
 
 The server sends `notifications/tools/list_changed` within a couple of seconds of `kai integration azure` or `kai azure remove`, so an agent that honors it refreshes its tools without a restart; restart one that does not. (`KAI_MCP_TOOLS_POLL_MS` sets the check interval, `0` turns it off.)
 
+## Secret values
+
+Text taken from your files (`kai_read_range` source, `kai_search_code` snippets, `kai_get_context` excerpts and project rules, symbol signatures) has recognisable secret values replaced with `<redacted>`: API tokens, passwords and keys assigned to secret-named settings, credentials in URLs and connection strings, `Authorization` values, private keys. Only the value is replaced and every line is kept, so line numbers stay right; `kai_read_range` and search results list `redactedLines`. The `contentHash` is still that of the file on disk. Files that are credentials as a whole (`.env`, keys, `credentials.json`, files containing a real token) are not served at all. See `SECURITY.md` §4.
+
 ## Response limits
 
-Every response, errors included, stays under a byte ceiling (64 KiB by default; set `KAI_MCP_MAX_RESPONSE_BYTES` to change it). List results take `limit` and `offset`, and report `total`, `returned`, `hasMore` and `nextOffset`, so an agent can walk a long list page by page. When the ceiling cuts a result short, the response says so (`truncated`) instead of returning a partial list silently. Token figures are heuristic estimates, not exact counts. The indexer stops at 10,000 files by default; set `KAI_MAX_INDEX_FILES` (100 to 50,000) to change it, and `scan.fileLimit` in the project info reports the cap in force.
+Every response, errors included, stays under a byte ceiling (64 KiB by default; set `KAI_MCP_MAX_RESPONSE_BYTES` to change it). List results take `limit` and `offset`, and report `total`, `returned`, `hasMore` and `nextOffset`, so an agent can walk a long list page by page. When the ceiling cuts a result short, the response says so (`truncated`) instead of returning a partial list silently. Token figures are heuristic estimates, not exact counts. The indexer stops at 10,000 files by default; set `KAI_MAX_INDEX_FILES` (100 to 30,000) to change it, and `scan.fileLimit` in the project info reports the cap in force. The code map is one file (`index.json`) read whole, so 30,000 is the most that stays within its 256 MB size limit on the heaviest repositories measured (about 8 KB per file); a map that would still be larger is not saved, the refresh fails with a message saying so, and the previous map is kept.

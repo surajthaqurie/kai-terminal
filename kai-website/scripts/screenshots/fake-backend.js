@@ -16,7 +16,7 @@
   window.__sizes = {};
   let pty = 0;
 
-  const NOW = new Date('2026-12-04T09:45:00Z').getTime();
+  const NOW = new Date('2026-12-17T09:45:00Z').getTime();
   const ago = (min) => new Date(NOW - min * 60000).toISOString();
   const usage = (input, output, runs, cost) => ({ input, output, cacheRead: input * 3, cacheWrite: Math.round(input / 4), runs, costUsd: cost });
 
@@ -181,6 +181,35 @@
     ' }',
   ].join('\n') + '\n';
 
+  // ---- Set Up Dependencies: a new Windows PC with winget, before Git and Node.js ----
+  // Wording and commands as src-tauri/src/dependencies.rs builds them.
+  const WINGET = '-e --source winget --accept-package-agreements --accept-source-agreements';
+  const winget = (id) => ({ command: `winget install --id ${id} ${WINGET}`, via: 'winget', needs_admin: false, note: 'Windows may ask for permission to install.' });
+  const dep = (id, name, kind, purpose, install, manual_url) => ({
+    id, name, kind, purpose, available: false, version: null, path: null,
+    problem: kind === 'ai-cli' ? 'Install Node.js and npm first.' : null, install, manual_url,
+  });
+  const aiDep = (id, name, url) => dep(id, name, 'ai-cli', 'Optional AI coding assistant', null, url);
+  const NEW_PC = {
+    platform: 'windows', package_manager: 'winget', flatpak: false, notes: [],
+    items: [
+      dep('git', 'Git', 'tool', 'Branch status, Review Changes and other Git features', winget('Git.Git'), 'https://git-scm.com/download/win'),
+      dep('node', 'Node.js and npm', 'tool', 'Needed to install and run the AI coding CLIs', winget('OpenJS.NodeJS.LTS'), 'https://nodejs.org/en/download'),
+      aiDep('claude', 'Claude Code', 'https://docs.anthropic.com/en/docs/claude-code'),
+      aiDep('codex', 'Codex CLI', 'https://github.com/openai/codex'),
+      aiDep('gemini', 'Gemini CLI', 'https://github.com/google-gemini/gemini-cli'),
+      aiDep('opencode', 'opencode', 'https://opencode.ai/docs'),
+      aiDep('copilot', 'GitHub Copilot CLI', 'https://docs.github.com/en/copilot'),
+    ],
+    install_missing: {
+      command: `cmd /c "winget install --id Git.Git ${WINGET} & winget install --id OpenJS.NodeJS.LTS ${WINGET}"`,
+      via: 'winget', needs_admin: false, note: 'Windows may ask for permission to install.', ids: ['git', 'node'],
+    },
+  };
+
+  // Scenes switch these on before the app boots (take-screenshots.cjs, open()).
+  const scene = window.__scene || {};
+
   const handlers = {
     get_available_shells: () => [
       { id: 'pwsh', name: 'PowerShell', path: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', is_default: true },
@@ -199,12 +228,12 @@
     resize_pty: (a) => { window.__sizes[a.id] = { cols: a.cols, rows: a.rows }; return null; },
     pty_work_report: () => ({ sessions: 0, running: [], unknown: [] }),
     get_pty_cwd: () => 'C:\\dev\\web-app',
-    get_app_version: () => '0.2.3',
+    get_app_version: () => '0.2.4',
     get_system_terminal_config: null,
     set_maximize_button_rect: false,
     take_incoming_tabs: () => [],
     music_relay_url: null,
-    check_dependencies_cmd: () => ({ platform: 'windows', package_manager: 'winget', flatpak: false, items: [], install_missing: null, notes: [] }),
+    check_dependencies_cmd: () => scene.newPc ? NEW_PC : ({ platform: 'windows', package_manager: 'winget', flatpak: false, items: [], install_missing: null, notes: [] }),
     get_git_info_cmd: () => ({ branch: 'feature/4182-checkout-retry', dirty: true, ahead_behind: '↑2', repo_root: 'C:\\dev\\web-app', error: null }),
     get_git_changes_cmd: () => gitChanges,
     get_git_diff_cmd: (a) => (a.path && a.path.endsWith('client.ts') ? CLIENT_DIFF : DIFF),
@@ -218,10 +247,10 @@
     get_autostart_enabled: () => true,
     is_call_active_cmd: () => false,
     call_watch_set_enabled: null,
-    get_diagnostics: () => ({ app_version: '0.2.3', os: 'Windows 11 Pro 24H2', arch: 'x86_64', shell_count: 4, session_count: 3, ai_cli_summary: AI_CLIS.map(({ id, available, version }) => ({ id, available, version })), notes: [] }),
+    get_diagnostics: () => ({ app_version: '0.2.4', os: 'Windows 11 Pro 24H2', arch: 'x86_64', shell_count: 4, session_count: 3, ai_cli_summary: AI_CLIS.map(({ id, available, version }) => ({ id, available, version })), notes: [] }),
     run_integration_rpc_cmd: (a) => JSON.stringify({ ok: true, ...integrationRpc(JSON.parse(a.requestJson)) }),
     shared_agent_request_cmd: (a) => JSON.stringify({ ok: true, ...sharedRpc(JSON.parse(a.requestJson)) }),
-    'plugin:window|get_all_windows': () => ['main'],
+    'plugin:window|get_all_windows': () => ['main', ...(scene.otherWindows || [])],
     'plugin:window|is_maximized': false,
   };
   window.__TAURI_INTERNALS__ = {

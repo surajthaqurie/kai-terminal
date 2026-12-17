@@ -1,4 +1,4 @@
-import { Bot, Code2, GitPullRequest, Layers, MessageSquare, Palette, Share2, ShieldCheck, Zap, type LucideIcon } from 'lucide-react';
+import { AppWindow, Bot, Code2, GitPullRequest, Layers, MessageSquare, PackageCheck, Palette, Share2, ShieldAlert, ShieldCheck, Zap, type LucideIcon } from 'lucide-react';
 
 import releaseInfo from './release.json';
 
@@ -20,13 +20,16 @@ export type Feature = {
 export const FEATURES: Feature[] = [
   { icon: Zap, tone: 't-icon--neutral', tag: 'fast & light', title: 'Fast and lightweight', body: 'A native app built with Rust, using about 30 MB of memory with one tab. Large outputs like npm install scroll smoothly instead of freezing.' },
   { icon: Layers, tone: 't-icon--neutral', tag: 'tabs & splits', title: 'Tabs and split panes', body: 'Open as many tabs as you need and split them side by side or stacked. Resizing a pane never restarts what is running in it.' },
+  { icon: AppWindow, tone: 't-icon--neutral', tag: 'windows', title: 'Several windows', body: 'Drag a tab out of the tab bar and it becomes its own window, with its command still running. Move tabs between windows, or merge them all back into one.' },
+  { icon: ShieldAlert, tone: 't-icon--neutral', tag: 'running work', title: 'Asks before it ends your work', body: 'Closing a tab, quitting or installing an update asks first when a command is still running. Switching shells leaves a busy terminal alone and opens the new shell beside it.' },
   { icon: Bot, tone: 't-icon--neutral', tag: 'AI tools', title: 'Works with your AI tools', body: 'Run Claude Code, Cursor, Codex, Gemini and six more with one command. Kai gives them a map of your code so they find the right files faster.' },
   { icon: ShieldCheck, tone: 't-icon--neutral', tag: 'private', title: 'Private by default', body: 'No account and no tracking. Your code stays on your computer, and secret files such as .env are skipped automatically.' },
   { icon: GitPullRequest, tone: 't-icon--neutral', tag: 'Azure DevOps', title: 'Azure DevOps for your AI', body: 'One command lets your AI tools read work items, pull requests and builds, and follow your branch rules. Read-only unless you choose otherwise.' },
   { icon: MessageSquare, tone: 't-icon--neutral', tag: 'Microsoft Teams', title: 'Teams chat in a tab', body: 'Read and answer your Teams chats and channels without leaving the terminal. It uses your own account, and AI tools cannot use it.' },
-  { icon: Share2, tone: 't-icon--neutral', tag: 'shared agent', title: 'Share your agent between PCs', body: 'Use the Claude Code on another PC with a one-time invite link. Encrypted end to end, and a shared agent can only chat: it never sees your files.' },
+  { icon: Share2, tone: 't-icon--neutral', tag: 'shared agent', title: 'Share your agent between PCs', body: 'Use the Claude Code on another PC with a one-time invite link, from the app or with kai claude in any tab. Encrypted end to end, and a shared agent can only chat: it never sees your files.' },
+  { icon: PackageCheck, tone: 't-icon--neutral', tag: 'setup', title: 'Sets up a new computer', body: 'If Git or Node.js is missing, Kai shows what you need and installs it with your system’s package manager, in a terminal tab you can watch.' },
   { icon: Code2, tone: 't-icon--neutral', tag: 'editors', title: 'Fits your workflow', body: 'Open your project in VS Code, Cursor and other editors in one click. Ctrl+click opens links, and pasting copied files types their paths.' },
-  { icon: Palette, tone: 't-icon--neutral', tag: 'make it yours', title: 'Make it yours', body: 'Nine themes, adjustable opacity, shortcuts you can remap, and a built-in music player that stays on top while you work.' },
+  { icon: Palette, tone: 't-icon--neutral', tag: 'make it yours', title: 'Make it yours', body: 'Ten themes, adjustable opacity, shortcuts you can remap, and a built-in music player that stays on top while you work.' },
 ];
 
 export type Shortcut = { label: string; keys: string[] };
@@ -41,6 +44,7 @@ export const SHORTCUTS: Shortcut[] = [
   { label: 'Zoom in / out / reset', keys: ['Ctrl', '= / - / 0'] },
   { label: 'Jump to tab 1–8 / last', keys: ['Ctrl', '1–8 / 9'] },
   { label: 'New tab', keys: ['Ctrl', 'Shift', 'T'] },
+  { label: 'New window', keys: ['Ctrl', 'Shift', 'N'] },
   { label: 'Close tab', keys: ['Ctrl', 'Shift', 'W'] },
   { label: 'Next tab', keys: ['Ctrl', 'Tab'] },
   { label: 'Previous tab', keys: ['Ctrl', 'Shift', 'Tab'] },
