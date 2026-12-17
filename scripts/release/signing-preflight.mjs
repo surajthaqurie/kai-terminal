@@ -11,6 +11,10 @@
  * - Signing is REQUIRED when the run is for a release tag (GITHUB_REF = refs/tags/v...), the
  *   only ref the publish job releases from, or when KAI_REQUIRE_SIGNING is 1/true. On a tag
  *   it cannot be switched off: KAI_REQUIRE_SIGNING=0 is ignored there.
+ * - One exception, for the time before the platform certificates exist: with
+ *   KAI_ALLOW_UNSIGNED_INSTALLERS=1 (set in release.yml) a platform (Windows, macOS) that has NO
+ *   credential at all may ship unsigned installers, with a warning. A platform with any
+ *   credential must still be complete, and the updater key is never covered by it.
  * - Each credential category is "complete", "missing" or "partial". When signing is
  *   required, anything but complete fails, naming the missing secrets (never their values).
  *   A partial category always fails: half a configuration is never what anyone meant.
@@ -26,8 +30,10 @@
  *   ID identity, a PKCS#8 Ed25519 key whose public half equals the key compiled into the
  *   app), so a wrong secret fails here.
  *
- * Exit code 1 on any error. Writes `require_signing=true|false` to $GITHUB_OUTPUT and a
- * table to $GITHUB_STEP_SUMMARY when they are set. Never prints a secret's value.
+ * Exit code 1 on any error. Writes `require_signing`, `require_windows_signature` and
+ * `require_macos_signature` (true|false; the last two say whether that platform's installers
+ * must be signed) to $GITHUB_OUTPUT and a table to $GITHUB_STEP_SUMMARY when they are set.
+ * Never prints a secret's value.
  */
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
@@ -103,7 +109,19 @@ export const SCOPES = {
   updater: ["updater"],
 };
 
+/** The categories that together sign one platform's installers. The updater key is not one. */
+export const PLATFORMS = {
+  windows: ["windows"],
+  macos: ["macos-signing", "macos-notarization"],
+};
+
 const TRUE = new Set(["1", "true", "yes"]);
+const isTrue = (value) =>
+  TRUE.has(
+    String(value ?? "")
+      .trim()
+      .toLowerCase()
+  );
 const set = (env, name) => typeof env[name] === "string" && env[name].trim() !== "";
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -116,19 +134,30 @@ export function signingRequirement(env) {
       reason: `${ref} is a release tag: production artifacts are published from it`,
     };
   }
-  if (
-    TRUE.has(
-      String(env.KAI_REQUIRE_SIGNING ?? "")
-        .trim()
-        .toLowerCase()
-    )
-  ) {
+  if (isTrue(env.KAI_REQUIRE_SIGNING)) {
     return { required: true, reason: "KAI_REQUIRE_SIGNING is set" };
   }
   return {
     required: false,
     reason: "not a release tag and KAI_REQUIRE_SIGNING is not set (development build)",
   };
+}
+
+/**
+ * The platforms whose installers may be unsigned although this run requires signing:
+ * KAI_ALLOW_UNSIGNED_INSTALLERS is on and none of the platform's credentials is set.
+ */
+export function unsignedPlatforms(env) {
+  if (!isTrue(env.KAI_ALLOW_UNSIGNED_INSTALLERS)) return [];
+  return Object.keys(PLATFORMS).filter((p) =>
+    PLATFORMS[p].every(
+      (id) =>
+        categoryState(
+          CATEGORIES.find((c) => c.id === id),
+          env
+        ).state === "missing"
+    )
+  );
 }
 
 /** Decodes base64 strictly; null when it is not base64 or decodes to nothing. */
@@ -401,6 +430,8 @@ export function checkSigning(env, { scope = "all", publicKeyHex = null } = {}) {
   const ids = SCOPES[scope];
   if (!ids) throw new Error(`unknown scope ${scope}; one of ${Object.keys(SCOPES).join(", ")}`);
   const requirement = signingRequirement(env);
+  const unsigned = requirement.required ? unsignedPlatforms(env) : [];
+  const mayBeUnsigned = new Set(unsigned.flatMap((p) => PLATFORMS[p]));
   const errors = [];
   const warnings = [];
   const categories = CATEGORIES.filter((c) => ids.includes(c.id)).map((c) => {
@@ -411,6 +442,10 @@ export function checkSigning(env, { scope = "all", publicKeyHex = null } = {}) {
     } else if (s.state === "partial") {
       errors.push(
         `${c.label}${modeLabel}: only partly configured; missing ${s.missing.join(", ")}`
+      );
+    } else if (s.state === "missing" && mayBeUnsigned.has(c.id)) {
+      warnings.push(
+        `${c.label}: not configured; KAI_ALLOW_UNSIGNED_INSTALLERS lets this release ship UNSIGNED installers for this platform`
       );
     } else if (s.state === "missing") {
       (requirement.required ? errors : warnings).push(
@@ -425,7 +460,19 @@ export function checkSigning(env, { scope = "all", publicKeyHex = null } = {}) {
     }
     return { id: c.id, label: c.label, mode: s.mode, state: s.state, missing: s.missing };
   });
-  return { ...requirement, scope, categories, errors, warnings, ok: errors.length === 0 };
+  /** Must this platform's installers carry a valid signature? */
+  const signatures = Object.fromEntries(
+    Object.keys(PLATFORMS).map((p) => [p, requirement.required && !unsigned.includes(p)])
+  );
+  return {
+    ...requirement,
+    scope,
+    categories,
+    signatures,
+    errors,
+    warnings,
+    ok: errors.length === 0,
+  };
 }
 
 function main(argv, env) {
@@ -447,7 +494,14 @@ function main(argv, env) {
   for (const w of result.warnings) console.log(`::warning::${w}`);
   for (const e of result.errors) console.log(`::error::${e}`);
 
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `require_signing=${result.required}\n`);
+  if (env.GITHUB_OUTPUT) {
+    appendFileSync(
+      env.GITHUB_OUTPUT,
+      `require_signing=${result.required}\n` +
+        `require_windows_signature=${result.signatures.windows}\n` +
+        `require_macos_signature=${result.signatures.macos}\n`
+    );
+  }
   if (env.GITHUB_STEP_SUMMARY) {
     const rows = result.categories
       .map(

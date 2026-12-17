@@ -26,8 +26,9 @@
 #
 # Signing is required when KAI_REQUIRE_SIGNING is 1/true (release.yml sets it for every
 # tag build). Then any missing credential fails here, naming the missing secret, never its
-# value. When it is not required and no Apple credential is set (a development build), the
-# DMG is built unsigned and the script says so. A half-configured set always fails.
+# value. When no Apple credential is set at all and signing is not required (a development
+# build), or KAI_ALLOW_UNSIGNED_INSTALLERS is 1/true (release.yml, until a certificate exists),
+# the DMG is built unsigned and the script says so. A half-configured set always fails.
 #
 # Credentials (GitHub Actions secrets in the `release` environment): APPLE_CERTIFICATE (base64
 # .p12, Developer ID Application), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
@@ -57,6 +58,8 @@ step() { printf '\n==> %s\n' "$*"; }
 case "${KAI_REQUIRE_SIGNING:-}" in 1 | true | TRUE | yes) REQUIRE=1 ;; *) REQUIRE=0 ;; esac
 # A release tag always publishes production artifacts: signing cannot be switched off there.
 case "${GITHUB_REF:-}" in refs/tags/v*) REQUIRE=1 ;; esac
+# ...except that a release may be unsigned while no Apple credential exists at all.
+case "${KAI_ALLOW_UNSIGNED_INSTALLERS:-}" in 1 | true | TRUE | yes) ALLOW_UNSIGNED=1 ;; *) ALLOW_UNSIGNED=0 ;; esac
 [ -d "$APP" ] || fail "no .app bundle at $APP"
 case "$ARCH" in aarch64 | x64) ;; *) fail "arch label must be aarch64 or x64, not '$ARCH'" ;; esac
 
@@ -87,6 +90,9 @@ fi
 if [ "$present" -eq 0 ] && [ "$REQUIRE" -eq 0 ]; then
   SIGN=0
   echo "::warning::macOS packaging: no Apple signing credentials and signing is not required: building an UNSIGNED, un-notarized disk image (development build; Gatekeeper will block it on other Macs)."
+elif [ "$present" -eq 0 ] && [ "$ALLOW_UNSIGNED" -eq 1 ]; then
+  SIGN=0
+  echo "::warning::macOS packaging: no Apple signing credentials: building an UNSIGNED, un-notarized disk image for this release (KAI_ALLOW_UNSIGNED_INSTALLERS). Gatekeeper blocks it until the user clears the quarantine flag."
 elif [ "${#missing[@]}" -gt 0 ]; then
   if [ "$REQUIRE" -eq 1 ]; then
     fail "signing and notarization are required for this build, but these secrets are not set: ${missing[*]} (see RELEASE_GUIDE.md, section 1.2)."
@@ -292,6 +298,6 @@ if [ "$SIGN" -eq 1 ]; then
   grep -q 'source=Notarized Developer ID' "$WORK/spctl-dmg.txt" || fail "the disk image is not accepted as Notarized Developer ID"
   echo "SIGNED AND NOTARIZED: $DMG"
 else
-  echo "UNSIGNED (development build): $DMG"
+  echo "UNSIGNED: $DMG"
 fi
 shasum -a 256 "$DMG"

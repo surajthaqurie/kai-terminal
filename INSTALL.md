@@ -105,7 +105,7 @@ Manifests for non-Debian formats are located in the `packaging/` folder. Snap an
 ### Windows
 
 1. Download the `.exe` (per-user installer) or `.msi` package from [GitHub Releases](https://github.com/surajthaqurie/kai-terminal/releases/latest).
-2. Double-click the installer and follow the setup wizard.
+2. Double-click the installer and follow the setup wizard. Kai's Windows installers are not code-signed yet, so SmartScreen may show "Windows protected your PC" with an unknown publisher: choose **More info**, then **Run anyway**. Download Kai only from the release page; its notes show how to check the file first.
 3. Launch **Kai Terminal** once: on first startup it auto-installs the `kai`
    CLI launcher (`%USERPROFILE%\.kai\bin\kai.cmd` + `kai.ps1`, backed by the
    CLI bundle shipped inside the installer) and adds that folder to your
@@ -125,11 +125,11 @@ Manifests for non-Debian formats are located in the `packaging/` folder. Snap an
 
 1. Download the `.dmg` file from [GitHub Releases](https://github.com/surajthaqurie/kai-terminal/releases/latest).
 2. Open the `.dmg` file and drag **Kai** into your **Applications** folder.
-3. **First launch:** releases after v0.2.3 are signed with a Developer ID and notarized by Apple, so Kai opens normally (macOS may ask once whether to open an app downloaded from the internet). Never clear the quarantine flag of a release that should be signed: if a release after v0.2.3 is reported as "damaged" or "unverified", do not open it; download it again from the release page and report it.
-   - **v0.2.3 and earlier only** (they were published unsigned and not notarized): right-click (or Control-click) the app in Applications and click **Open**, or clear the quarantine attribute:
-     ```bash
-     xattr -cr /Applications/"Kai.app"
-     ```
+3. **First launch:** Kai is not signed or notarized by Apple yet, so macOS may say it "is damaged" or cannot be verified. Download it only from the release page (its notes show how to check the file first), then clear the quarantine attribute once and open Kai:
+   ```bash
+   xattr -cr /Applications/"Kai.app"
+   ```
+   If the notes of a release after v0.2.3 do **not** list macOS under "Unsigned installers", that release is signed and notarized: do not clear the flag for it. The message then means the download is not genuine; delete it and download it again.
 
 ---
 
@@ -226,7 +226,8 @@ npm run tauri build
 | **"WebView2 runtime not found" (Windows)** | Install Microsoft WebView2 runtime, then rerun the installer. |
 | **Missing `.deb` dependencies on Linux** | Run `sudo apt-get install -f` to fetch missing GTK/WebKit libraries. |
 | **AppImage fails with FUSE error** | Install `libfuse2` package, or launch with `--appimage-extract`. |
-| **"Developer cannot be verified" on macOS** | v0.2.3 and earlier (unsigned): right-click the app > click Open, or run `xattr -cr /Applications/"Kai.app"`. Later releases are signed and notarized: this message means the download is not a genuine release; delete it and download again from the release page. |
+| **"Developer cannot be verified" on macOS** | Kai is not signed or notarized by Apple yet: if you downloaded it from the release page, run `xattr -cr /Applications/"Kai.app"` once (see [macOS](#macos)). |
+| **"Windows protected your PC" (SmartScreen)** | Kai's Windows installers are not code-signed yet: if you downloaded it from the release page, choose **More info**, then **Run anyway**. |
 | **PTY creation or directory error** | Verify shell executable exists on system; leave working directory empty to default to `$HOME`. |
 | **CLI reports stale results after editing files** | Re-index with `kai graph update <path>` (incremental detection compares mtime, ctime, and size). |
 | **CLI reports "No project registered" after disk changes** | The index under `~/.kai/projects/` may be corrupt or deleted; rerun `kai graph init <path>`. |

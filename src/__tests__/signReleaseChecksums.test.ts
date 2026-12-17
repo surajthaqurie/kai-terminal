@@ -123,6 +123,10 @@ describe.skipIf(!usable)("UPDATE_SIGNING_KEY format (sign-release-checksums.sh)"
     for (const [why, env] of [
       ["KAI_REQUIRE_SIGNING=1", { KAI_REQUIRE_SIGNING: "1" }],
       ["a release tag", { GITHUB_REF: "refs/tags/v9.9.9" }],
+      [
+        "a release tag that may ship unsigned installers",
+        { GITHUB_REF: "refs/tags/v9.9.9", KAI_ALLOW_UNSIGNED_INSTALLERS: "1" },
+      ],
       // On a tag the requirement cannot be switched off.
       [
         "a release tag with KAI_REQUIRE_SIGNING=0",

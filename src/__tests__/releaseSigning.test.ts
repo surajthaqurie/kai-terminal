@@ -46,9 +46,13 @@ const REQUIRED_ENVS: Record<string, string>[] = [
   { GITHUB_REF: "refs/tags/v9.9.9", KAI_REQUIRE_SIGNING: "0" },
 ];
 
+/** A release tag while no platform certificate exists yet (release.yml sets the flag). */
+const UNSIGNED_TAG = { GITHUB_REF: "refs/tags/v9.9.9", KAI_ALLOW_UNSIGNED_INSTALLERS: "1" };
+
 const CLEAN: Record<string, string> = {
   GITHUB_REF: "",
   KAI_REQUIRE_SIGNING: "",
+  KAI_ALLOW_UNSIGNED_INSTALLERS: "",
   GITHUB_OUTPUT: "",
   GITHUB_STEP_SUMMARY: "",
   GITHUB_ENV: "",
@@ -225,6 +229,77 @@ describe("signing preflight (KAI_REQUIRE_SIGNING)", () => {
     expect(r.status).toBe(1);
     expect(r.stdout).toContain("Signing REQUIRED: KAI_REQUIRE_SIGNING is set");
     expect(r.stdout).toContain("missing UPDATE_SIGNING_KEY");
+  });
+
+  describe("KAI_ALLOW_UNSIGNED_INSTALLERS (no platform certificate yet)", () => {
+    const run = (env: Record<string, string>, publicKeyFile?: string) => {
+      const output = join(work, `output-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+      writeFileSync(output, "");
+      const r = runPreflight({ ...UNSIGNED_TAG, GITHUB_OUTPUT: output, ...env }, [], publicKeyFile);
+      return { ...r, output: readFileSync(output, "utf8") };
+    };
+    const updater = () => {
+      const k = ed25519Pem();
+      const file = join(work, `allow-${Date.now()}-${Math.random().toString(16).slice(2)}.hex`);
+      writeFileSync(file, k.publicHex);
+      return { key: { UPDATE_SIGNING_KEY: k.pem }, file };
+    };
+
+    it("a tag with only the updater key passes, warns, and says neither platform is signed", () => {
+      const u = updater();
+      const r = run(u.key, u.file);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toContain("Signing REQUIRED");
+      expect(r.stdout).toContain(
+        "::warning::Windows Authenticode signing: not configured; KAI_ALLOW_UNSIGNED_INSTALLERS"
+      );
+      expect(r.stdout).toContain("::warning::macOS notarization: not configured; KAI_ALLOW");
+      expect(r.output).toContain("require_signing=true\n");
+      expect(r.output).toContain("require_windows_signature=false\n");
+      expect(r.output).toContain("require_macos_signature=false\n");
+    });
+
+    it("never covers the updater key", () => {
+      const r = run({});
+      expect(r.status).toBe(1);
+      expect(r.stdout.match(/::error::/g)).toHaveLength(1);
+      expect(r.stdout).toContain(
+        "::error::In-app updater signing: required for this build, but not configured; missing UPDATE_SIGNING_KEY"
+      );
+    });
+
+    it("a partly configured platform still fails", () => {
+      const u = updater();
+      const windows = run({ ...u.key, WINDOWS_CERTIFICATE: "AAAA" }, u.file);
+      expect(windows.status).toBe(1);
+      expect(windows.stdout).toContain("Windows Authenticode signing (pfx): only partly");
+      expect(windows.output).toContain("require_windows_signature=true\n");
+      // A lone team ID, and a certificate with no notarization credentials at all.
+      const { APPLE_ID: _id, APPLE_PASSWORD: _pw, APPLE_TEAM_ID: team, ...cert } = APPLE_GOOD;
+      for (const env of [{ APPLE_TEAM_ID: team }, cert]) {
+        const mac = run({ ...u.key, ...env }, u.file);
+        expect(mac.status).toBe(1);
+        expect(mac.stdout).toContain("::error::macOS notarization");
+        expect(mac.output).toContain("require_macos_signature=true\n");
+        expect(mac.output).toContain("require_windows_signature=false\n");
+      }
+    });
+
+    it("a platform with its credentials must be signed again, without touching the flag", () => {
+      const u = updater();
+      const r = run({ ...u.key, ...AZURE_GOOD }, u.file);
+      expect(r.status, r.stdout).toBe(0);
+      expect(r.output).toContain("require_windows_signature=true\n");
+      expect(r.output).toContain("require_macos_signature=false\n");
+    });
+
+    it("switched off, a tag requires both platforms (a manual require_signing run)", () => {
+      const u = updater();
+      const r = run({ ...u.key, KAI_ALLOW_UNSIGNED_INSTALLERS: "0" }, u.file);
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain("::error::Windows Authenticode signing: required");
+      expect(r.stdout).toContain("::error::macOS Developer ID signing: required");
+    });
   });
 
   it("a half-configured category fails even when signing is not required", () => {
@@ -713,6 +788,17 @@ describe.skipIf(!bash)(
       expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(true);
     });
 
+    it("KAI_ALLOW_UNSIGNED_INSTALLERS: a tag without any Apple credential builds unsigned, a partial set fails", () => {
+      const r = runMacosPackage(UNSIGNED_TAG);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain("UNSIGNED, un-notarized disk image for this release");
+      expect(r.log.filter((l) => /^(codesign|security|xcrun|spctl)/.test(l))).toEqual([]);
+      expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(true);
+      const partial = runMacosPackage({ ...UNSIGNED_TAG, APPLE_TEAM_ID: "TEAMID1234" });
+      expect(partial.status).not.toBe(0);
+      expect(partial.stderr).toContain("signing and notarization are required for this build");
+    });
+
     it("an Info.plist that cannot be read falls back to the bundle's name", () => {
       // On macOS PlistBuddy prints its error on stdout; that text is not an executable's name.
       const r = runMacosPackage({}, "not a property list");
@@ -935,6 +1021,23 @@ describe.skipIf(!powershell)("Windows signing requirement (windows-sign.ps1)", (
     const r = runWindowsSign(["-Verify", work], { GITHUB_REF: "refs/tags/v9.9.9" });
     expect(r.status).toBe(1);
     expect(r.stdout).toContain("Windows signing is required, but this build did not sign");
+  });
+
+  it("KAI_ALLOW_UNSIGNED_INSTALLERS: a tag without any Windows credential builds unsigned", () => {
+    const r = runWindowsSign(["-Prepare"], UNSIGNED_TAG);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain("building UNSIGNED installers for this release");
+    expect(r.githubEnv).toContain("KAI_WINDOWS_SIGNING=0");
+    const verify = runWindowsSign(["-Verify", work], { ...UNSIGNED_TAG, KAI_WINDOWS_SIGNING: "0" });
+    expect(verify.status, verify.stdout).toBe(0);
+    // The check still fails when -Prepare never said the build is unsigned on purpose.
+    expect(runWindowsSign(["-Verify", work], UNSIGNED_TAG).status).toBe(1);
+    // A half-configured certificate is a mistake, not an unsigned build.
+    const partial = runWindowsSign(["-Prepare"], {
+      ...UNSIGNED_TAG,
+      WINDOWS_CERTIFICATE: "QUFBQQ==",
+    });
+    expect(partial.status).toBe(1);
   });
 
   it("-Cleanup removes a decoded certificate left behind", () => {

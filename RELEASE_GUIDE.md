@@ -6,7 +6,10 @@ This guide covers code signing and notarization, the release secrets, installer 
 
 ## 1. Code Signing, Notarization & Release Secrets
 
-Every published installer is signed (Windows Authenticode; macOS Developer ID, notarized and stapled) and listed in a signed `SHA256SUMS` that the in-app updater checks. `.github/workflows/release.yml` **enforces** this: a tag build that is missing a credential, or whose signature, notarization, smoke test or updater signature fails, publishes nothing.
+Every published installer is listed in a signed `SHA256SUMS` that the in-app updater checks, and is itself signed (Windows Authenticode; macOS Developer ID, notarized and stapled) once that platform has credentials. `.github/workflows/release.yml` **enforces** this: a tag build without the updater key, with a half-configured platform, or whose signature, notarization, smoke test or updater signature fails, publishes nothing.
+
+> [!WARNING]
+> **Temporary: unsigned Windows and macOS installers are allowed** (decided 2026-12-17, until the certificates exist). `KAI_ALLOW_UNSIGNED_INSTALLERS` in `release.yml` lets a platform with **no** credential ship unsigned; see section 1.0a for what it covers and how to end it.
 
 > [!IMPORTANT]
 > **Secrets security.** Certificates, passwords and private keys live only in GitHub Actions secrets of the protected `release` environment of this repository (section 1.6). Never commit them, paste them into issues or logs, or store them in the repository in any form. Every script prints a secret's *name* when it is missing or wrong, never its value. The tests use throwaway credentials generated at test time.
@@ -17,7 +20,7 @@ Every published installer is signed (Windows Authenticode; macOS Developer ID, n
 | :--- | :--- | :--- |
 | **Developer** | Nothing secret | Builds locally (`npm run tauri build`), unsigned. `KAI_REQUIRE_SIGNING` is unset, so the signing scripts warn and continue. Runs the release tests (`npm run test:ci` includes them, with throwaway keys). |
 | **CI (`ci.yml`, pull requests)** | Nothing secret | Never sees a signing secret; never depends on Apple, a timestamp server or a certificate. |
-| **Release workflow (`release.yml`)** | The secrets below, through the `release` environment | On a tag `v*.*.*`, signing is required (`KAI_REQUIRE_SIGNING`, decided from the ref, cannot be switched off). A manual run (`workflow_dispatch`) builds unsigned unless `require_signing` is ticked, and never publishes. Every job that receives a signing secret runs in the `release` environment (section 1.6) and waits for its approval. |
+| **Release workflow (`release.yml`)** | The secrets below, through the `release` environment | On a tag `v*.*.*`, signing is required (`KAI_REQUIRE_SIGNING`, decided from the ref, cannot be switched off; for now a platform without any credential is excepted, section 1.0a). A manual run (`workflow_dispatch`) builds unsigned unless `require_signing` is ticked, and never publishes. Every job that receives a signing secret runs in the `release` environment (section 1.6) and waits for its approval. |
 | **Maintainer only** | Repository admin | Obtains the certificates and the Apple account, sets the secrets and variables, keeps the updater private key, approves release deployments, tags releases, and applies the repository settings in section 1.6. The full list is the maintainer checklist in section 5.0. |
 
 ### 1.0a `KAI_REQUIRE_SIGNING`
@@ -33,6 +36,13 @@ Signing is **required** when the run is for a release tag (`GITHUB_REF` = `refs/
 | `scripts/release/smoke-*.{sh,ps1}` (`--require-signature`) | installer without a valid signature/notarization fails | signature not checked |
 
 A credential set that is only *partly* configured (for example the certificate without its password) fails in every mode: it is a mistake, not a choice. Where a category has two modes (Windows: `pfx` or `azure-trusted-signing`; macOS notarization: an API key or an Apple ID), exactly one may be configured; secrets of both, or a mode variable naming something else, fail. Whether a category is configured is decided from its **secrets** only: the public settings below are repository variables, visible to every run, so a development build is not "partly configured" because a signer pin exists. The preflight also opens each `.p12`/`.pfx` with its password, checks the Apple team ID and identity agree, and derives the public half of `UPDATE_SIGNING_KEY` and compares it with the key compiled into the app.
+
+**Exception while there are no certificates: `KAI_ALLOW_UNSIGNED_INSTALLERS`.** One line in `release.yml`'s top-level `env` (a committed setting, so changing it is a reviewed commit). When it is on and a platform (Windows, or macOS signing and notarization together) has **none** of its secrets set:
+
+- the preflight warns instead of failing, `windows-sign.ps1` / `macos-package.sh` build that platform unsigned, its smoke tests run without the signature check, and the release notes list it under "Unsigned installers" with what users must do;
+- everything else stays strict: `UPDATE_SIGNING_KEY` is still required, a partly configured platform still fails, and a manual run with `require_signing` ticked turns the exception off (it tests the full production path).
+
+**To end it:** add a platform's secrets (section 1.0b). Its signature is required and verified from the next tag on, with no other change. Once both platforms are signed, set the value to `"0"`, so that a lost secret fails the release instead of shipping it unsigned, and put the signed wording back in `INSTALL.md`, `README.md`, `KNOWN_LIMITATIONS.md`, `SECURITY.md` and the website (`InstallBar.tsx`, `Downloads.tsx`, `Faq.tsx`).
 
 ### 1.0b Required secrets and variables (names only; never document values)
 
@@ -207,7 +217,7 @@ In-app release checking (`Settings > Updates`) queries the public GitHub Release
 | **macOS** | Helper re-checks the `.dmg`'s SHA-256 and copies the `.app` out; if the running app has a Developer ID, requires `codesign --verify --deep --strict`, the same TeamIdentifier and `spctl --assess` before it clears the quarantine flag and swaps the app; reopens Kai |
 | **Linux** | `.deb` and `.rpm` (Fedora/RHEL/openSUSE, detected from `/etc/os-release`): as root (`pkexec`), copied into a root-only folder, checked there, installed from the copy (`apt-get`/`dpkg`; `dnf`, `zypper` or `rpm -U`). AppImage: checked, then replaced in place |
 
-A running Kai **without** a platform signature (v0.2.3 and earlier, local builds) cannot pin a publisher: its helper logs `note: … checked against the signed SHA256SUMS (Ed25519) only` and installs on the Ed25519 check alone. Releases are offered by semver precedence (`1.0.0-rc.1` < `1.0.0`); a tag with a suffix (`-rc.1`) is published as a GitHub **pre-release**, never "latest", and only an install that is itself a pre-release is offered pre-releases (it asks `/releases`, a stable install `/releases/latest`; the backend applies the same rule to the signed installer name).
+A running Kai **without** a platform signature (every unsigned release, local builds) cannot pin a publisher: its helper logs `note: … checked against the signed SHA256SUMS (Ed25519) only` and installs on the Ed25519 check alone. Releases are offered by semver precedence (`1.0.0-rc.1` < `1.0.0`); a tag with a suffix (`-rc.1`) is published as a GitHub **pre-release**, never "latest", and only an install that is itself a pre-release is offered pre-releases (it asks `/releases`, a stable install `/releases/latest`; the backend applies the same rule to the signed installer name).
 
 Before anything runs, the download is verified (section 1.3): no valid `SHA256SUMS`/`SHA256SUMS.sig`, a hash mismatch, a signed name whose version differs from the tag, or a version that is not newer is refused, the file is deleted and the user is pointed to the release page. Installers are saved in a per-user folder (`%LOCALAPPDATA%\kai\updates`, `~/Library/Caches/kai/updates`, `$XDG_CACHE_HOME/kai/updates` or `~/.cache/kai/updates`), not the shared temp directory.
 
@@ -230,7 +240,7 @@ The `smoke` job of `release.yml` installs **the exact files the build uploaded**
 
 Each run (`scripts/release/smoke-{windows.ps1,macos.sh,linux.sh}`):
 
-1. **signature** (when signing is required): Authenticode valid **and by the pinned signer** (`WINDOWS_SIGNER_THUMBPRINT` or `WINDOWS_SIGNER_SUBJECT`), for the installer and the installed `kai.exe`; on macOS the DMG and app signed, notarized, stapled, and accepted by Gatekeeper (`spctl`) as "Notarized Developer ID", with the quarantine flag set as a browser would;
+1. **signature** (when that platform must be signed, section 1.0a): Authenticode valid **and by the pinned signer** (`WINDOWS_SIGNER_THUMBPRINT` or `WINDOWS_SIGNER_SUBJECT`), for the installer and the installed `kai.exe`; on macOS the DMG and app signed, notarized, stapled, and accepted by Gatekeeper (`spctl`) as "Notarized Developer ID", with the quarantine flag set as a browser would;
 2. **install** silently (NSIS `/S`, `msiexec /qn`, mounting the DMG and copying the app, `apt-get`/`dnf` resolving the package's dependencies from the distribution);
 3. **check** the installed version (uninstall entry, `Info.plist`, `kai --version`), the bundled Node.js runs, the bundled CLI is present, and on Linux no shared library is missing;
 4. **launch** and wait for the "Kai Terminal" window (Linux under Xvfb), then require the app to still be running 10 seconds later;
@@ -269,8 +279,8 @@ With the repository variable `KAI_PUBLISH_NPM` = `true`, a tag release also publ
 Credentials and keys:
 
 - [ ] **Updater key `b4bc14a7…79b9` decision.** Every installed v0.2.3 embeds this public key. Confirm whether its private key exists. Held: set it as the `UPDATE_SIGNING_KEY` environment secret. Lost: decide on a new key pair and announce that v0.2.3 users must install the next version once by hand (section 1.3). Never generate a replacement without that decision.
-- [ ] **Windows certificate**: a `pfx` (with `WINDOWS_SIGNER_THUMBPRINT`) or, for any certificate bought now, Azure Trusted Signing (account, validated certificate profile, service principal with only the Certificate Profile Signer role; `AZURE_SIGNING_*` secrets and variables, `WINDOWS_SIGNER_SUBJECT`). Optionally set `WINDOWS_SIGNING_MODE`.
-- [ ] **Apple**: paid developer membership; Developer ID Application certificate (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`); an App Store Connect API key for notarization (`APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`), or an Apple ID with an app-specific password.
+- [ ] **Windows certificate** (not needed while unsigned installers are allowed, section 1.0a): a `pfx` (with `WINDOWS_SIGNER_THUMBPRINT`) or, for any certificate bought now, Azure Trusted Signing (account, validated certificate profile, service principal with only the Certificate Profile Signer role; `AZURE_SIGNING_*` secrets and variables, `WINDOWS_SIGNER_SUBJECT`). Optionally set `WINDOWS_SIGNING_MODE`.
+- [ ] **Apple** (not needed while unsigned installers are allowed, section 1.0a): paid developer membership; Developer ID Application certificate (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`); an App Store Connect API key for notarization (`APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`), or an Apple ID with an app-specific password.
 - [ ] **All signing secrets in the `release` environment**, none left as repository secrets; the unused `TAURI_SIGNING_PRIVATE_KEY`/`TAURI_KEY_PASSWORD` removed.
 - [ ] **npm** (only if `KAI_PUBLISH_NPM` will be `true`): trusted publisher configured on npmjs.com (section 4.1).
 - [ ] **Bundled Node.js bot**: the GitHub App, `KAI_BOT_CLIENT_ID` variable and `KAI_BOT_PRIVATE_KEY` secret (section 1.5).
@@ -287,7 +297,7 @@ Maintainer-only steps below are marked **(maintainer)**.
 
 Before tagging:
 
-- [ ] **(maintainer) Secrets present:** run `release.yml` by hand from the default branch with `require_signing` ticked, and approve its `release` deployments; the `preflight` summary must show all four categories complete (with their modes), and the run must pass build, smoke and updater-interop (it never publishes).
+- [ ] **(maintainer) Secrets present:** `UPDATE_SIGNING_KEY` is in the `release` environment. While unsigned installers are allowed (section 1.0a) the next check cannot pass, because it requires every certificate; skip it. Otherwise, run `release.yml` by hand from the default branch with `require_signing` ticked, and approve its `release` deployments; the `preflight` summary must show all four categories complete (with their modes), and the run must pass build, smoke and updater-interop (it never publishes).
 - [ ] **(maintainer) Repository settings** in section 1.6 applied (the `release` environment, immutable releases, tag ruleset).
 - [ ] **Quality checks:** `npm run check`; `cargo test --no-default-features --manifest-path src-tauri/Cargo.toml --lib`; `cargo test --no-default-features --manifest-path src-tauri/Cargo.toml --test pty_integration_tests`.
 - [ ] **GUI-feature security tests:** `npm run build`, then `cargo test --features gui-test --manifest-path src-tauri/Cargo.toml --test window_acl --test update_verify --test update_flow`, and `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`.

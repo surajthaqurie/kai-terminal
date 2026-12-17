@@ -13,8 +13,8 @@ function installTabs(short: string): InstallTab[] {
     {
       id: 'macos',
       label: 'macOS',
-      note: 'For M1–M4 Macs on macOS 12+. Open the file, drag Kai into Applications. Only v0.2.3 and earlier are unsigned: if macOS says one of those is "damaged", run xattr -cr /Applications/Kai.app, then right-click Open.',
-      code: `# macOS 12 or later · M1–M4\nopen kai_${v}_aarch64.dmg\n\n# v0.2.3 and earlier only, if macOS says "damaged"\nxattr -cr /Applications/Kai.app`,
+      note: 'For M1–M4 Macs on macOS 12+. Open the file, drag Kai into Applications. Kai is not signed by Apple yet: if macOS says it is "damaged", run xattr -cr /Applications/Kai.app once, then open it.',
+      code: `# macOS 12 or later · M1–M4\nopen kai_${v}_aarch64.dmg\n\n# If macOS says "damaged" (Kai is not signed by Apple yet)\nxattr -cr /Applications/Kai.app`,
     },
     {
       id: 'linux',

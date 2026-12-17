@@ -137,8 +137,44 @@ describe("release workflow integrity", () => {
     const require =
       "KAI_REQUIRE_SIGNING: ${{ (startsWith(github.ref, 'refs/tags/v') || needs.preflight.outputs.require_signing == 'true') && '1' || '0' }}";
     expect(job.build).toContain(require);
-    expect(job.smoke).toContain(require);
     expect(job.publish).toContain('KAI_REQUIRE_SIGNING: "1"');
+  });
+
+  it("unsigned installers are allowed only through one switch, which a require_signing run turns off", () => {
+    expect(workflow.match(/^\s*KAI_ALLOW_UNSIGNED_INSTALLERS:.*$/gm)).toEqual([
+      "  KAI_ALLOW_UNSIGNED_INSTALLERS: ${{ inputs.require_signing && '0' || '1' }}",
+    ]);
+    // The smoke tests verify signatures unless the preflight said "false" for that platform.
+    for (const [name, platform, test] of [
+      ["Smoke test (Windows)", "windows", "if ($env:REQUIRE_SIGNATURE -ne 'false')"],
+      ["Smoke test (macOS)", "macos", '[ "$REQUIRE_SIGNATURE" != "false" ]'],
+    ]) {
+      expect(job.preflight).toContain(
+        `require_${platform}_signature: \${{ steps.check.outputs.require_${platform}_signature }}`
+      );
+      const smoke = step(job.smoke, name);
+      expect(smoke).toContain(
+        `REQUIRE_SIGNATURE: \${{ needs.preflight.outputs.require_${platform}_signature }}`
+      );
+      expect(smoke).toContain(test);
+    }
+  });
+
+  it("the release notes claim a signature only for a platform whose signature was required", () => {
+    const notes = step(job.publish, "Generate release notes from the staged artifacts");
+    for (const [name, platform, claim] of [
+      ["WINDOWS_SIGNED", "windows", "carry a valid Authenticode signature"],
+      ["MACOS_SIGNED", "macos", "notarized by Apple and stapled"],
+    ]) {
+      expect(notes).toContain(
+        `${name}: \${{ needs.preflight.outputs.require_${platform}_signature }}`
+      );
+      const guard = notes.lastIndexOf(`if [ "$${name}" = "true" ]; then`, notes.indexOf(claim));
+      expect(guard).toBeGreaterThan(-1);
+      expect(notes.slice(guard, notes.indexOf(claim))).not.toContain("\n            fi\n");
+      expect(notes).toContain(`if [ "$${name}" != "true" ]; then`);
+    }
+    expect(notes).toContain("### Unsigned installers");
   });
 
   it("signs Windows builds through the bundler and checks every signature afterwards", () => {

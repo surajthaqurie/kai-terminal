@@ -24,7 +24,9 @@ WINDOWS_SIGNING_MODE, or inferred from which secrets exist when it is unset:
 
 -Prepare decides whether this build signs. Signing is REQUIRED when KAI_REQUIRE_SIGNING is
 1/true or GITHUB_REF is a release tag; then a missing credential fails here (names only, never
-values). A mode that is only partly configured always fails. With credentials it sets up the
+values), unless KAI_ALLOW_UNSIGNED_INSTALLERS is 1/true and no Windows credential is set at all:
+then the release ships unsigned Windows installers. A mode that is only partly configured always
+fails. With credentials it sets up the
 mode, finds signtool.exe (the Windows SDK is not on PATH on GitHub runners) and writes a Tauri
 config whose bundle.windows.signCommand makes `tauri bundle` call this script for every file it
 signs: the app's kai.exe, the NSIS installer and its uninstaller, and the MSI, in the order the
@@ -75,6 +77,11 @@ function Get-ModeNames([string]$Mode) { @($Modes[$Mode].Secrets) + @($Modes[$Mod
 function Test-SigningRequired {
   $flag = (Get-EnvValue 'KAI_REQUIRE_SIGNING').ToLowerInvariant()
   return ($flag -in @('1', 'true', 'yes')) -or ("$env:GITHUB_REF" -like 'refs/tags/v*')
+}
+
+# Set in release.yml until a certificate exists. Covers only a run with no Windows credential at all.
+function Test-UnsignedAllowed {
+  return (Get-EnvValue 'KAI_ALLOW_UNSIGNED_INSTALLERS').ToLowerInvariant() -in @('1', 'true', 'yes')
 }
 
 function Find-SignTool([string]$Arch) {
@@ -260,11 +267,15 @@ if ($Prepare) {
   $required = Test-SigningRequired
   $mode = Resolve-SigningMode
   if (-not $mode) {
-    if ($required) {
+    if ($required -and -not (Test-UnsignedAllowed)) {
       $options = ($Modes.Keys | ForEach-Object { "$_ ($((Get-ModeNames $_) -join ', '))" }) -join ' or '
       Stop-Prepare "signing is required for this build, but no signing mode is configured; set up one of: $options (RELEASE_GUIDE.md, section 1.1)."
     }
-    Write-Host '::warning::No Windows signing credentials and signing is not required: building UNSIGNED installers (development build).'
+    if ($required) {
+      Write-Host '::warning::No Windows signing credentials: building UNSIGNED installers for this release (KAI_ALLOW_UNSIGNED_INSTALLERS).'
+    } else {
+      Write-Host '::warning::No Windows signing credentials and signing is not required: building UNSIGNED installers (development build).'
+    }
     Add-GithubEnv 'KAI_WINDOWS_SIGNING' '0'
     exit 0
   }
@@ -300,8 +311,10 @@ if ($Sign) {
 
 if ($Verify) {
   if ("$env:KAI_WINDOWS_SIGNING" -ne '1') {
-    if (Test-SigningRequired) { Write-Host '::error::Windows signing is required, but this build did not sign.'; exit 1 }
-    Write-Host 'Unsigned development build: nothing to verify.'
+    # Only -Prepare's explicit "0" (no credential configured) counts as an allowed unsigned build.
+    $allowed = (Test-UnsignedAllowed) -and "$env:KAI_WINDOWS_SIGNING" -eq '0'
+    if ((Test-SigningRequired) -and -not $allowed) { Write-Host '::error::Windows signing is required, but this build did not sign.'; exit 1 }
+    Write-Host 'Unsigned build: nothing to verify.'
     exit 0
   }
   $files = Get-ChildItem -Path $Verify -Recurse -Include *.exe, *.msi -File

@@ -4,7 +4,9 @@
 
 ### Patch Changes
 
-- Website and README refresh for 0.2.4: new screenshots of every screen, two new ones (moving tabs between windows, Set Up Dependencies), feature cards and FAQ answers for several windows, running-work protection and dependency setup, and install notes that say only v0.2.3 and earlier are unsigned.
+- Website and README refresh for 0.2.4: new screenshots of every screen, two new ones (moving tabs between windows, Set Up Dependencies), feature cards and FAQ answers for several windows, running-work protection and dependency setup, and install notes for the unsigned Windows and macOS installers.
+
+- The Windows and macOS installers are not code-signed yet. Windows SmartScreen may ask you to confirm (**More info**, then **Run anyway**), and macOS may say Kai is "damaged" until you run `xattr -cr /Applications/Kai.app` once. The release notes say so. The update checksums are signed, and the in-app updater refuses anything that does not match them.
 
 - 3feaaa5: Fixes found by the first CI run of the reliability and release work on every platform.
 
@@ -39,10 +41,10 @@
   - **Shared Agent:** another device on the network that knows a PC's id can no longer end that PC's chat sessions or fill the host's session table. Each run's working folder is private, emptied before the run and removed after it.
 
 - 47b30e3: MCP and CLI: secret values are now redacted from every text taken from your files, not only symbol signatures: `kai_read_range` source, `kai_search_code` snippets, `kai_get_context` excerpts and project rule files show `<redacted>` in place of passwords, API tokens (including Stripe test, Hugging Face, SendGrid, JWTs), `Authorization` values, credentials in URLs and connection strings, webhook secrets and unquoted `.env` / YAML / INI / `.properties` / XML values of secret-named settings. Line numbers are unchanged and results list the `redactedLines`. Redaction now runs in linear time (a crafted 512 KB line used to stall it for minutes). Also: more credential file names are never indexed (`.env-prod`, `.env_local`, `prod.env`, `.env~`, `wp-config.php`, `.my.cnf`, ...); requested paths with an NTFS stream suffix (`.env::$DATA`) or, on Windows, a trailing dot or space are refused; a file reached through a link to a folder is judged by its real path against `.gitignore`; and a file read is refused if a folder above it was swapped for a link after the path was checked.
-- 5147d92: Releases are now signed, notarized and installer-tested before they are published, and in-app updates are checked more strictly.
+- 5147d92: Releases are now installer-tested and their update checksums signed before they are published, and in-app updates are checked more strictly.
 
-  - **Signed releases are required**: a release tag no longer publishes unless the Windows installers are Authenticode-signed, the macOS app and disk image are signed with a Developer ID, notarized by Apple and stapled, and the update checksums are signed. A missing or wrong credential stops the release in its first minute, naming the secret (never its value).
-  - **macOS packaging fixed**: the app is now signed and notarized before the disk image is made from it. Earlier releases signed the app after the disk image had been built, so the downloaded app was not signed.
+  - **Signing is enforced**: a release tag no longer publishes unless the update checksums are signed. Windows (Authenticode) and macOS (Developer ID, notarized by Apple and stapled) signatures are required for each platform as soon as it has a certificate; until then its installers are unsigned and the release notes say so. A missing or wrong credential stops the release in its first minute, naming the secret (never its value).
+  - **macOS packaging fixed**: when there is a certificate, the app is signed and notarized before the disk image is made from it. Earlier releases signed the app after the disk image had been built, so the downloaded app was not signed.
   - **Every installer is tried before publishing**: each Windows (NSIS, MSI, ARM64), macOS (Apple Silicon, Intel) and Linux (`.deb`, `.rpm` on Fedora, AppImage; x86_64 and ARM64) installer is installed on a clean machine, launched until its window shows, and uninstalled. Any failure stops the release.
   - **Releases are final**: a published release is never re-uploaded; the release is assembled as a draft and made public only after its files are checked.
   - **Updates**: the version is now read from the signed installer name, so an old signed installer offered under a newer release tag is refused. The background installer checks the file's hash again right before installing it (and on Windows keeps it locked until the install ends), and records the outcome in `update-helper.log`.

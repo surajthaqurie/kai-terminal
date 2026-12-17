@@ -11,6 +11,10 @@ name: Release Packages
 #   the ref and checks every credential before an hour of builds; every signing step checks the
 #   requirement again on its own, so no path through the workflow ships an unsigned build from
 #   a tag. A missing or wrong credential names the secret, never its value.
+#   TEMPORARY EXCEPTION: KAI_ALLOW_UNSIGNED_INSTALLERS (env below). Until certificates exist, a
+#   platform (Windows, macOS) with NO credential at all ships unsigned installers and the release
+#   notes say so. The updater signature stays required, a partly configured platform still fails,
+#   and a platform whose credentials are added is signed and verified again by itself.
 # - `publish` needs every other job: a failed gate, signature, notarization, installer smoke
 #   test, updater signature or updater interop check (`updater-interop`: the real signing key
 #   through the real app verifier) stops publication. It verifies the updater signatures
@@ -70,6 +74,10 @@ env:
   KAI_BUILD_AZURE_CLIENT_ID: ${{ vars.KAI_AZURE_CLIENT_ID }}
   KAI_BUILD_TEAMS_CLIENT_ID: ${{ vars.KAI_TEAMS_CLIENT_ID }}
   KAI_REQUIRE_SIGNIN_APP: ${{ vars.KAI_REQUIRE_SIGNIN_APP }}
+  # Allows unsigned Windows and macOS installers while a platform has no signing credential
+  # (RELEASE_GUIDE.md 1.0a). Off for a manual run with require_signing ticked, which tests the
+  # production signing path. Set it to "0" once both platforms are signed.
+  KAI_ALLOW_UNSIGNED_INSTALLERS: ${{ inputs.require_signing && '0' || '1' }}
 
 jobs:
   # ------------------------------------------------------------------
@@ -85,6 +93,10 @@ jobs:
     environment: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.require_signing) && 'release' || '' }}
     outputs:
       require_signing: ${{ steps.check.outputs.require_signing }}
+      # Must this platform's installers be signed? False on a tag only while the platform has no
+      # credential and KAI_ALLOW_UNSIGNED_INSTALLERS is on.
+      require_windows_signature: ${{ steps.check.outputs.require_windows_signature }}
+      require_macos_signature: ${{ steps.check.outputs.require_macos_signature }}
       artifact_label: ${{ steps.label.outputs.label }}
     steps:
       # L9: a manual run on a branch such as feature/x would put a "/" into every artifact name,
@@ -560,8 +572,6 @@ jobs:
     needs: [build, preflight]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      KAI_REQUIRE_SIGNING: ${{ (startsWith(github.ref, 'refs/tags/v') || needs.preflight.outputs.require_signing == 'true') && '1' || '0' }}
     strategy:
       # Every failure is reported, not only the first.
       fail-fast: false
@@ -616,16 +626,18 @@ jobs:
             bash /smoke/smoke-linux.sh "${{ matrix.format }}" "/${{ steps.find.outputs.file }}" "${{ steps.find.outputs.version }}"
 
       # L8: with signing required, the installer and kai.exe must be signed by the PINNED signer
-      # (public repository variables), not merely carry some valid signature.
+      # (public repository variables), not merely carry some valid signature. Anything but an
+      # explicit "false" from the preflight requires it.
       - name: Smoke test (Windows)
         if: matrix.kind == 'windows'
         shell: pwsh
         env:
+          REQUIRE_SIGNATURE: ${{ needs.preflight.outputs.require_windows_signature }}
           WINDOWS_SIGNER_THUMBPRINT: ${{ vars.WINDOWS_SIGNER_THUMBPRINT }}
           WINDOWS_SIGNER_SUBJECT: ${{ vars.WINDOWS_SIGNER_SUBJECT }}
         run: |
           $require = @{}
-          if ($env:KAI_REQUIRE_SIGNING -eq '1') {
+          if ($env:REQUIRE_SIGNATURE -ne 'false') {
             $require = @{ RequireSignature = $true; ExpectedThumbprint = "$env:WINDOWS_SIGNER_THUMBPRINT"; ExpectedSubject = "$env:WINDOWS_SIGNER_SUBJECT" }
           }
           ./scripts/release/smoke-windows.ps1 -Format ${{ matrix.format }} -Installer "${{ steps.find.outputs.file }}" -Version "${{ steps.find.outputs.version }}" @require
@@ -633,10 +645,12 @@ jobs:
       - name: Smoke test (macOS)
         if: matrix.kind == 'macos'
         shell: bash
+        env:
+          REQUIRE_SIGNATURE: ${{ needs.preflight.outputs.require_macos_signature }}
         run: |
           set -euo pipefail
           flag=""
-          [ "$KAI_REQUIRE_SIGNING" = "1" ] && flag="--require-signature"
+          [ "$REQUIRE_SIGNATURE" != "false" ] && flag="--require-signature"
           bash scripts/release/smoke-macos.sh "${{ steps.find.outputs.file }}" "${{ steps.find.outputs.version }}" $flag
 
   # ------------------------------------------------------------------
@@ -885,9 +899,13 @@ jobs:
 
       # The installer list is built from the files that actually passed
       # verification, so the notes can never claim a build that is missing or
-      # omit one that shipped.
+      # omit one that shipped. They call a platform signed only when the smoke tests had to
+      # verify its signatures; otherwise they say plainly that it is not.
       - name: Generate release notes from the staged artifacts
         shell: bash
+        env:
+          WINDOWS_SIGNED: ${{ needs.preflight.outputs.require_windows_signature }}
+          MACOS_SIGNED: ${{ needs.preflight.outputs.require_macos_signature }}
         run: |
           set -euo pipefail
           {
@@ -895,6 +913,18 @@ jobs:
             echo
             echo "Built from commit \`${GITHUB_SHA}\`."
             echo
+            if [ "$WINDOWS_SIGNED" != "true" ] || [ "$MACOS_SIGNED" != "true" ]; then
+              echo "### Unsigned installers"
+              echo "Some installers in this release carry no publisher signature, so your system warns about them. Download them only from this page, and check the file first (see \"Verifying a download\" below)."
+              echo
+              if [ "$WINDOWS_SIGNED" != "true" ]; then
+                echo "- **Windows** (\`.exe\`, \`.msi\`) is not code-signed: SmartScreen shows \"Windows protected your PC\" and an unknown publisher. Choose **More info**, then **Run anyway**."
+              fi
+              if [ "$MACOS_SIGNED" != "true" ]; then
+                echo "- **macOS** (\`.dmg\`) is not signed or notarized by Apple: macOS may say Kai \"is damaged\" or cannot be verified. After dragging Kai to Applications, run \`xattr -cr /Applications/Kai.app\` once, then open it."
+              fi
+              echo
+            fi
             echo "### Installers (each built on its own native runner)"
             find release-artifacts -type f | sed 's|.*/||' | sort | while read -r f; do
               case "$f" in
@@ -924,11 +954,14 @@ jobs:
             echo
             echo "Snap and Flatpak are built and smoke-tested in CI (\`ci.yml\`, job \`linux-packages\`) but are not attached to releases."
             echo
+            echo "### What was checked before publishing"
+            if [ "$WINDOWS_SIGNED" = "true" ]; then
+              echo "- Windows installers and \`kai.exe\` carry a valid Authenticode signature by the pinned publisher certificate."
+            fi
+            if [ "$MACOS_SIGNED" = "true" ]; then
+              echo "- macOS apps and disk images are signed with a Developer ID, notarized by Apple and stapled."
+            fi
             cat <<'NOTES'
-          ### What was checked before publishing
-          - Windows installers and `kai.exe` carry a valid Authenticode signature by the pinned
-            publisher certificate.
-          - macOS apps and disk images are signed with a Developer ID, notarized by Apple and stapled.
           - Every installer was installed, launched until its window showed, and uninstalled on a
             clean machine: Windows (NSIS x64 and ARM64, MSI), macOS (Apple Silicon and Intel),
             Ubuntu (`.deb`, AppImage) and Fedora (`.rpm`), x86_64 and ARM64.

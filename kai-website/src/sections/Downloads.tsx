@@ -76,7 +76,7 @@ export function Downloads({ rel: serverRel, showHead = true }: { rel: Serializab
       ],
       cmd: `open kai_${rel.short}_aarch64.dmg`,
       cmdLabel: 'Open and install',
-      note: 'v0.2.3 and earlier are unsigned: if macOS says one of those "is damaged", run xattr -cr /Applications/Kai.app, then right-click Kai > Open.',
+      note: 'Kai is not signed by Apple yet: if macOS says it "is damaged", run xattr -cr /Applications/Kai.app once, then open it.',
     },
     {
       id: 'linux',
