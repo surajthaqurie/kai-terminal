@@ -203,6 +203,18 @@ describe("TabBar tab tear-off", () => {
     expect(onDetachTab).toHaveBeenCalledWith("t1", 610, 500);
   });
 
+  it("opening a tab's menu asks for the current list of windows", async () => {
+    const onTabMenuOpen = vi.fn();
+    const { React, container } = await renderBar(1, true, { onTabMenuOpen });
+    expect(onTabMenuOpen).not.toHaveBeenCalled();
+    await React.act(async () => {
+      container
+        .querySelector('[data-tab-id="t1"]')!
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    expect(onTabMenuOpen).toHaveBeenCalledTimes(1);
+  });
+
   it("the tab's menu offers each other window and merging them all here", async () => {
     const onMoveTabToWindow = vi.fn();
     const onMergeAllWindows = vi.fn();

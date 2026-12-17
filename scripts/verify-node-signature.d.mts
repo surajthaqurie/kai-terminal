@@ -14,6 +14,10 @@ export function findGpg(options?: {
   platform?: string;
   run?: typeof spawnSync;
 }): string;
+export function gpgPathStyle(
+  gpg: string,
+  options?: { platform?: string; run?: typeof spawnSync }
+): (path: string) => string;
 export function verifyDetachedSignature(options: {
   data: Uint8Array;
   signature: Uint8Array;

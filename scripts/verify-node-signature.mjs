@@ -131,6 +131,20 @@ export function findGpg({ env = process.env, platform = process.platform, run = 
   );
 }
 
+/**
+ * How `gpg` wants file names. Git for Windows' gpg is an MSYS program: it works on POSIX paths
+ * (`/c/Users/...`) and does not reliably take `C:\Users\...` (depending on its version it cannot
+ * reach its agent, or imports no key at all). It is told apart from a native Windows gpg by the
+ * home folder it reports in `--version`. Everywhere else a path is passed as it is.
+ */
+export function gpgPathStyle(gpg, { platform = process.platform, run = spawnSync } = {}) {
+  if (platform !== "win32") return (p) => p;
+  const version = run(gpg, ["--version"], { encoding: "utf8" }).stdout ?? "";
+  if (!/^Home: \//m.test(version)) return (p) => p;
+  return (p) =>
+    p.replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`).replace(/\\/g, "/");
+}
+
 function gpgRun(gpg, home, args, input) {
   return spawnSync(gpg, ["--homedir", home, "--batch", "--no-tty", "--no-autostart", ...args], {
     encoding: "utf8",
@@ -143,16 +157,16 @@ function gpgRun(gpg, home, args, input) {
  * keys are EXACTLY the trusted fingerprints: a key file swapped for another key, or an extra
  * key, fails here before any signature is looked at.
  */
-function importTrustedKeys(gpg, home, keysDir, trusted) {
+function importTrustedKeys(gpg, toGpgPath, home, keysDir, trusted) {
   const files = fs
     .readdirSync(keysDir)
     .filter((f) => f.endsWith(".asc"))
     .map((f) => path.join(keysDir, f));
   if (files.length === 0) throw new Error(`no key files (*.asc) in ${keysDir}`);
   // gpg's exit status is not the test here: an import that cannot reach a gpg-agent (none is
-  // started, and Git for Windows' gpg cannot reach one under a Windows path) exits non-zero
-  // although every public key was imported. What counts is the exact key set checked below.
-  const imported = gpgRun(gpg, home, ["--import", ...files]);
+  // started) can exit non-zero although every public key was imported. What counts is the exact
+  // key set checked below.
+  const imported = gpgRun(gpg, home, ["--import", ...files.map(toGpgPath)]);
   const listing = gpgRun(gpg, home, ["--with-colons", "--fingerprint", "--list-keys"]);
   const primaries = new Set();
   const lines = listing.stdout.split(/\r?\n/);
@@ -170,7 +184,7 @@ function importTrustedKeys(gpg, home, keysDir, trusted) {
         (extra.length ? `; keys not listed: ${extra.join(", ")}` : "") +
         (missing.length ? `; listed keys with no key file: ${missing.join(", ")}` : "") +
         (imported.status !== 0
-          ? ` (gpg --import: ${imported.stderr.trim().split(/\r?\n/).pop()})`
+          ? ` (gpg --import: ${(imported.stderr ?? "").trim().split(/\r?\n/).join("; ")})`
           : "")
     );
   }
@@ -188,15 +202,23 @@ export function verifyDetachedSignature({ data, signature, keysDir = KEYS_DIR, g
     fs.readFileSync(path.join(keysDir, "trusted-fingerprints.txt"), "utf8")
   );
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "kai-gpg-"));
-  const home = path.join(work, "home");
-  fs.mkdirSync(home, { mode: 0o700 });
+  const homeDir = path.join(work, "home");
+  fs.mkdirSync(homeDir, { mode: 0o700 });
+  const toGpgPath = gpgPathStyle(gpg);
+  const home = toGpgPath(homeDir);
   try {
-    importTrustedKeys(gpg, home, keysDir, trusted);
+    importTrustedKeys(gpg, toGpgPath, home, keysDir, trusted);
     const dataFile = path.join(work, "data");
     const sigFile = path.join(work, "data.sig");
     fs.writeFileSync(dataFile, data);
     fs.writeFileSync(sigFile, signature);
-    const verify = gpgRun(gpg, home, ["--status-fd", "1", "--verify", sigFile, dataFile]);
+    const verify = gpgRun(gpg, home, [
+      "--status-fd",
+      "1",
+      "--verify",
+      toGpgPath(sigFile),
+      toGpgPath(dataFile),
+    ]);
     const result = parseVerifyStatus(verify.stdout ?? "");
     if (verify.status !== 0 || !result.ok) {
       const why = result.problems.length

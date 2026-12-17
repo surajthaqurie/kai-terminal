@@ -21,7 +21,8 @@ beforeEach(() => {
   savedKaiHome = process.env.KAI_HOME;
   isolatedKaiHome = fs.mkdtempSync(path.join(os.tmpdir(), "kai-home-"));
   process.env.KAI_HOME = isolatedKaiHome;
-  projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "kai-watch-"));
+  // Canonical, as the watcher passes it on (macOS keeps its temp folder behind a link, /var).
+  projectDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "kai-watch-")));
   fs.mkdirSync(path.join(projectDir, "src"), { recursive: true });
   fs.writeFileSync(path.join(projectDir, "src", "a.ts"), "export const a = 1;\n");
 });

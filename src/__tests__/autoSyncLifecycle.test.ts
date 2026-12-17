@@ -42,7 +42,8 @@ async function mcpCall(id: number, name: string, args: Record<string, unknown>, 
 
 beforeEach(() => {
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "kai-auto-home-"));
-  tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kai-auto-proj-"));
+  // Canonical, as every caller passes it (macOS keeps its temp folder behind a link, /var).
+  tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "kai-auto-proj-")));
   process.env.KAI_HOME = tmpHome;
   write("a.ts", "export function alpha() { return 1; }\n");
   write("b.ts", "import { alpha } from './a';\nexport function beta() { return alpha(); }\n");

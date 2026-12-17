@@ -497,6 +497,7 @@ function App({ initialSeed = null }: { initialSeed?: WindowSeed | null }) {
             onSetTabColor={tabsState.setTabColor}
             onDetachTab={(id, x, y) => void tabMoves.detach(id, x, y)}
             otherWindows={windowMerge.otherWindows}
+            onTabMenuOpen={() => void windowMerge.refreshOtherWindows()}
             onMoveTabToWindow={(id, target) => void tabMoves.moveTo(id, target)}
             onMergeAllWindows={() => void windowMerge.mergeAllWindows()}
             shells={config.shells}

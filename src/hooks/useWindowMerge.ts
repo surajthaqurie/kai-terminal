@@ -21,6 +21,9 @@ interface WindowMergeOptions {
  * Bringing windows back together: tabs dropped on this window from another one
  * arrive here, "Merge all windows" moves every other window's tabs into this one,
  * and `otherWindows` lists the windows a tab can be moved to (for the tab menu).
+ * It is read again when this window gets focus, when a tab arrives, and through
+ * `refreshOtherWindows` when a tab menu opens: a window opened or closed meanwhile
+ * does not always bring a focus event here (a tab torn off without focus moving).
  */
 export function useWindowMerge({ receiveTabs, moveAllTo, notify }: WindowMergeOptions) {
   const [otherWindows, setOtherWindows] = useState<string[]>([]);

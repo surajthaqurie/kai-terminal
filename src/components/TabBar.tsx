@@ -45,6 +45,8 @@ interface TabBarProps {
    * the only tab can be dragged out (its window then closes).
    */
   otherWindows?: readonly string[];
+  /** A tab's menu opened: the moment `otherWindows` has to be up to date. */
+  onTabMenuOpen?: () => void;
   /** Moves a tab, with its running shells, into another open window. */
   onMoveTabToWindow?: (id: string, target: string) => void;
   /** Moves every other window's tabs into this one. */
@@ -155,6 +157,7 @@ export const TabBar: FC<TabBarProps> = ({
   onSetTabColor,
   onDetachTab,
   otherWindows = NO_WINDOWS,
+  onTabMenuOpen,
   onMoveTabToWindow,
   onMergeAllWindows,
   shells = [],
@@ -558,6 +561,7 @@ export const TabBar: FC<TabBarProps> = ({
     e.preventDefault();
     e.stopPropagation();
     cancelDrag();
+    onTabMenuOpen?.();
     // Open under the tab itself (the pointer can be anywhere on it), kept inside the window.
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const fromTab = rect.width > 0 || rect.height > 0;

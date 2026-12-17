@@ -14,6 +14,7 @@ import path from "node:path";
 import {
   KEYS_DIR,
   findGpg,
+  gpgPathStyle,
   parseTrustedFingerprints,
   parseVerifyStatus,
   verifyDetachedSignature,
@@ -131,6 +132,26 @@ describe("findGpg", () => {
     });
     expect(found).toBe(path.join("C:\\PF", "Git", "usr", "bin", "gpg.exe"));
     expect(tried[0]).toBe("gpg");
+  });
+});
+
+describe("gpgPathStyle", () => {
+  const version = (home: string) => () => ({
+    status: 0,
+    stdout: `gpg (GnuPG) 2.4.8\nHome: ${home}\n`,
+  });
+  const style = (platform: string, home: string) =>
+    gpgPathStyle("gpg", { platform, run: version(home) as never });
+
+  it("gives Git for Windows' gpg (an MSYS program) POSIX paths", () => {
+    const toGpgPath = style("win32", "/c/Users/me/.gnupg");
+    expect(toGpgPath("C:\\Users\\RUNNER~1\\Temp\\home")).toBe("/c/Users/RUNNER~1/Temp/home");
+    expect(toGpgPath("D:\\a\\kai\\key.asc")).toBe("/d/a/kai/key.asc");
+  });
+
+  it("leaves paths alone for a native Windows gpg and on other systems", () => {
+    expect(style("win32", "C:\\Users\\me\\gnupg")("C:\\t\\home")).toBe("C:\\t\\home");
+    expect(style("linux", "/home/me/.gnupg")("/tmp/a\\b")).toBe("/tmp/a\\b");
   });
 });
 

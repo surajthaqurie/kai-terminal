@@ -287,8 +287,14 @@ describe("Kai end to end", () => {
       };
 
       // Asked; Cancel leaves the running command alone.
-      let dialog = await restore();
-      expect(await s.text(dialog)).toContain("Replace the open tabs?");
+      await restore();
+      // The dialog fades in, and WebDriver reports no text for an element that is still fully
+      // transparent: wait until the question can be read instead of reading it once. Looked up
+      // afresh each time, so a re-render cannot leave a stale element behind.
+      await expectSoon("the question to be readable", async () => {
+        const dialog = (await s.findAll('[role="alertdialog"]'))[0];
+        return dialog && (await s.text(dialog)).includes("Replace the open tabs?");
+      });
       const cancel = await waitFor("Cancel", async () => {
         for (const b of await s.findAll('[role="alertdialog"] button')) {
           if ((await s.text(b)) === "Cancel") return b;
@@ -303,7 +309,7 @@ describe("Kai end to end", () => {
       expect((await workReport()).running).toEqual(running);
 
       // Asked again; confirming ends exactly that work and loads the layout.
-      dialog = await restore();
+      await restore();
       const confirm = await waitFor("Load workspace", async () => {
         for (const b of await s.findAll('[role="alertdialog"] button')) {
           if ((await s.text(b)) === "Load workspace") return b;

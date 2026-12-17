@@ -81,6 +81,8 @@ function Find-SignTool([string]$Arch) {
   $onPath = Get-Command signtool.exe -ErrorAction SilentlyContinue
   if ($onPath -and -not $Arch) { return $onPath.Source }
   if (-not $Arch) { $Arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' } }
+  # Unset off Windows: there is no Windows SDK to look in.
+  if (-not ${env:ProgramFiles(x86)}) { throw "signtool.exe ($Arch) not found: this machine has no Windows SDK" }
   $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
   $found = Get-ChildItem -Path $kits -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
     Where-Object { $_.Directory.Name -eq $Arch } |
@@ -188,7 +190,8 @@ function Initialize-Pfx {
   try { [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE)) }
   catch { Stop-Prepare 'WINDOWS_CERTIFICATE is not base64.' }
   # Readable by the runner's user only.
-  icacls $pfx /inheritance:r /grant:r "$($env:USERNAME):(R,W,D)" | Out-Null
+  if ($env:OS -eq 'Windows_NT') { icacls $pfx /inheritance:r /grant:r "$($env:USERNAME):(R,W,D)" | Out-Null }
+  else { chmod 600 $pfx }
   try {
     $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfx, $env:WINDOWS_CERTIFICATE_PASSWORD)
   } catch {

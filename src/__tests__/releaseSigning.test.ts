@@ -571,7 +571,7 @@ function standinBin(): string {
 }
 
 /** A minimal .app: a main executable and the bundled Node.js, both Mach-O by their magic. */
-function fakeApp(dir: string): string {
+function fakeApp(dir: string, infoPlist: string): string {
   const app = join(dir, "kai.app");
   const macho = Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1, 0, 0, 0, 0]);
   mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
@@ -579,13 +579,18 @@ function fakeApp(dir: string): string {
   writeFileSync(join(app, "Contents", "MacOS", "kai"), macho);
   writeFileSync(join(app, "Contents", "Resources", "resources", "node", "node"), macho);
   writeFileSync(join(app, "Contents", "Resources", "icon.icns"), "not code");
-  writeFileSync(join(app, "Contents", "Info.plist"), "<plist/>");
+  writeFileSync(join(app, "Contents", "Info.plist"), infoPlist);
   return app;
 }
 
-function runMacosPackage(env: Record<string, string>) {
+const INFO_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>kai</string></dict></plist>
+`;
+
+function runMacosPackage(env: Record<string, string>, infoPlist = INFO_PLIST) {
   const dir = mkdtempSync(join(work, "macos-"));
-  const app = fakeApp(dir);
+  const app = fakeApp(dir, infoPlist);
   const out = join(dir, "out");
   const calls = join(dir, "calls.log");
   writeFileSync(calls, "");
@@ -705,6 +710,13 @@ describe.skipIf(!bash)(
       expect(r.stdout + r.stderr).toContain("UNSIGNED");
       expect(r.log.filter((l) => /^(codesign|security|xcrun|spctl)/.test(l))).toEqual([]);
       expect(r.at(/^hdiutil create /)).toBeGreaterThanOrEqual(0);
+      expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(true);
+    });
+
+    it("an Info.plist that cannot be read falls back to the bundle's name", () => {
+      // On macOS PlistBuddy prints its error on stdout; that text is not an executable's name.
+      const r = runMacosPackage({}, "not a property list");
+      expect(r.status, r.stderr).toBe(0);
       expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(true);
     });
 

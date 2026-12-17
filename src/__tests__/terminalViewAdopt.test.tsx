@@ -248,12 +248,21 @@ describe("TerminalView attaching to a shell moved from another window", () => {
 
   it("closing the pane before the attach has even started ends the moved shell (R2)", async () => {
     finish.mockReturnValue(new Promise<HandoffRelease>(() => {}));
-    await mount();
-    // Unmounted before the deferred attach ran: no hand-off was asked for yet.
-    await act(async () => root.unmount());
-    expect(finish).not.toHaveBeenCalled();
-    expect(closePty).toHaveBeenCalledWith("pty-moved");
-    root = createRoot(host);
+    await import("../components/TerminalView"); // loaded on the real clock
+    // The attach is deferred by a timer. Hold the timers: on a slow machine it would otherwise
+    // run while `mount` is still settling, before the pane can be closed.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await mount();
+      // Unmounted before the deferred attach ran: no hand-off was asked for yet.
+      await act(async () => root.unmount());
+      expect(closePty).toHaveBeenCalledWith("pty-moved");
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
+      expect(finish).not.toHaveBeenCalled(); // and it never runs for the closed pane
+    } finally {
+      vi.useRealTimers();
+      root = createRoot(host);
+    }
   });
 
   it("closes the shell when the pane closes after attaching", async () => {

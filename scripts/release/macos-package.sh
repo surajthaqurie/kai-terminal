@@ -144,7 +144,9 @@ notarize() {
   fi
 }
 
-MAIN_EXE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist" 2>/dev/null || basename "$APP" .app)"
+# PlistBuddy prints its errors on stdout, so its output counts only when it succeeds.
+MAIN_EXE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist" 2>/dev/null)" ||
+  MAIN_EXE_NAME="$(basename "$APP" .app)"
 MAIN_EXE="$APP/Contents/MacOS/$MAIN_EXE_NAME"
 [ -f "$MAIN_EXE" ] || fail "the app's main executable is missing: $MAIN_EXE"
 NODE_BIN="$APP/Contents/Resources/resources/node/node"
