@@ -73,7 +73,7 @@ platform checks, not by this mechanism; the skip list shows them with their reas
 
 | Test | Needs | Run with | CI |
 | :--- | :--- | :--- | :--- |
-| `git::tests::test_repo_cannot_hijack_trusted_lfs_process_filter` | Git LFS in the global git config (`git lfs install`) | `cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib -- --ignored --exact git::tests::test_repo_cannot_hijack_trusted_lfs_process_filter` | ci.yml, Linux |
+| `git::tests::test_repo_cannot_hijack_trusted_lfs_process_filter` | Git LFS in the global git config (`git lfs install --skip-repo`) | `cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib -- --ignored --exact git::tests::test_repo_cannot_hijack_trusted_lfs_process_filter` | ci.yml, Linux |
 | `test_13_real_ai_cli_compatibility` | a real AI CLI on PATH (`agy`, `claude`, `gemini`, `codex`) | `cargo test ... --test pty_integration_tests -- --ignored --exact test_13_real_ai_cli_compatibility` | not run (no AI CLI on runners) |
 | `test_16_wsl_shell_round_trip` | Windows with a WSL distribution | `cargo test ... --test pty_integration_tests -- --ignored --exact test_16_wsl_shell_round_trip` | ci.yml `wsl` job |
 | `verifies_the_openssl_signed_release_files` (update_verify) | `KAI_TEST_SIGNED_RELEASE_DIR`: output of `scripts/sign-release-checksums.sh` | `RELEASE_GUIDE.md` section 1.3 | ci.yml (throwaway key), release.yml `updater-interop` (real key) |

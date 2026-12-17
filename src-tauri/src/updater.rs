@@ -659,7 +659,8 @@ pub struct InstallHelper {
 /// itself daily, so the thumbprint cannot be compared). Anything else is
 /// refused and never run. A running Kai without a signature (v0.2.3 and
 /// earlier, development builds) logs that only the Ed25519-signed SHA256SUMS
-/// vouched for the installer, and goes on.
+/// vouched for the installer, and goes on. A running Kai whose signature cannot
+/// be READ (the cmdlet did not load) is not "unsigned": the install is refused.
 #[cfg(target_os = "windows")]
 pub const WINDOWS_INSTALL_SCRIPT: &str = r#"param([int]$AppPid, [string]$Installer, [string]$AppExe, [string]$Mode, [string]$Sha256, [string]$Log)
 $ErrorActionPreference = 'SilentlyContinue'
@@ -684,8 +685,12 @@ if ($null -eq $hold) {
 }
 if ($verified) {
   $self = $null
-  if ($AppExe -and (Test-Path -LiteralPath $AppExe)) { $self = Get-AuthenticodeSignature -LiteralPath $AppExe }
-  if ($null -ne $self -and $null -ne $self.SignerCertificate) {
+  $haveApp = $AppExe -and (Test-Path -LiteralPath $AppExe)
+  if ($haveApp) { $self = Get-AuthenticodeSignature -LiteralPath $AppExe }
+  if ($haveApp -and $null -eq $self) {
+    Write-UpdateLog 'refused: the Authenticode signature of the running Kai could not be read'
+    $verified = $false
+  } elseif ($null -ne $self -and $null -ne $self.SignerCertificate) {
     $sig = Get-AuthenticodeSignature -LiteralPath $Installer
     if ($null -eq $sig -or $sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) {
       $state = 'unknown'
@@ -1169,6 +1174,11 @@ pub fn prepare_unattended_install(
 /// Starts the helper fully detached (own process group / no console window)
 /// so it keeps running after Kai exits.
 pub fn spawn_install_helper(helper: &InstallHelper) -> std::io::Result<()> {
+    install_helper_command(helper).spawn().map(|_| ())
+}
+
+/// The command [`spawn_install_helper`] starts.
+fn install_helper_command(helper: &InstallHelper) -> std::process::Command {
     use std::process::{Command, Stdio};
 
     let mut cmd = Command::new(&helper.program);
@@ -1181,13 +1191,16 @@ pub fn spawn_install_helper(helper: &InstallHelper) -> std::io::Result<()> {
         use std::os::windows::process::CommandExt;
         // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
         cmd.creation_flags(0x08000000 | 0x00000200);
+        // A Kai started from PowerShell 7 inherits a module path that stops Windows
+        // PowerShell 5.1 from loading Get-AuthenticodeSignature. Unset, 5.1 uses its own.
+        cmd.env_remove("PSModulePath");
     }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    cmd.spawn().map(|_| ())
+    cmd
 }
 
 /// Quits Kai shortly after the command returns, so the "installing" message
@@ -1704,6 +1717,7 @@ mod tests {
     }
 
     /// A fresh, empty folder for one helper test.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn helper_test_dir(tag: &str) -> PathBuf {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1716,9 +1730,12 @@ mod tests {
 
     /// SHA-256 by the OS's own tool (an independent implementation; these tests also
     /// run without the `tauri` feature, where `update_verify` is compiled out).
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn sha256_hex_of_file(path: &Path) -> String {
         #[cfg(windows)]
         let out = std::process::Command::new("powershell.exe")
+            // CI runs this from PowerShell 7, whose module path breaks Get-FileHash in 5.1.
+            .env_remove("PSModulePath")
             .args(["-NoProfile", "-NonInteractive", "-Command"])
             .arg(format!(
                 "(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLowerInvariant()",
@@ -1738,6 +1755,7 @@ mod tests {
     }
 
     /// The pid of a process that has already exited: the helper's wait returns at once.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn exited_pid() -> u32 {
         #[cfg(windows)]
         let mut child = std::process::Command::new("cmd.exe")
@@ -1802,10 +1820,27 @@ mod tests {
     /// signature decides whether the installer must carry one too).
     #[cfg(target_os = "windows")]
     fn run_windows_helper_as(dir: &Path, installer: &Path, sha256: &str, app_exe: &Path) -> String {
+        run_windows_helper_with(dir, installer, sha256, app_exe, None)
+    }
+
+    /// `module_path`: the `PSModulePath` the helper sees; `None` = unset, as Kai starts it.
+    #[cfg(target_os = "windows")]
+    fn run_windows_helper_with(
+        dir: &Path,
+        installer: &Path,
+        sha256: &str,
+        app_exe: &Path,
+        module_path: Option<&std::ffi::OsStr>,
+    ) -> String {
         let script = dir.join("helper.ps1");
         let log = dir.join("update-helper.log");
         std::fs::write(&script, WINDOWS_INSTALL_SCRIPT).unwrap();
-        let status = std::process::Command::new("powershell.exe")
+        let mut cmd = std::process::Command::new("powershell.exe");
+        match module_path {
+            Some(path) => cmd.env("PSModulePath", path),
+            None => cmd.env_remove("PSModulePath"),
+        };
+        let status = cmd
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -1996,6 +2031,60 @@ mod tests {
         assert!(!log.contains("installing"), "nothing ran: {log}");
         assert!(!installer.exists(), "the refused installer is deleted");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// PowerShell 7 puts its own modules on `PSModulePath`; Windows PowerShell 5.1 finds
+    /// Get-AuthenticodeSignature there and cannot load it. The signature of the running Kai
+    /// is then unknown, which must never pass for "unsigned" (it would skip the D4 check).
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_windows_helper_refuses_when_it_cannot_read_the_running_kais_signature() {
+        let _env = crate::test_support::lock_test_env();
+        let dir = helper_test_dir("win-ps7-modules");
+        let module = dir.join("modules").join("Microsoft.PowerShell.Security");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(
+            module.join("Microsoft.PowerShell.Security.psd1"),
+            "@{ ModuleVersion = '7.0.0.0'; PowerShellVersion = '7.0'; \
+             CmdletsToExport = 'Get-AuthenticodeSignature' }",
+        )
+        .unwrap();
+        let system = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let modules = std::env::join_paths([
+            dir.join("modules"),
+            system.join(r"System32\WindowsPowerShell\v1.0\Modules"),
+        ])
+        .unwrap();
+        let kai = signed_stand_in(&dir, "kai.exe");
+        let installer = stand_in_installer(&dir);
+        let digest = sha256_hex_of_file(&installer);
+
+        let log = run_windows_helper_with(&dir, &installer, &digest, &kai, Some(&modules));
+
+        assert!(
+            log.contains(
+                "refused: the Authenticode signature of the running Kai could not be read"
+            ),
+            "{log}"
+        );
+        assert!(!log.contains("installing"), "nothing ran: {log}");
+        assert!(!log.contains("exit code"), "nothing ran: {log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The module path of the shell that started Kai never reaches the helper.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_windows_helper_is_started_without_an_inherited_module_path() {
+        let cmd = install_helper_command(&InstallHelper {
+            program: "powershell.exe".to_string(),
+            args: vec![],
+        });
+        assert!(cmd
+            .get_envs()
+            .any(|(key, value)| key.eq_ignore_ascii_case("PSModulePath") && value.is_none()));
     }
 
     #[cfg(target_os = "windows")]

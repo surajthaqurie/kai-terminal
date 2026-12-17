@@ -189,7 +189,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git lfs install
+          # --skip-repo: only the global filter config. A plain install also adds repository hooks
+          # and fails on husky's pre-push hook.
+          git lfs install --skip-repo
           cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --lib -- \
             --ignored --exact git::tests::test_repo_cannot_hijack_trusted_lfs_process_filter 2>&1 | tee lfs-test.log
           grep -q "test result: ok. 1 passed" lfs-test.log
