@@ -8,6 +8,8 @@
 
 - The Windows and macOS installers are not code-signed yet. Windows SmartScreen may ask you to confirm (**More info**, then **Run anyway**), and macOS may say Kai is "damaged" until you run `xattr -cr /Applications/Kai.app` once. The release notes say so. The update checksums are signed, and the in-app updater refuses anything that does not match them.
 
+- New release key for in-app updates (public key `e9f80f38…797b`). The private key for the earlier one (`b4bc14a7…79b9`), which v0.2.3 trusts, was not available, so **v0.2.3 users must install 0.2.4 once from the release page**: their in-app updater refuses it and points them there. From 0.2.4 on, updates install in-app again.
+
 - 3feaaa5: Fixes found by the first CI run of the reliability and release work on every platform.
 
   - **Merging windows**: a tab's right-click menu now always lists the windows that are open at that moment. On Linux, **Merge all windows here** and **Move to ...** could be missing after a tab was moved to a new window, because the list was only read again when the window got focus.

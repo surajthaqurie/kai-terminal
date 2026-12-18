@@ -968,6 +968,12 @@ jobs:
           - `SHA256SUMS` is signed with the release key the app trusts; the in-app updater installs
             only files that match it.
 
+          ### Updating from v0.2.3 or earlier
+          The release key changed in v0.2.4 (the earlier key was not available to sign releases).
+          Kai v0.2.3 and earlier trust only the earlier key, so their in-app updater refuses this
+          release and points you to this page: install this version once from here. Versions
+          from v0.2.4 on update in-app.
+
           ### Verifying a download
           Every installer and SBOM has a build-provenance attestation signed by GitHub. With the
           GitHub CLI: `gh attestation verify <downloaded file> --repo surajthaqurie/kai-terminal`
