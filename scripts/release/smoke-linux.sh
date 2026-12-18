@@ -14,7 +14,11 @@
 #   4. the GUI starts on a virtual display, maps its "Kai Terminal" window and keeps
 #      running (an app that dies at start-up, or never opens a window, fails);
 #   5. the package uninstalls, its files are gone and no Kai process is left.
-# On failure it prints the app's own output and the failing step, then exits non-zero.
+# On failure it prints the app's own output and the failing step, then exits non-zero. The
+# reason is also printed as a GitHub `::error::` annotation (the runner reads workflow commands
+# from the container's output), so it shows on the run page and in the API without the log.
+# Every command that waits on the network or on the app has a time limit (KAI_SMOKE_*_TIMEOUT):
+# a hang fails with the step that hung instead of running into the job's timeout silently.
 set -euo pipefail
 
 FORMAT="${1:?format: deb, rpm or appimage}"
@@ -22,15 +26,41 @@ PKG="${2:?package file}"
 VERSION="${3:?expected version}"
 WINDOW_TIMEOUT="${KAI_SMOKE_WINDOW_TIMEOUT:-90}"
 STAY_UP_SECONDS="${KAI_SMOKE_STAY_UP:-10}"
+# Package manager runs (network) and quick commands that must not hang.
+PM_TIMEOUT="${KAI_SMOKE_PM_TIMEOUT:-600}"
+CMD_TIMEOUT="${KAI_SMOKE_CMD_TIMEOUT:-60}"
+CURRENT_STEP="start"
 
-step() { printf '\n==> %s\n' "$*"; }
+step() {
+  CURRENT_STEP="$*"
+  printf '\n==> %s\n' "$*"
+}
+
+# A GitHub workflow command's data: %, CR and LF escaped, at most ~40 lines.
+annotation_text() { printf '%s' "$1" | head -n 40 | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk 'NR > 1 { printf "%%0A" } { printf "%s", $0 }'; }
+
 fail() {
   printf '\nSMOKE TEST FAILED (%s, %s): %s\n' "$FORMAT" "$(basename "$PKG")" "$*" >&2
+  local detail=""
   if [ -s "${APP_LOG:-/nonexistent}" ]; then
     printf -- '--- app output (last 80 lines) ---\n' >&2
     tail -n 80 "$APP_LOG" >&2
+    detail="$(printf '\n--- app output (last 15 lines) ---\n%s' "$(tail -n 15 "$APP_LOG")")"
   fi
+  printf '::error title=Smoke test failed (%s)::%s\n' "$FORMAT $(basename "$PKG")" \
+    "$(annotation_text "step \"$CURRENT_STEP\": $*$detail")"
   exit 1
+}
+
+# bounded <seconds> <command...>: runs it with a time limit; a hang fails the current step.
+bounded() {
+  local limit="$1" status=0
+  shift
+  timeout -k 10 "$limit" "$@" || status=$?
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    fail "'$1' did not finish within ${limit}s (hung)"
+  fi
+  return "$status"
 }
 
 [ -f "$PKG" ] || fail "package file not found: $PKG"
@@ -43,10 +73,12 @@ fi
 step "Test tools (virtual display, window lookup)"
 if [ "$PM" = apt ]; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get -o Acquire::Retries=5 update -qq
-  apt-get -o Acquire::Retries=5 install -y -qq xvfb xdotool procps file >/dev/null
+  bounded "$PM_TIMEOUT" apt-get -o Acquire::Retries=5 update -qq || fail "apt-get update failed"
+  bounded "$PM_TIMEOUT" apt-get -o Acquire::Retries=5 install -y -qq xvfb xdotool procps file >/dev/null \
+    || fail "could not install the test tools"
 else
-  dnf -y -q install xorg-x11-server-Xvfb xdotool procps-ng file findutils >/dev/null
+  bounded "$PM_TIMEOUT" dnf -y -q install xorg-x11-server-Xvfb xdotool procps-ng file findutils >/dev/null \
+    || fail "could not install the test tools"
 fi
 
 # What the package installs, so step 5 can check every one of them is gone again.
@@ -54,7 +86,7 @@ case "$FORMAT" in
   deb)
     [ "$PM" = apt ] || fail ".deb needs an apt-based image"
     step "Install $(basename "$PKG") with apt (resolves its declared dependencies)"
-    apt-get -o Acquire::Retries=5 install -y "$PKG" || fail "apt-get could not install the package"
+    bounded "$PM_TIMEOUT" apt-get -o Acquire::Retries=5 install -y "$PKG" || fail "apt-get could not install the package"
     NAME="$(dpkg-deb -f "$PKG" Package)"
     FILES="$(dpkg -L "$NAME")"
     BIN=/usr/bin/kai
@@ -64,7 +96,7 @@ case "$FORMAT" in
     step "Declared dependencies of $(basename "$PKG")"
     rpm -qp --requires "$PKG"
     step "Install $(basename "$PKG") with dnf (resolves its declared dependencies)"
-    dnf -y install "$PKG" || fail "dnf could not install the package"
+    bounded "$PM_TIMEOUT" dnf -y install "$PKG" || fail "dnf could not install the package"
     NAME="$(rpm -qp --queryformat '%{NAME}' "$PKG")"
     FILES="$(rpm -ql "$NAME")"
     BIN=/usr/bin/kai
@@ -80,10 +112,10 @@ case "$FORMAT" in
     # desktop, so install exactly that baseline; anything else missing still fails below.
     step "Desktop baseline libraries an AppImage relies on (not bundled by design)"
     if [ "$PM" = apt ]; then
-      apt-get -o Acquire::Retries=5 install -y -qq libfontconfig1 libharfbuzz0b libfribidi0 libegl1 libgl1 libx11-6 >/dev/null \
+      bounded "$PM_TIMEOUT" apt-get -o Acquire::Retries=5 install -y -qq libfontconfig1 libharfbuzz0b libfribidi0 libegl1 libgl1 libx11-6 >/dev/null \
         || fail "could not install the desktop baseline"
     else
-      dnf -y -q install fontconfig harfbuzz fribidi libglvnd-egl libglvnd-glx libX11 >/dev/null \
+      bounded "$PM_TIMEOUT" dnf -y -q install fontconfig harfbuzz fribidi libglvnd-egl libglvnd-glx libX11 >/dev/null \
         || fail "could not install the desktop baseline"
     fi
     FILES="$(find "$APPDIR" -type f)"
@@ -100,17 +132,20 @@ echo "desktop binary: $REAL_BIN"
 file "$REAL_BIN"
 NODE_BIN="$(printf '%s\n' "$FILES" | grep -E '/resources/node/(bin/)?node$' | head -n 1 || true)"
 [ -n "$NODE_BIN" ] || fail "the bundled Node.js runtime is missing"
-"$NODE_BIN" --version || fail "the bundled Node.js does not run"
+bounded "$CMD_TIMEOUT" "$NODE_BIN" --version || fail "the bundled Node.js does not run"
 printf '%s\n' "$FILES" | grep -qE '/dist/cli/index\.js$' || fail "the bundled kai CLI (dist/cli/index.js) is missing"
 if [ "$FORMAT" != appimage ]; then
   printf '%s\n' "$FILES" | grep -qE '^/usr/share/applications/.*\.desktop$' || fail "no desktop entry installed"
 fi
 
 step "Shared libraries"
-missing="$(ldd "$REAL_BIN" | grep 'not found' || true)"
+# Also catches a binary built against a newer glibc than the image has: ldd then reports
+# "version `GLIBC_2.xx' not found".
+missing="$(timeout -k 10 "$CMD_TIMEOUT" ldd "$REAL_BIN" 2>&1 | grep 'not found' || true)"
 if [ -n "$missing" ]; then
   echo "$missing"
-  fail "shared libraries the binary needs are not installed (the package does not declare them)"
+  fail "shared libraries (or library versions) the binary needs are not installed (the package does not declare them):
+$missing"
 fi
 echo "every shared library resolves"
 
@@ -121,8 +156,11 @@ step "kai --version"
 VERSION_BIN="$BIN"
 [ "$FORMAT" = appimage ] && VERSION_BIN="$REAL_BIN"
 set +e
-out="$(HOME="$(mktemp -d)" "$VERSION_BIN" --version 2>&1)"
+out="$(HOME="$(mktemp -d)" timeout -k 10 "$CMD_TIMEOUT" "$VERSION_BIN" --version 2>&1)"
+version_status=$?
 set -e
+[ "$version_status" -eq 124 ] || [ "$version_status" -eq 137 ] \
+  && fail "'kai --version' did not finish within ${CMD_TIMEOUT}s (hung)"
 echo "$out"
 echo "$out" | grep -qx "kai-desktop $VERSION" || fail "expected 'kai-desktop $VERSION'"
 
@@ -159,8 +197,8 @@ kill "$XVFB_PID" 2>/dev/null || true
 
 step "Uninstall"
 case "$FORMAT" in
-  deb) apt-get remove -y "$NAME" || fail "apt-get remove failed" ;;
-  rpm) dnf -y remove "$NAME" || fail "dnf remove failed" ;;
+  deb) bounded "$PM_TIMEOUT" apt-get remove -y "$NAME" || fail "apt-get remove failed" ;;
+  rpm) bounded "$PM_TIMEOUT" dnf -y remove "$NAME" || fail "dnf remove failed" ;;
   appimage) rm -rf "$APPDIR" ;;
 esac
 left=""

@@ -283,6 +283,38 @@ describe("release workflow integrity", () => {
     }
   });
 
+  it("Linux bundles are built on the oldest release their smoke tests install on (glibc)", () => {
+    // A binary needs the glibc of the machine that built it: built on 24.04 (glibc 2.39), it
+    // does not start on 22.04 (2.35). Every Linux leg builds on Ubuntu 22.04, and the oldest
+    // image any Linux smoke test uses is ubuntu:22.04.
+    const linuxLegs = [...job.build.matchAll(/- os: (\S+)\n {12}target-name: (linux-\S+)/g)];
+    expect(linuxLegs.map((m) => [m[2], m[1]])).toEqual([
+      ["linux-x86_64", "ubuntu-22.04"],
+      ["linux-aarch64", "ubuntu-22.04-arm"],
+    ]);
+    const images = [...job.smoke.matchAll(/image: "ubuntu:(\d+\.\d+)"/g)].map((m) => m[1]);
+    expect(images.length).toBeGreaterThan(0);
+    for (const version of images) expect(Number(version)).toBeGreaterThanOrEqual(22.04);
+  });
+
+  it("the Linux smoke test cannot hang silently, and says why it failed without the log", () => {
+    const smoke = readFileSync(
+      resolve(__dirname, "../../scripts/release/smoke-linux.sh"),
+      "utf8"
+    ).replace(/\r\n/g, "\n");
+    // Every package manager run (network) has a time limit; a hang names its step.
+    const pmCalls = smoke
+      .split("\n")
+      .filter(
+        (l) => !/^\s*#/.test(l) && /\b(apt-get|dnf) (-[a-zA-Z]|install|remove|update)/.test(l)
+      );
+    expect(pmCalls.length).toBeGreaterThan(5);
+    for (const line of pmCalls) expect(line, line).toMatch(/bounded "\$PM_TIMEOUT" (apt-get|dnf) /);
+    expect(smoke).toContain('timeout -k 10 "$CMD_TIMEOUT" "$VERSION_BIN" --version');
+    // The reason reaches the run page as an annotation (job logs need extra access).
+    expect(smoke).toMatch(/printf '::error title=Smoke test failed/);
+  });
+
   it("L9: artifact names use one sanitised label, never a raw branch name", () => {
     const label = step(job.preflight, "Label for the workflow artifacts");
     expect(label).toContain("tr -c 'A-Za-z0-9._-' '-'");

@@ -9,7 +9,7 @@ This guide explains how to install pre-built packages of Kai Terminal or build t
 | Operating System | Minimum Version | Package Formats | Build Status |
 | :--- | :--- | :--- | :--- |
 | **Linux (x86_64)** | Ubuntu 22.04 LTS (glibc >= 2.35) | `.deb`, `.AppImage`, `.rpm` | Verified native build. Install, launch and uninstall checked on the 0.2.3 release files: `.deb` on Ubuntu 22.04, `.rpm` on Fedora 45 (clean containers). From the next release every format is checked this way before publishing |
-| **Linux (ARM64)** | Ubuntu 24.04 LTS | `.deb`, `.AppImage`, `.rpm` | Verified native build; installers smoke-tested before publishing from the next release |
+| **Linux (ARM64)** | Ubuntu 22.04 LTS (glibc >= 2.35) | `.deb`, `.AppImage`, `.rpm` | Verified native build (built on Ubuntu 22.04 since v0.2.4, like x86_64); installers smoke-tested before publishing: `.deb` on Ubuntu 22.04, `.rpm` on Fedora 45, AppImage on Ubuntu 24.04 |
 | **Windows** | Windows 10 (build 17763 / 1809+) or Windows 11 | `.exe` (NSIS), `.msi` | Verified native build |
 | **Windows (ARM64)** | Windows 11 ARM64 | `.exe` (NSIS) | Verified native build (`windows-11-arm` runner; shipped in v0.2.0) |
 | **macOS (Apple Silicon)** | macOS 12 (Monterey) or later | `.dmg` | Verified native build |
