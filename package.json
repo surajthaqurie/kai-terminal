@@ -61,6 +61,7 @@
     "tauri": "tauri",
     "changeset": "changeset",
     "version-packages": "changeset version",
+    "release:check": "node scripts/release/check-release-config.mjs",
     "release:repoint": "bash scripts/repoint-tag.sh",
     "prepare": "husky",
     "themes:generate": "node scripts/generate-themes.ts"

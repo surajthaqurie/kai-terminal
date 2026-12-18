@@ -230,7 +230,7 @@ describe("release workflow integrity", () => {
 
   it("D3: signing jobs run in the protected release environment, and only when they sign", () => {
     expect(job.preflight).toContain(
-      "environment: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.require_signing) && 'release' || '' }}"
+      "environment: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.require_signing || inputs.preflight_only) && 'release' || '' }}"
     );
     expect(job.build).toContain(
       "environment: ${{ needs.preflight.outputs.require_signing == 'true' && matrix.signs && 'release' || '' }}"
@@ -256,6 +256,30 @@ describe("release workflow integrity", () => {
     for (const id of ["gate", "smoke", "npm-pack"]) {
       expect(job[id], id).not.toMatch(/\n {4}environment:/);
       expect(job[id], id).not.toMatch(/secrets\.(WINDOWS|AZURE|APPLE|UPDATE)/);
+    }
+  });
+
+  it("preflight_only checks the real secrets with a tag's rules, and runs nothing else", () => {
+    // The input exists, is a boolean and is off unless ticked.
+    expect(workflow).toMatch(
+      /\n {6}preflight_only:\n {8}description: [^\n]+\n {8}type: boolean\n {8}required: false\n {8}default: false\n/
+    );
+    // It enters the release environment (the secrets) and makes signing required ...
+    expect(step(job.preflight, "Check signing credentials")).toContain(
+      "KAI_REQUIRE_SIGNING: ${{ (inputs.require_signing || inputs.preflight_only) && '1' || '' }}"
+    );
+    // ... while KAI_ALLOW_UNSIGNED_INSTALLERS stays as a tag has it: only require_signing
+    // turns it off (the test above pins that line).
+    expect(workflow).not.toMatch(/KAI_ALLOW_UNSIGNED_INSTALLERS:[^\n]*preflight_only/);
+    // Every job after the preflight needs the gate, directly or through build, and the gate is
+    // skipped: nothing is built, signed, smoke-tested or published.
+    expect(job.gate).toContain("if: ${{ !inputs.preflight_only }}");
+    const reachesGate = (id: string): boolean =>
+      id === "gate" || needs(id).some((n) => n !== "preflight" && reachesGate(n));
+    for (const id of Object.keys(job).filter((id) => id !== "preflight")) {
+      expect(reachesGate(id), `${id} must depend on the gate`).toBe(true);
+      // An always() would run a job whose needs were skipped.
+      expect(job[id], id).not.toMatch(/\n {4}if: [^\n]*(always|failure|cancelled)\(\)/);
     }
   });
 

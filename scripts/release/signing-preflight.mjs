@@ -425,8 +425,16 @@ export function categoryState(category, env) {
   return { mode: mode.id, state: missing.length === 0 ? "complete" : "partial", missing };
 }
 
-/** The whole check: what is required, the state of each category, and the verdict. */
-export function checkSigning(env, { scope = "all", publicKeyHex = null } = {}) {
+/**
+ * The whole check: what is required, the state of each category, and the verdict.
+ * `validateValues: false` checks which credentials are present and skips the shape checks of
+ * their values: for a caller that knows secret names only (check-release-config.mjs, which asks
+ * the GitHub API; GitHub never returns a secret's value).
+ */
+export function checkSigning(
+  env,
+  { scope = "all", publicKeyHex = null, validateValues = true } = {}
+) {
   const ids = SCOPES[scope];
   if (!ids) throw new Error(`unknown scope ${scope}; one of ${Object.keys(SCOPES).join(", ")}`);
   const requirement = signingRequirement(env);
@@ -453,7 +461,7 @@ export function checkSigning(env, { scope = "all", publicKeyHex = null } = {}) {
           ? `${c.label}: required for this build, but not configured; missing ${s.missing.join(", ")}`
           : `${c.label}: not configured; this build's artifacts will not be signed for it`
       );
-    } else {
+    } else if (validateValues) {
       const r = validate(c.id, s.mode, env, publicKeyHex);
       errors.push(...r.errors.map((e) => `${c.label}${modeLabel}: ${e}`));
       warnings.push(...r.warnings.map((w) => `${c.label}${modeLabel}: ${w}`));

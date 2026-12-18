@@ -16,6 +16,7 @@ let origin: string;
 let work: string;
 let env: NodeJS.ProcessEnv;
 let curlLog: string;
+let nodeLog: string;
 let fakeBin: string;
 
 /**
@@ -31,6 +32,18 @@ const FAKE_CURL = [
   '[ "$FAKE_CURL_STATUS" = "fail" ] && exit 6',
   '[ -n "$out" ] && printf \'%s\' "$FAKE_CURL_BODY" > "$out"',
   "printf '%s' \"$FAKE_CURL_STATUS\"",
+  "",
+].join("\n");
+/**
+ * Stand-in for node, whose only use in the script is the release configuration check
+ * (scripts/release/check-release-config.mjs, which asks the GitHub API). FAKE_NODE_STATUS is its
+ * exit code (0 ready, 1 not ready, 2 could not check); its arguments go to FAKE_NODE_LOG.
+ */
+const FAKE_NODE = [
+  "#!/bin/sh",
+  'printf \'%s\\n\' "$*" >> "$FAKE_NODE_LOG"',
+  '[ "$FAKE_NODE_STATUS" = "1" ] && echo "x UPDATE_SIGNING_KEY missing (fake check)"',
+  'exit "${FAKE_NODE_STATUS:-0}"',
   "",
 ].join("\n");
 const RELEASE = (draft: boolean) => `{"tag_name":"v1.0.0","draft": ${draft},"prerelease":false}`;
@@ -77,12 +90,17 @@ beforeEach(() => {
   fs.writeFileSync(path.join(bin, "curl"), FAKE_CURL, { mode: 0o755 });
   curlLog = path.join(root, "curl.log");
   fs.writeFileSync(curlLog, "");
+  fs.writeFileSync(path.join(bin, "node"), FAKE_NODE, { mode: 0o755 });
+  nodeLog = path.join(root, "node.log");
+  fs.writeFileSync(nodeLog, "");
   fakeBin = toPosix(bin);
   env = {
     ...process.env,
     FAKE_CURL_LOG: toPosix(curlLog),
     FAKE_CURL_STATUS: "404",
     FAKE_CURL_BODY: '{"message":"Not Found"}',
+    FAKE_NODE_LOG: toPosix(nodeLog),
+    FAKE_NODE_STATUS: "0",
     GITHUB_TOKEN: "",
     GH_TOKEN: "",
     GIT_CONFIG_GLOBAL: emptyConfig,
@@ -248,5 +266,59 @@ describe.runIf(enabled)("scripts/repoint-tag.sh", () => {
     );
     expect(forced.status, forced.out).toBe(0);
     expect(remoteTag("v1.0.0")).toBe(git(["rev-parse", "HEAD"]));
+  });
+  it("checks the release configuration for the tag before moving it", () => {
+    expect(repoint("v1.0.0", "--yes").status).toBe(0);
+    const call = fs.readFileSync(nodeLog, "utf8").trim();
+    expect(call).toMatch(
+      /scripts\/release\/check-release-config\.mjs v1\.0\.0 --config-only --repo owner\/kai$/
+    );
+  });
+
+  it("refuses to move the tag when the release run would fail its preflight", () => {
+    fs.writeFileSync(path.join(work, "tracked.txt"), "two\n");
+    const head = git(["rev-parse", "HEAD"]);
+    const oldTag = remoteTag("v1.0.0");
+    for (const flags of [["--yes"], ["--dry-run"], ["--yes", "--assume-no-release"]]) {
+      const run = repointWith({ FAKE_NODE_STATUS: "1" }, "v1.0.0", ...flags);
+      expect(run.status, run.out).toBe(1);
+      expect(run.out).toContain("UPDATE_SIGNING_KEY missing (fake check)");
+      expect(run.out).toContain("the release run for v1.0.0 would fail");
+    }
+    // Nothing changed: no commit, no push, the tag where it was.
+    expect(git(["rev-parse", "HEAD"])).toBe(head);
+    expect(git(["status", "--porcelain"])).toContain("M tracked.txt");
+    expect(remoteTag("v1.0.0")).toBe(oldTag);
+  });
+
+  it("refuses when the configuration cannot be checked, unless --skip-config-check", () => {
+    const oldTag = remoteTag("v1.0.0");
+    const run = repointWith({ FAKE_NODE_STATUS: "2" }, "v1.0.0", "--yes");
+    expect(run.status, run.out).toBe(1);
+    expect(run.out).toContain("--skip-config-check");
+    expect(remoteTag("v1.0.0")).toBe(oldTag);
+
+    fs.writeFileSync(nodeLog, "");
+    fs.writeFileSync(path.join(work, "tracked.txt"), "two\n");
+    const skipped = repointWith(
+      { FAKE_NODE_STATUS: "2" },
+      "v1.0.0",
+      "--yes",
+      "--skip-config-check"
+    );
+    expect(skipped.status, skipped.out).toBe(0);
+    expect(skipped.out).toContain("Release configuration check skipped");
+    expect(fs.readFileSync(nodeLog, "utf8")).toBe("");
+    expect(remoteTag("v1.0.0")).toBe(git(["rev-parse", "HEAD"]));
+  });
+
+  it("a published release is refused before the configuration is even checked", () => {
+    const run = repointWith(
+      { FAKE_CURL_STATUS: "200", FAKE_CURL_BODY: RELEASE(false), FAKE_NODE_STATUS: "0" },
+      "v1.0.0",
+      "--yes"
+    );
+    expect(run.status).toBe(1);
+    expect(fs.readFileSync(nodeLog, "utf8")).toBe("");
   });
 });

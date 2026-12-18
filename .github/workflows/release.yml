@@ -7,6 +7,10 @@ name: Release Packages
 # - Native runners only: no cross-compilation is treated as native testing.
 # - Quality gates (format, lint, typecheck, tests, a green CI run, the tag on the default
 #   branch) must pass before any bundle.
+# - Before tagging: `npm run release:check` (secret names, settings, the commit's CI, from the
+#   GitHub API) and a manual run with `preflight_only` ticked (the preflight alone, on the real
+#   secret values, in the release environment with a tag's rules; every other job is skipped).
+#   A tag whose run would fail at the preflight is caught there, not after it is pushed.
 # - Signing is REQUIRED for every tag build (KAI_REQUIRE_SIGNING). `preflight` decides it from
 #   the ref and checks every credential before an hour of builds; every signing step checks the
 #   requirement again on its own, so no path through the workflow ships an unsigned build from
@@ -55,6 +59,11 @@ on:
         type: boolean
         required: false
         default: false
+      preflight_only:
+        description: "Only check the release secrets, in the release environment and with a tag's rules (run it before pushing a tag; builds and publishes nothing)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -89,8 +98,9 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     # The signing secrets live in the protected environment; it is entered only when this run
-    # must sign (a tag, or a manual run with require_signing ticked).
-    environment: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.require_signing) && 'release' || '' }}
+    # must sign (a tag, or a manual run with require_signing ticked) or check the secrets as a
+    # tag would (a manual run with preflight_only ticked).
+    environment: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.require_signing || inputs.preflight_only) && 'release' || '' }}
     outputs:
       require_signing: ${{ steps.check.outputs.require_signing }}
       # Must this platform's installers be signed? False on a tag only while the platform has no
@@ -129,11 +139,12 @@ jobs:
           node-version: 24
 
       # Required on a tag (decided from GITHUB_REF inside the script, where no input or
-      # variable can switch it off) or when a manual run asks for it.
+      # variable can switch it off) or when a manual run asks for it. preflight_only asks for it
+      # with a tag's rules: KAI_ALLOW_UNSIGNED_INSTALLERS stays as a tag has it (top-level env).
       - name: Check signing credentials
         id: check
         env:
-          KAI_REQUIRE_SIGNING: ${{ inputs.require_signing && '1' || '' }}
+          KAI_REQUIRE_SIGNING: ${{ (inputs.require_signing || inputs.preflight_only) && '1' || '' }}
           # Windows: one of two modes (RELEASE_GUIDE.md 1.1). Public settings are variables.
           WINDOWS_SIGNING_MODE: ${{ vars.WINDOWS_SIGNING_MODE }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
@@ -159,11 +170,25 @@ jobs:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: node scripts/release/signing-preflight.mjs --scope all
 
+      - name: Preflight only
+        if: inputs.preflight_only
+        shell: bash
+        run: |
+          {
+            echo "### Preflight only"
+            echo ""
+            echo "The secrets pass the checks a tag build makes. Nothing else ran: no gate, build or publish."
+            echo "Push the release tag next (RELEASE_GUIDE.md, section 5)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Preflight passed; preflight_only: every other job is skipped."
+
   # ------------------------------------------------------------------
   # Quality gate: must pass before any platform bundle is built.
   # ------------------------------------------------------------------
   gate:
     name: Quality gate (format, lint, typecheck, tests)
+    # preflight_only checks the secrets alone; every later job needs the gate, so all are skipped.
+    if: ${{ !inputs.preflight_only }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     permissions:

@@ -11,6 +11,7 @@
 # Usage:
 #   bash scripts/repoint-tag.sh <tag> [--commit-msg "msg"] [--yes] [--dry-run]
 #                                     [--repo <owner>/<name>] [--assume-no-release]
+#                                     [--skip-config-check]
 #
 # Examples:
 #   bash scripts/repoint-tag.sh v0.1.3 --commit-msg "fix(clippy): ..." --yes
@@ -26,6 +27,12 @@
 #      says you checked that no release exists for the tag. --assume-no-release
 #      never overrides a release GitHub reports as published. GITHUB_TOKEN or
 #      GH_TOKEN, when set, is sent so drafts are visible too.
+#   0b. Ask whether the release run would pass its signing preflight
+#      (scripts/release/check-release-config.mjs --config-only: the secrets and
+#      settings the run needs, by name, read-only). A run that would fail is
+#      refused here instead of after the tag moved. If the check cannot run (no
+#      token, offline), refused too; --skip-config-check overrides that, after
+#      you checked RELEASE_GUIDE.md section 1 yourself.
 #   1. Commit changes to TRACKED files (if any) using --commit-msg. Untracked
 #      files are never added: `git add` them first if they belong in the release.
 #   2. Push current branch to origin.
@@ -43,7 +50,9 @@ COMMIT_MSG="chore: repoint ${TAG}"
 ASSUME_YES=0
 DRY_RUN=0
 ASSUME_NO_RELEASE=0
+SKIP_CONFIG_CHECK=0
 REPO=""
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 shift || true
 while [ "$#" -gt 0 ]; do
@@ -68,6 +77,10 @@ while [ "$#" -gt 0 ]; do
       ASSUME_NO_RELEASE=1
       shift
       ;;
+    --skip-config-check)
+      SKIP_CONFIG_CHECK=1
+      shift
+      ;;
     *)
       echo "Unknown arg: $1" >&2
       exit 1
@@ -76,7 +89,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "$TAG" ]; then
-  echo "Usage: bash scripts/repoint-tag.sh <tag> [--commit-msg \"msg\"] [--yes] [--dry-run] [--repo owner/name] [--assume-no-release]" >&2
+  echo "Usage: bash scripts/repoint-tag.sh <tag> [--commit-msg \"msg\"] [--yes] [--dry-run] [--repo owner/name] [--assume-no-release] [--skip-config-check]" >&2
   exit 1
 fi
 
@@ -158,6 +171,37 @@ case "$STATE" in
     echo "Release state unknown ($reason); continuing because --assume-no-release was given."
     ;;
 esac
+
+# 0b. Would the release run pass its preflight? Moving the tag starts that run; a missing
+# secret used to show only there, after the move (v0.2.4: three moves).
+if [ "$SKIP_CONFIG_CHECK" -eq 1 ]; then
+  echo "Release configuration check skipped (--skip-config-check)."
+else
+  check_args=("$TAG" --config-only)
+  [ -n "$REPO" ] && check_args+=(--repo "$REPO")
+  if command -v node >/dev/null 2>&1; then
+    set +e
+    node "$SCRIPT_DIR/release/check-release-config.mjs" "${check_args[@]}"
+    check_status=$?
+    set -e
+  else
+    echo "node is not installed." >&2
+    check_status=2
+  fi
+  case "$check_status" in
+    0) ;;
+    1)
+      echo "REFUSED: the release run for $TAG would fail (problems above). Fix them, then re-run;" >&2
+      echo "nothing was committed, pushed or tagged." >&2
+      exit 1
+      ;;
+    *)
+      echo "REFUSED: the release configuration could not be checked (see above). Re-run with" >&2
+      echo "--skip-config-check once you have checked RELEASE_GUIDE.md section 1 yourself." >&2
+      exit 1
+      ;;
+  esac
+fi
 
 # 1. Commit tracked changes if needed. `git add -A` would also sweep in every
 # untracked file (local config, generated output) and ship it in the release.
