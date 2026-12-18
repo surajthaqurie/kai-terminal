@@ -924,7 +924,6 @@ jobs:
           subject-path: |
             release-artifacts/**/*.deb
             release-artifacts/**/*.AppImage
-            release-artifacts/**/*.appimage
             release-artifacts/**/*.rpm
             release-artifacts/**/*.exe
             release-artifacts/**/*.msi
@@ -1054,10 +1053,11 @@ jobs:
           # Recursive globs: installers are nested (deb/, appimage/, nsis/,
           # msi/, dmg/) after merge-multiple. A flat `release-artifacts/*`
           # misses them and would attach junk intermediates if upload is broad.
+          # Every pattern must match (fail_on_unmatched_files) and matching is case-sensitive:
+          # AppImages are always *.AppImage, so a lowercase *.appimage pattern fails the step.
           files: |
             release-artifacts/**/*.deb
             release-artifacts/**/*.AppImage
-            release-artifacts/**/*.appimage
             release-artifacts/**/*.rpm
             release-artifacts/**/*.exe
             release-artifacts/**/*.msi
