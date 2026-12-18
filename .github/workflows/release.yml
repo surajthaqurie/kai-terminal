@@ -426,10 +426,15 @@ jobs:
           toolchain: "1.99.0"
           components: rustfmt, clippy
 
+      # The cache key covers the OS family and architecture, not the image version, so without
+      # `key` an ubuntu-24.04-arm cache (proc-macros linked against glibc 2.39) is restored onto
+      # ubuntu-22.04-arm (glibc 2.35), and rustc cannot load them: the v0.2.4 linux-aarch64
+      # compile failed in seconds after the leg moved to 22.04. One cache per runner image.
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "src-tauri"
+          key: ${{ matrix.os }}
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
