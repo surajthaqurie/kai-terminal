@@ -663,7 +663,27 @@ const INFO_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>kai</string></dict></plist>
 `;
 
+/**
+ * Every failure the script means goes through its fail(), which prints "::error::macOS packaging".
+ * On Windows, Git Bash itself has died mid-run with nothing on stderr (exit 4 on the windows-11-arm
+ * runner, where its x64 binaries run emulated, in a run that passed before and after). Such a run
+ * is retried once; a real failure of the script fails both times, and the report keeps the first.
+ */
 function runMacosPackage(env: Record<string, string>, infoPlist = INFO_PLIST) {
+  const first = runMacosPackageOnce(env, infoPlist);
+  const silentCrash =
+    process.platform === "win32" &&
+    first.status !== 0 &&
+    !(first.stderr ?? "").includes("::error::macOS packaging");
+  if (!silentCrash) return first;
+  const second = runMacosPackageOnce(env, infoPlist);
+  return {
+    ...second,
+    report: `${second.report}\n--- first attempt (Git Bash died without an error) ---\n${first.report}`,
+  };
+}
+
+function runMacosPackageOnce(env: Record<string, string>, infoPlist: string) {
   const dir = mkdtempSync(join(work, "macos-"));
   const app = fakeApp(dir, infoPlist);
   const out = join(dir, "out");
@@ -692,7 +712,15 @@ function runMacosPackage(env: Record<string, string>, infoPlist = INFO_PLIST) {
   );
   const log = readFileSync(calls, "utf8").split("\n").filter(Boolean);
   const at = (re: RegExp) => log.findIndex((l) => re.test(l));
-  return { ...r, log, at, out, dir };
+  // What a failed assertion shows: the exit, the output and the tools called, the last one being
+  // where the run stopped.
+  const report = [
+    `status=${r.status} signal=${r.signal}${r.error ? ` error=${r.error.message}` : ""}`,
+    `--- stdout ---\n${r.stdout}`,
+    `--- stderr ---\n${r.stderr}`,
+    `--- tools called ---\n${log.join("\n")}`,
+  ].join("\n");
+  return { ...r, log, at, out, dir, report };
 }
 
 describe.skipIf(!bash)(
@@ -705,7 +733,7 @@ describe.skipIf(!bash)(
         APPLE_CERTIFICATE: p12 ?? Buffer.from("0").toString("base64"),
         KAI_REQUIRE_SIGNING: "1",
       });
-      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.status, r.report).toBe(0);
       const { at, log } = r;
       const order = [
         at(/^security create-keychain /),
@@ -781,7 +809,7 @@ describe.skipIf(!bash)(
 
     it("a development build without credentials makes an UNSIGNED disk image and calls no signing tool", () => {
       const r = runMacosPackage({});
-      expect(r.status, r.stderr).toBe(0);
+      expect(r.status, r.report).toBe(0);
       expect(r.stdout + r.stderr).toContain("UNSIGNED");
       expect(r.log.filter((l) => /^(codesign|security|xcrun|spctl)/.test(l))).toEqual([]);
       expect(r.at(/^hdiutil create /)).toBeGreaterThanOrEqual(0);
@@ -790,7 +818,7 @@ describe.skipIf(!bash)(
 
     it("KAI_ALLOW_UNSIGNED_INSTALLERS: a tag without any Apple credential builds unsigned, a partial set fails", () => {
       const r = runMacosPackage(UNSIGNED_TAG);
-      expect(r.status, r.stderr).toBe(0);
+      expect(r.status, r.report).toBe(0);
       expect(r.stdout).toContain("UNSIGNED, un-notarized disk image for this release");
       expect(r.log.filter((l) => /^(codesign|security|xcrun|spctl)/.test(l))).toEqual([]);
       expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(true);
@@ -802,7 +830,7 @@ describe.skipIf(!bash)(
     it("an Info.plist that cannot be read falls back to the bundle's name", () => {
       // On macOS PlistBuddy prints its error on stdout; that text is not an executable's name.
       const r = runMacosPackage({}, "not a property list");
-      expect(r.status, r.stderr).toBe(0);
+      expect(r.status, r.report).toBe(0);
       expect(existsSync(join(r.out, "kai_9.9.9_aarch64.dmg"))).toBe(true);
     });
 
@@ -812,7 +840,7 @@ describe.skipIf(!bash)(
         APPLE_CERTIFICATE: p12 ?? Buffer.from("0").toString("base64"),
         KAI_REQUIRE_SIGNING: "1",
       });
-      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.status, r.report).toBe(0);
       const store = r.log.find((l) => l.startsWith("xcrun notarytool store-credentials ")) ?? "";
       expect(store).toMatch(
         /--key \S+notary-key\.p8 --key-id ABCDE12345 --issuer 12345678-90ab-cdef-1234-567890abcdef/
@@ -835,7 +863,7 @@ describe.skipIf(!bash)(
         APPLE_CERTIFICATE: p12 ?? Buffer.from("0").toString("base64"),
         KAI_REQUIRE_SIGNING: "1",
       });
-      expect(appleId.status, appleId.stderr).toBe(0);
+      expect(appleId.status, appleId.report).toBe(0);
       expect(appleId.log.find((l) => l.includes("store-credentials"))).toContain(
         "--apple-id release@example.test"
       );
