@@ -1048,7 +1048,7 @@ jobs:
 
       # Uploaded as a DRAFT: nobody sees it until the checks below pass.
       - name: Create the draft release with the verified artifacts
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           # Recursive globs: installers are nested (deb/, appimage/, nsis/,
           # msi/, dmg/) after merge-multiple. A flat `release-artifacts/*`
